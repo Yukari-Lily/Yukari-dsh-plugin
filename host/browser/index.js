@@ -333,7 +333,7 @@ function registerTools(ctx, config, runtime) {
     },
     execute: async () => {
       const wasRunning = browser.running
-      await browser.dispose()
+      await browser.close()
       return { closed: wasRunning }
     },
   }, null)

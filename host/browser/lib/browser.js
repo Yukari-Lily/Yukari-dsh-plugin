@@ -859,6 +859,18 @@ export class BrowserManager {
     throw new CdpError(`unknown tabs action ${action}`)
   }
 
+  /**
+   * Stop the process and forget its profile, but keep the manager usable.
+   *
+   * This is what the `browser_close` tool asks for, and its description
+   * promises a fresh browser on the next call. Only `dispose` is final: the
+   * component is gone and nothing may relaunch Chromium.
+   */
+  close() {
+    if (this.#closed) return Promise.resolve()
+    return this.run(() => this.#stop())
+  }
+
   /** Stop the browser process, drain queued calls, and remove private state. */
   async dispose() {
     if (this.#disposing) return this.#disposing
@@ -872,6 +884,11 @@ export class BrowserManager {
     // by run(). Without this wait a late call can relaunch Chromium after the
     // component was unmounted.
     await this.#queue
+    await this.#stop()
+  }
+
+  /** Drop every handle tied to the current process, inside the call queue. */
+  async #stop() {
     const client = this.#client
     const process = this.#process
     this.#client = undefined

@@ -455,3 +455,70 @@ test('browser tools forward the executor signal and only claim a deadline they h
   controller.abort()
   await assert.rejects(tools.get('browser_eval').execute({ expression: '1' }, { signal: controller.signal }), /操作已取消/u)
 })
+
+/** A CDP client that answers the handful of commands a tool call needs. */
+function fakeCdpClient(calls) {
+  return {
+    open: true,
+    handlers: {},
+    onEvent(handler) { this.handlers.event = handler },
+    onClose(handler) { this.handlers.close = handler },
+    async send(method, params = {}) {
+      calls.push({ method, params })
+      if (method === 'Target.getTargets') return { targetInfos: [{ targetId: 'page-1', type: 'page', url: 'about:blank' }] }
+      if (method === 'Target.attachToTarget') return { sessionId: 'session-1' }
+      if (method === 'Runtime.evaluate') {
+        if (params.expression === 'document.readyState') return { result: { value: 'complete' } }
+        return { result: { value: { url: 'https://example.com/', title: 'Example', text: '', scroll: { y: 0, height: 0, viewport: 0 }, elementCount: 0 } } }
+      }
+      return {}
+    },
+    close() {
+      this.open = false
+      this.handlers.close?.()
+    },
+  }
+}
+
+/** A manager whose launch and connection are stubbed; no Chromium is started. */
+async function fakeBrowser(t, options = {}) {
+  const directory = await temporary(t)
+  const executable = path.join(directory, 'chrome')
+  await writeFile(executable, '#!/bin/sh\nexit 0\n')
+  await chmod(executable, 0o755)
+  const launched = []
+  const calls = []
+  const manager = new BrowserManager({
+    executablePath: executable,
+    userDataDir: path.join(directory, 'profile'),
+    homeDir: path.join(directory, 'home'),
+    screenshotDir: path.join(directory, 'shots'),
+    settleMs: 0,
+    ...options,
+  }, { ensureReady: async () => executable, environment: async () => ({}) }, {
+    launch: async () => {
+      const handle = { endpoint: `ws://127.0.0.1:${9000 + launched.length}/devtools/browser/x`, stop: async () => {} }
+      launched.push(handle)
+      return handle
+    },
+    connect: async () => fakeCdpClient(calls),
+  })
+  return { manager, directory, launched, calls }
+}
+
+test('closing the browser frees it and the next call starts a fresh one', async (t) => {
+  const { manager, launched } = await fakeBrowser(t)
+  assert.equal((await manager.tabs('list')).tabs.length, 1)
+  assert.equal(manager.running, true)
+
+  await manager.close()
+  assert.equal(manager.running, false)
+  assert.equal(launched.length, 1)
+
+  // 旧实现只有 dispose：关闭后再调用一律报“浏览器组件已关闭”，只能重载插件。
+  assert.equal((await manager.tabs('list')).tabs.length, 1, 'closing must not kill the manager')
+  assert.equal(launched.length, 2, 'the next call relaunches the browser')
+
+  await manager.dispose()
+  assert.match(await message(manager.tabs('list')), /浏览器组件已关闭/u, 'dispose stays final')
+})
