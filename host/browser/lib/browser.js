@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { CdpClient, CdpError, launchChromium, sleep } from './cdp.js'
 import { blockedNavigationReason } from './url-guard.js'
 import {
+  boundsExpression,
   focusExpression,
   resolveExpression,
   scrollExpression,
@@ -197,6 +198,27 @@ function screenshotName(now = new Date()) {
 function pngSize(buffer) {
   if (buffer.length < 24 || buffer.readUInt32BE(0) !== 0x89504e47) return undefined
   return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) }
+}
+
+/**
+ * CSS-pixel size of the area to rasterize.
+ *
+ * Chrome rasterizes a clip in one surface, so the device extent has to stay
+ * inside the texture limit: at 4x a long page would otherwise fail outright.
+ */
+function rasterSize(size, scale) {
+  return {
+    width: Math.min(Math.ceil(size.width), Math.floor(4000 / scale)),
+    height: Math.min(Math.ceil(size.height), Math.floor(8000 / scale)),
+    scale: 1,
+  }
+}
+
+/** Clamp the pixel ratio of one capture; 4 is the most Chrome rasterizes cheaply. */
+function screenshotScale(value) {
+  const number = Number(value)
+  if (!Number.isFinite(number) || number <= 1) return 1
+  return Math.min(4, Math.round(number))
 }
 
 /** Human-readable target description for diagnostics. */
@@ -573,13 +595,18 @@ export class BrowserManager {
     }
     this.#pages.set(targetId, page)
     await page.send('Page.enable').catch(() => undefined)
+    await this.#deviceScale(page, 1).catch(() => undefined)
+    return page
+  }
+
+  /** Apply the viewport metrics; `factor` is device pixels per CSS pixel. */
+  async #deviceScale(page, factor) {
     await page.send('Emulation.setDeviceMetricsOverride', {
       width: this.#config.viewportWidth,
       height: this.#config.viewportHeight,
-      deviceScaleFactor: 1,
+      deviceScaleFactor: factor,
       mobile: false,
-    }).catch(() => undefined)
-    return page
+    })
   }
 
   /** The page tool calls act on, created on demand. */
@@ -776,27 +803,37 @@ export class BrowserManager {
     return this.evaluateIn(page, scrollExpression())
   }
 
-  /** Capture the viewport or the whole page into a PNG file. */
+  /** Capture the viewport, one element, or the whole page into a PNG file. */
   async screenshot(options = {}) {
     const page = await this.#currentPage()
     await this.#settle(page)
+    // Small print and QR codes only become readable when the page is rasterized
+    // at more device pixels per CSS pixel; clip.scale does the same for one
+    // region, but the device metrics also cover a full-page capture.
+    const scale = screenshotScale(options.scale)
+    const cropped = options.target !== undefined
     let clip
-    if (options.fullPage === true) {
+    if (cropped) {
+      const bounds = await this.evaluateIn(page, boundsExpression(options.target))
+      if (!bounds || bounds.found !== true) throw new CdpError('未找到可截图的目标')
+      if (!(bounds.width >= 1 && bounds.height >= 1)) throw new CdpError('目标尺寸为 0，无法截图')
+      clip = { x: Math.floor(bounds.x), y: Math.floor(bounds.y), ...rasterSize(bounds, scale) }
+    } else if (options.fullPage === true) {
       const metrics = await page.send('Page.getLayoutMetrics')
       const size = metrics.cssContentSize ?? metrics.contentSize ?? { width: this.#config.viewportWidth, height: this.#config.viewportHeight }
-      clip = {
-        x: 0,
-        y: 0,
-        width: Math.min(Math.ceil(size.width), 4000),
-        height: Math.min(Math.ceil(size.height), 8000),
-        scale: 1,
-      }
+      clip = { x: 0, y: 0, ...rasterSize(size, scale) }
     }
-    const shot = await page.send('Page.captureScreenshot', {
-      format: 'png',
-      captureBeyondViewport: options.fullPage === true,
-      ...(clip ? { clip } : {}),
-    })
+    if (scale !== 1) await this.#deviceScale(page, scale)
+    let shot
+    try {
+      shot = await page.send('Page.captureScreenshot', {
+        format: 'png',
+        captureBeyondViewport: options.fullPage === true || cropped,
+        ...(clip ? { clip } : {}),
+      })
+    } finally {
+      if (scale !== 1) await this.#deviceScale(page, 1).catch(() => undefined)
+    }
     const buffer = Buffer.from(shot.data, 'base64')
     const directory = this.#screenshots()
     try { mkdirSync(directory, { recursive: true, mode: 0o700 }) } catch { /* fall through to the write error */ }
@@ -822,6 +859,7 @@ export class BrowserManager {
       width: size?.width,
       height: size?.height,
       fullPage: options.fullPage === true,
+      scale,
       url: (await this.summary(page, 200)).url,
     }
   }

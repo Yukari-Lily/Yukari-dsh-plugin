@@ -271,18 +271,25 @@ function registerTools(ctx, config, runtime) {
 
   register({
     name: 'browser_screenshot',
-    description: 'Capture the current page as a PNG file and return its path so it can be opened and inspected. Use fullPage to capture the whole scrollable page instead of the viewport.',
+    description: 'Capture the current page as a PNG file and return its path so it can be opened and inspected. Use fullPage for the whole scrollable page, selector for one element, and scale for text or codes that must stay legible.',
     parameters: {
       properties: {
         fullPage: { type: 'boolean', description: 'Capture the entire scrollable page.' },
-        path: { type: 'string', description: 'Absolute or relative file path; defaults to a timestamped file in the screenshot directory.' },
+        selector: { type: 'string', description: 'CSS selector of one element to capture instead of the page, for example a QR code.' },
+        scale: { type: 'number', description: 'Device pixels per CSS pixel, from 1 to 4; raise it for small text or a QR code. Defaults to 1.' },
+        path: { type: 'string', description: 'File path for the PNG; relative paths resolve inside the screenshot directory. Defaults to a timestamped file there.' },
       },
     },
     output: {
       schema: { type: 'object', additionalProperties: true, properties: { path: { type: 'string' }, width: { type: 'number' }, height: { type: 'number' } } },
       text: (value) => `Saved screenshot: ${value.path} (${value.width ?? '?'}x${value.height ?? '?'}, ${value.bytes} bytes)${value.fullPage ? ' — full page' : ''}`,
     },
-    execute: (args, exec) => browser.run(() => browser.screenshot({ fullPage: args.fullPage === true, path: args.path }), exec?.signal),
+    execute: (args, exec) => browser.run(() => browser.screenshot({
+      fullPage: args.fullPage === true,
+      scale: args.scale,
+      target: typeof args.selector === 'string' && args.selector.trim() !== '' ? { selector: args.selector.trim() } : undefined,
+      path: args.path,
+    }), exec?.signal),
   }, 180000)
 
   register({

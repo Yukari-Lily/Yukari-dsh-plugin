@@ -456,8 +456,14 @@ test('browser tools forward the executor signal and only claim a deadline they h
   await assert.rejects(tools.get('browser_eval').execute({ expression: '1' }, { signal: controller.signal }), /操作已取消/u)
 })
 
+/** 6x4 PNG header: enough for the size report, no pixels needed. */
+const fakePng = Buffer.alloc(24)
+fakePng.writeUInt32BE(0x89504e47, 0)
+fakePng.writeUInt32BE(6, 16)
+fakePng.writeUInt32BE(4, 20)
+
 /** A CDP client that answers the handful of commands a tool call needs. */
-function fakeCdpClient(calls) {
+function fakeCdpClient(calls, bounds = { found: true, x: 10, y: 20, width: 140, height: 140 }) {
   return {
     open: true,
     handlers: {},
@@ -467,8 +473,10 @@ function fakeCdpClient(calls) {
       calls.push({ method, params })
       if (method === 'Target.getTargets') return { targetInfos: [{ targetId: 'page-1', type: 'page', url: 'about:blank' }] }
       if (method === 'Target.attachToTarget') return { sessionId: 'session-1' }
+      if (method === 'Page.captureScreenshot') return { data: fakePng.toString('base64') }
       if (method === 'Runtime.evaluate') {
         if (params.expression === 'document.readyState') return { result: { value: 'complete' } }
+        if (String(params.expression).includes('getBoundingClientRect')) return { result: { value: bounds } }
         return { result: { value: { url: 'https://example.com/', title: 'Example', text: '', scroll: { y: 0, height: 0, viewport: 0 }, elementCount: 0 } } }
       }
       return {}
@@ -482,6 +490,7 @@ function fakeCdpClient(calls) {
 
 /** A manager whose launch and connection are stubbed; no Chromium is started. */
 async function fakeBrowser(t, options = {}) {
+  const { bounds, ...config } = options
   const directory = await temporary(t)
   const executable = path.join(directory, 'chrome')
   await writeFile(executable, '#!/bin/sh\nexit 0\n')
@@ -494,14 +503,14 @@ async function fakeBrowser(t, options = {}) {
     homeDir: path.join(directory, 'home'),
     screenshotDir: path.join(directory, 'shots'),
     settleMs: 0,
-    ...options,
+    ...config,
   }, { ensureReady: async () => executable, environment: async () => ({}) }, {
     launch: async () => {
       const handle = { endpoint: `ws://127.0.0.1:${9000 + launched.length}/devtools/browser/x`, stop: async () => {} }
       launched.push(handle)
       return handle
     },
-    connect: async () => fakeCdpClient(calls),
+    connect: async () => fakeCdpClient(calls, bounds),
   })
   return { manager, directory, launched, calls }
 }
@@ -521,4 +530,33 @@ test('closing the browser frees it and the next call starts a fresh one', async 
 
   await manager.dispose()
   assert.match(await message(manager.tabs('list')), /浏览器组件已关闭/u, 'dispose stays final')
+})
+
+test('screenshot scale rasterizes at more device pixels and restores the viewport', async (t) => {
+  const { manager, calls, directory } = await fakeBrowser(t)
+  const shot = await manager.screenshot({ scale: 3 })
+  assert.equal(shot.width, 6)
+  assert.equal(shot.height, 4)
+  assert.equal(shot.scale, 3)
+  assert.ok(shot.path.startsWith(path.join(directory, 'shots')), shot.path)
+  assert.deepEqual(await readFile(shot.path), fakePng)
+
+  const scales = calls.filter((call) => call.method === 'Emulation.setDeviceMetricsOverride').map((call) => call.params.deviceScaleFactor)
+  assert.deepEqual(scales, [1, 3, 1], 'attach resets to 1, the capture raises it, and the viewport is restored')
+})
+
+test('a cropped screenshot captures one element in document coordinates', async (t) => {
+  const { manager, calls } = await fakeBrowser(t)
+  const shot = await manager.screenshot({ target: { selector: '.qr' }, scale: 2 })
+  assert.equal(shot.width, 6)
+  const capture = calls.find((call) => call.method === 'Page.captureScreenshot')
+  assert.deepEqual(capture.params.clip, { x: 10, y: 20, width: 140, height: 140, scale: 1 })
+  assert.equal(capture.params.captureBeyondViewport, true, 'an element outside the viewport must still be captured')
+  const scales = calls.filter((call) => call.method === 'Emulation.setDeviceMetricsOverride').map((call) => call.params.deviceScaleFactor)
+  assert.deepEqual(scales, [1, 2, 1])
+
+  const missing = await fakeBrowser(t, { bounds: { found: false } })
+  assert.match(await message(missing.manager.screenshot({ target: { selector: '.gone' } })), /未找到可截图的目标/u)
+  const empty = await fakeBrowser(t, { bounds: { found: true, x: 0, y: 0, width: 0, height: 0 } })
+  assert.match(await message(empty.manager.screenshot({ target: { selector: '.hidden' } })), /目标尺寸为 0/u)
 })
