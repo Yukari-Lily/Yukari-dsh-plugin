@@ -8,6 +8,7 @@ import { USER_AGENT, getUser, parseRepoInput } from '../host/github/lib/api.js'
 import { GitHubController, redact } from '../host/github/lib/controller.js'
 import { apply } from '../host/github/index.js'
 import { GitCredential, buildGitConfig, buildHelperScript, shellQuote, supportsSshSigning } from '../host/github/lib/git.js'
+import { PROMPT_CONTEXT, installPrompt, renderPrompt } from '../host/github/lib/prompt.js'
 import { SigningKey } from '../host/github/lib/signing.js'
 import { GitHubStore } from '../host/github/lib/store.js'
 
@@ -358,9 +359,16 @@ test('the token route reads the header and never echoes the token', { skip: need
 
   const routes = []
   const effects = []
+  const prompts = []
   const ctx = {
     logger: { info() {}, warn() {} },
     connection: { requestRejection: () => undefined },
+    systemPrompt: {
+      context(section) {
+        prompts.push(section)
+        return () => {}
+      },
+    },
     webServer: {
       register(route) {
         routes.push(route)
@@ -411,6 +419,12 @@ test('the token route reads the header and never echoes the token', { skip: need
   assert.equal(saved.json.state.configured, true)
   assert.ok(!JSON.stringify(saved.json).includes(TOKEN), 'the token route must not echo the token')
 
+  // 会话里的模型只能靠这段文本知道凭据已经就位。
+  assert.equal(prompts.length, 1, '注入段只注册一次')
+  assert.equal(prompts[0].name, PROMPT_CONTEXT)
+  assert.match(prompts[0].text(), /账号 octocat/)
+  assert.match(prompts[0].text(), /git ls-remote/)
+
   const state = await call('GET', '/github/api/state')
   assert.equal(state.status, 200)
   assert.ok(!JSON.stringify(state.json).includes(TOKEN), 'the state route must not expose the token')
@@ -422,6 +436,7 @@ test('the token route reads the header and never echoes the token', { skip: need
   const cleared = await call('POST', '/github/api/clear')
   assert.equal(cleared.status, 200)
   assert.equal(cleared.json.state.configured, false)
+  assert.equal(prompts[0].text(), '', '撤销凭据后不能再声称已就绪')
 })
 
 test('disposing one controller keeps the shared include for the other', { skip: needsGit }, async (t) => {
@@ -819,4 +834,68 @@ test('init restores the allowed signers file for an existing key', { skip: needs
   assert.match(await readFile(second.paths.signingAllowedSignersFile, 'utf8'), /^\* ssh-ed25519 /)
   assert.match(await readFile(second.paths.includeFile, 'utf8'), /allowedSignersFile = /)
   assert.equal((await second.state()).signing.enabled, true)
+})
+
+test('the prompt context names where the credentials live and how to check them', () => {
+  // 没配令牌，或配了但 include 没生效：一句话都不说，免得诱导模型去试。
+  assert.equal(renderPrompt(null), '')
+  assert.equal(renderPrompt({ configured: false, git: { helperInstalled: false } }), '')
+  assert.equal(renderPrompt({ configured: true, git: { helperInstalled: false } }), '')
+
+  const ready = renderPrompt({
+    configured: true,
+    git: { helperInstalled: true },
+    account: { login: 'octocat', expiresAt: '2027-02-09 07:18:35 UTC', expired: false },
+  })
+  assert.match(ready, /账号 octocat/)
+  assert.match(ready, /2027-02-09 07:18:35 UTC/)
+  for (const hint of ['gh', '环境变量', '~/.git-credentials', 'SSH']) {
+    assert.ok(ready.includes(hint), `必须点名 ${hint} 查不到凭据`)
+  }
+  assert.match(ready, /git ls-remote/, '要给出唯一有效的确认方式')
+
+  // 没有账号信息时不能编一个出来。
+  const anonymous = renderPrompt({ configured: true, git: { helperInstalled: true }, account: null })
+  assert.ok(!anonymous.includes('账号'))
+  assert.match(anonymous, /凭据助手/)
+
+  const expired = renderPrompt({ configured: true, git: { helperInstalled: true }, account: { login: 'octocat', expired: true } })
+  assert.match(expired, /已过期/)
+  assert.ok(!expired.includes('已就绪'), '过期的令牌不能说成就绪')
+})
+
+test('installPrompt registers one required context and follows the state', () => {
+  const sections = []
+  const ctx = {
+    logger: { warn() {} },
+    systemPrompt: {
+      context(section) {
+        sections.push(section)
+        return () => {}
+      },
+    },
+    effect(fn) {
+      assert.equal(typeof fn(), 'function', '注册要被 ctx.effect 接管')
+      return () => {}
+    },
+  }
+  const refresh = installPrompt(ctx)
+  assert.equal(sections.length, 1)
+  assert.deepEqual(
+    { name: sections[0].name, order: sections[0].order, required: sections[0].required, interpolate: sections[0].interpolate },
+    { name: PROMPT_CONTEXT, order: 118, required: true, interpolate: false },
+  )
+  assert.equal(sections[0].text(), '')
+  refresh({ configured: true, git: { helperInstalled: true }, account: { login: 'octocat', expired: false } })
+  assert.match(sections[0].text(), /账号 octocat/)
+  refresh({ configured: false })
+  assert.equal(sections[0].text(), '')
+})
+
+test('installPrompt survives a host without the systemPrompt service', () => {
+  const warnings = []
+  const refresh = installPrompt({ logger: { warn: (message) => warnings.push(message) }, effect: () => () => {} })
+  assert.equal(typeof refresh, 'function')
+  refresh({ configured: false })
+  assert.deepEqual(warnings, [], '缺服务不算故障，不必报警')
 })
