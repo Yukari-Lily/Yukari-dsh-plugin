@@ -204,7 +204,7 @@ function pluginFixture(runtimeState = { status: 'ready', executablePath: '/tmp/c
   const ctx = {
     tools: { register: (tool) => tools.set(tool.name, tool) },
     webServer: { register: (route) => routes.push(route) },
-    connection: { requestRejection: () => undefined },
+    connection: { admit: () => ({ peer: {} }) },
     effect: (callback) => { const cleanup = callback(); if (cleanup) cleanups.push(cleanup) },
     logger: () => ({ warn: () => {} }),
   }

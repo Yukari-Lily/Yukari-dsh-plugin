@@ -265,9 +265,37 @@ test('getPresetDefinition and installed JSON share one full definition', async (
   assert.deepEqual(portable, resolve(disk))
 })
 
-test('the unrestricted preset keeps the Office tool the host ships', async () => {
-  const json = JSON.parse(await readFile(new URL('../host/purge/presets/unrestricted/preset.json', import.meta.url), 'utf8'))
-  assert.equal(json.plugins.some((row) => row.name === '@deepseek-ai/dsh-tool-office'), true)
+/** The tool row whose package was renamed from office to document in 0.2.3. */
+const toolRow = () => getPresetDefinition().plugins.find((row) => row.id === 'tool-document' || row.id === 'tool-office')
+
+test('the unrestricted preset names the document tool package the host ships', async (t) => {
+  const bundled = JSON.parse(await readFile(new URL('../host/purge/presets/unrestricted/preset.json', import.meta.url), 'utf8'))
+  assert.equal(bundled.plugins.some((row) => row.name === '@deepseek-ai/dsh-tool-document'), true, 'the bundled copy names the current package')
+
+  const home = await mkdtemp(path.join(os.tmpdir(), 'yukari-preset-tools-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const previous = process.env.DSH_INSTALL_DIR
+  t.after(() => {
+    if (previous === undefined) delete process.env.DSH_INSTALL_DIR
+    else process.env.DSH_INSTALL_DIR = previous
+  })
+  process.env.DSH_INSTALL_DIR = home
+  assert.equal(toolRow().name, '@deepseek-ai/dsh-tool-office', 'a host without the renamed package gets the old row')
+
+  delete process.env.DSH_INSTALL_DIR
+  assert.equal(toolRow().name, '@deepseek-ai/dsh-tool-document', 'an install we cannot locate keeps the bundled name')
+  process.env.DSH_INSTALL_DIR = home
+
+  const installed = path.join(home, 'node_modules', '@deepseek-ai', 'dsh-tool-office')
+  await mkdir(installed, { recursive: true })
+  await writeFile(path.join(installed, 'package.json'), '{"name":"@deepseek-ai/dsh-tool-office","version":"0.0.0"}')
+  assert.deepEqual(toolRow(), { id: 'tool-office', name: '@deepseek-ai/dsh-tool-office' }, 'a host without the renamed package gets the old row')
+
+  ensurePresetFiles(home)
+  const disk = JSON.parse(await readFile(path.join(home, '.agent-presets/unrestricted/preset.json'), 'utf8'))
+  assert.equal(disk.plugins.some((row) => row.name === '@deepseek-ai/dsh-tool-office'), true, 'the panel copy follows the same row')
+  const yaml = await readFile(path.join(home, '.agent-presets/unrestricted/agent.cordis.yml'), 'utf8')
+  assert.ok(yaml.includes("name: '@deepseek-ai/dsh-tool-office'"), 'the reported composition follows the same row')
 })
 
 test('the unrestricted preset follows the host subagent defaults', async () => {

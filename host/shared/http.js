@@ -78,6 +78,21 @@ export async function readJsonBody(req, limit = BODY_LIMITS.normal) {
 }
 
 /**
+ * Ask Connection whether this request speaks for an admitted Peer.
+ *
+ * `admit` is the standard entry both host generations expose; the older
+ * `requestRejection` wrapper was removed in 0.3.0, and 0.2.2 implements it as
+ * exactly this call, so reading `admit` covers both without a version branch.
+ * @param ctx - plugin context carrying the `connection` service.
+ * @param req - incoming HTTP request.
+ * @returns the status to refuse with, or null when the request is admitted.
+ */
+function refuse(ctx, req) {
+  const admission = ctx.connection.admit(req)
+  return typeof admission?.rejection === 'number' ? admission.rejection : null
+}
+
+/**
  * Wrap a route handler with the connection guard and one error boundary.
  *
  * The guard rejects requests that did not come from an authorised connection;
@@ -89,8 +104,8 @@ export async function readJsonBody(req, limit = BODY_LIMITS.normal) {
  */
 export function guardRoute(ctx, handler) {
   return async (req, res) => {
-    const rejection = ctx.connection.requestRejection(req)
-    if (rejection !== undefined && rejection !== null) {
+    const rejection = refuse(ctx, req)
+    if (rejection !== null) {
       res.statusCode = rejection
       res.end()
       return

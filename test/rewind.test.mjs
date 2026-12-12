@@ -711,7 +711,7 @@ test('the component mounts against a minimal context', async () => {
       events.push(event)
       return () => {}
     },
-    connection: { requestRejection: () => undefined },
+    connection: { admit: () => ({ peer: {} }) },
     webServer: {
       register: (route) => {
         routes.push(route)
@@ -776,7 +776,7 @@ test('the capture hook snapshots before the tool body and confirms after it', as
         hooks.push({ event, handler })
         return () => {}
       },
-      connection: { requestRejection: () => undefined },
+      connection: { admit: () => ({ peer: {} }) },
       webServer: { register: () => () => {} },
       logger: { warn: () => {} },
     }

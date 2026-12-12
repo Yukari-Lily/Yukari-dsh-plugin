@@ -264,17 +264,37 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
     return resolveRoot({ persistence, config, env: process.env })
   }
 
-  /** Cached title of one cold Session, without re-reading its log. */
+  /**
+   * Cached title of one cold Session, without re-reading its log.
+   *
+   * 0.3.0 moved the read from the `sessionProjectionCache` service to
+   * `sessionProjections.getProjectionsFromCache`; both return `{ values }`, so
+   * one extraction serves either host. An earlier-format record is accepted
+   * because a title is still meaningful after a format upgrade.
+   */
   function cachedTitle(header) {
+    const projections = optional('sessionProjections')
+    if (projections !== undefined && typeof projections.getProjectionsFromCache === 'function') {
+      try {
+        const snapshot = projections.getProjectionsFromCache(header, ['title'], { acceptLowerFormatVersion: true })
+        return titleOf(snapshot)
+      } catch {
+        return null
+      }
+    }
     const cache = optional('sessionProjectionCache')
     if (cache === undefined || typeof cache.cachedSnapshot !== 'function') return null
     try {
-      const snapshot = cache.cachedSnapshot(header, ['title'])
-      const value = snapshot?.values?.title
-      return typeof value === 'string' && value !== '' ? value : null
+      return titleOf(cache.cachedSnapshot(header, ['title']))
     } catch {
       return null
     }
+  }
+
+  /** Extract a non-empty title from one projection snapshot. */
+  function titleOf(snapshot) {
+    const value = snapshot?.values?.title
+    return typeof value === 'string' && value !== '' ? value : null
   }
 
   /** Latest title of one live Session. */

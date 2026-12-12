@@ -362,7 +362,7 @@ test('the token route reads the header and never echoes the token', { skip: need
   const prompts = []
   const ctx = {
     logger: { info() {}, warn() {} },
-    connection: { requestRejection: () => undefined },
+    connection: { admit: () => ({ peer: {} }) },
     systemPrompt: {
       context(section) {
         prompts.push(section)

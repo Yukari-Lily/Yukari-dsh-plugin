@@ -2,6 +2,18 @@
 
 按提交时间倒序，只记用户可见的行为变化与结构性改动。版本号随功能提交递增，一段对应一次功能提交。
 
+## 0.8.6（2026-12-13，兼容 DSH 0.3.0-rc.1）
+
+### 修复
+- 挂载记录改读 Cordis 的根上下文符号：0.3.0 删除了 `ctx.root` 属性（读取会抛错），12 个组件的挂载记录会全部失败。
+- 面板 API 的连接校验改用 `admit()`：0.3.0 删除了 `requestRejection`，此前每个请求都会以 TypeError 结束。
+- 已发布站点与面板图标路由显式声明匿名：0.3.0 的 WebServer 路由默认要求已认证的连接，不声明会让站点与图标一律 503。
+- 无限制模式按宿主实际安装的包选择文档工具行：0.3.0 把 `dsh-tool-office` 改名为 `dsh-tool-document`，写死旧名会让该预设挂载后不可用。
+- 冷会话标题改读 `sessionProjections.getProjectionsFromCache`：0.3.0 删除了 `sessionProjectionCache.cachedSnapshot`，旧接口失效后冷标题会长期缺失。
+
+### 变更
+- 客户端清单补上 `dsh.client.external`，把对 `@deepseek-ai/dsh-client-ui-primitives` 的运行时依赖写成声明。
+
 ## 0.8.5（2026-12-08，会话里能直接知道 GitHub 凭据已就位）
 
 ### 变更

@@ -58,7 +58,9 @@ export function apply(ctx, config = {}) {
 
   /** Register the publish root at one path. */
   const mountSite = (sitePath) => {
-    const release = ctx.webServer.register({ kind: 'prefix', path: sitePath, handler: siteHandler(store, sitePath) })
+    // 站点是给外部访客看的。0.3.0 起 WebServer 的路由默认要求已认证的 Peer，
+    // 不显式声明匿名，已发布站点的每一次访问都会变成 503。
+    const release = ctx.webServer.register({ kind: 'prefix', path: sitePath, auth: 'anonymous', handler: siteHandler(store, sitePath) })
     releaseRoute = release
     mountedPath = sitePath
   }

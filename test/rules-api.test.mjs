@@ -46,7 +46,7 @@ function createCtx({ workspaces, cwd, registryFailure = null }) {
       },
     },
     systemPrompt,
-    connection: { requestRejection: () => undefined },
+    connection: { admit: () => ({ peer: {} }) },
     webServer: {
       register(route) {
         routes.push(route)

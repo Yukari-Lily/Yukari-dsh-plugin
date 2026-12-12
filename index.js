@@ -705,6 +705,9 @@ export function apply(ctx) {
       ctx.webServer.register({
         kind: 'prefix',
         path: API_PATH,
+        // `<img>` 拉图标时不带凭证，其余动作仍要求已认证的 Peer；0.3.0 的路由
+        // 默认就是 required，这里只把图标那一条放开。
+        auth: (request) => (request.url.pathname === `${API_PATH}/icon` ? 'anonymous' : 'required'),
         handler: async (req, res) => {
           const url = new URL(String(req.url), 'http://localhost')
           const action = url.pathname.slice(API_PATH.length).replace(/^\/+|\/+$/g, '')

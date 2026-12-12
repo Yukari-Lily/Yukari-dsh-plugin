@@ -12,12 +12,21 @@
 /** Component keys, in panel order. */
 export const COMPONENTS = ['chats', 'sites', 'files', 'rules', 'skills', 'presets', 'proxy', 'github', 'purge', 'browser', 'runtime', 'rewind']
 
-/** Root-level record key. */
-const KEY = 'yukari.mounted'
+/** Root-level record key: a global symbol, so the proxy never has to admit a new property name. */
+const KEY = Symbol.for('yukari.mounted')
+
+/**
+ * Root-context key.
+ *
+ * Cordis 4 moved the root from the `ctx.root` property to this global symbol;
+ * reading the property on a newer host throws. The symbol is safe on both:
+ * an older context simply has no such key.
+ */
+const APP_ROOT = Symbol.for('cordis.root')
 
 /** The shared record object on the app root. */
 function record(ctx) {
-  const root = ctx.root ?? ctx
+  const root = ctx[APP_ROOT] ?? ctx.root ?? ctx
   let value = root[KEY]
   if (value === undefined || value === null || typeof value !== 'object') {
     value = {}
