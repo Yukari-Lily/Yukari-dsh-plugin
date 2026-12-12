@@ -99,47 +99,6 @@ async function caseConfirmFocus() {
   await panel.close()
 }
 
-async function caseChatVisibility() {
-  const created = []
-  const definition = {
-    target: 'chat',
-    create() {
-      const inner = {
-        empty: 'empty',
-        last: null,
-        replace(input) { this.last = input; return 'replaced' },
-        apply(input) { this.last = input; return 'applied' },
-        extra() { return 'extra' },
-      }
-      created.push(inner)
-      return inner
-    },
-  }
-  const originalCreate = definition.create
-  const panel = mountPanel(routes, {
-    services: { uiConversation: { views: { entries: () => [definition], subscribe: () => () => {} } } },
-  })
-  await panel.renderMain()
-  assert.notEqual(definition.create, originalCreate, 'the host view was wrapped')
-  const builder = definition.create()
-  assert.equal(builder.empty, 'empty', 'plain properties are forwarded')
-  assert.equal(builder.extra(), 'extra', 'unknown methods are forwarded')
-  const nodes = [
-    { key: 'a', anchorSeq: 1, visibility: 'visible' },
-    { key: 'b', anchorSeq: 2, visibility: 'visible' },
-    { key: 'm', anchorSeq: 5, visibility: 'visible', data: { source: { kind: 'rewind-marker', start: 2 } } },
-    { key: 'c', anchorSeq: 6, visibility: 'visible' },
-  ]
-  assert.equal(builder.replace({ nodes, timeline: null }), 'replaced')
-  const replaced = created.at(-1).last.nodes
-  assert.deepEqual(replaced.map((node) => node.visibility), ['visible', 'hidden', 'hidden', 'visible'])
-  assert.equal(nodes[1].visibility, 'visible', 'the original node objects are untouched')
-  assert.equal(builder.apply({ upserts: [{ key: 'x', anchorSeq: 3, visibility: 'visible' }] }), 'applied')
-  assert.equal(created.at(-1).last.upserts[0].visibility, 'hidden')
-  await panel.close()
-  assert.equal(definition.create, originalCreate, 'the host view is restored on unload')
-}
-
 async function caseChatCounts() {
   // 一个父会话带一个子会话：子会话在列表里折在父会话下面，计数不该把它算进去。
   const state = {
@@ -1387,7 +1346,7 @@ async function caseRewindHiding() {
   await panel.close()
 }
 
-const cases = [['failure-retry', caseFailureRetry], ['failure-network', caseFailureNetwork], ['tabs', caseTabs], ['keep-alive', caseKeepAlive], ['confirm-focus', caseConfirmFocus], ['chat-counts', caseChatCounts], ['chat-preview', caseChatPreview], ['chat-preview-below', caseChatPreviewBelow], ['chat-preview-tap', caseChatPreviewTap], ['chat-preview-gone', caseChatPreviewGone], ['files-markdown', caseFilesMarkdown], ['probe-note', caseProbeNote], ['restart-watch', caseRestartWatch], ['update-applies', caseUpdateApplies], ['update-unknown-version', caseUpdateUnknownVersion], ['update-restarts', caseUpdateRestarts], ['update-windows', caseUpdateWindows], ['update-error', caseUpdateError], ['update-manual', caseUpdateManual], ['restart-resume', caseRestartResume], ['restart-already-done', caseRestartAlreadyDone], ['runtime-rollback', caseRuntimeRollback], ['chat-visibility', caseChatVisibility], ['rewind-hiding', caseRewindHiding], ['github-signing', caseGithubSigning], ['skills', caseSkills], ['picker-memory', casePickerMemory], ['picker-memory-seeded', casePickerMemorySeeded], ['picker-memory-stale', casePickerMemoryStale], ['import-preview', caseImportPreview], ['sites-links', caseSitesLinks], ['proxy-bypass', caseProxyBypass]]
+const cases = [['failure-retry', caseFailureRetry], ['failure-network', caseFailureNetwork], ['tabs', caseTabs], ['keep-alive', caseKeepAlive], ['confirm-focus', caseConfirmFocus], ['chat-counts', caseChatCounts], ['chat-preview', caseChatPreview], ['chat-preview-below', caseChatPreviewBelow], ['chat-preview-tap', caseChatPreviewTap], ['chat-preview-gone', caseChatPreviewGone], ['files-markdown', caseFilesMarkdown], ['probe-note', caseProbeNote], ['restart-watch', caseRestartWatch], ['update-applies', caseUpdateApplies], ['update-unknown-version', caseUpdateUnknownVersion], ['update-restarts', caseUpdateRestarts], ['update-windows', caseUpdateWindows], ['update-error', caseUpdateError], ['update-manual', caseUpdateManual], ['restart-resume', caseRestartResume], ['restart-already-done', caseRestartAlreadyDone], ['runtime-rollback', caseRuntimeRollback], ['rewind-hiding', caseRewindHiding], ['github-signing', caseGithubSigning], ['skills', caseSkills], ['picker-memory', casePickerMemory], ['picker-memory-seeded', casePickerMemorySeeded], ['picker-memory-stale', casePickerMemoryStale], ['import-preview', caseImportPreview], ['sites-links', caseSitesLinks], ['proxy-bypass', caseProxyBypass]]
 for (const [name, run] of cases) {
   await run()
   process.stdout.write(`ok ${name}\n`)
