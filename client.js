@@ -2956,25 +2956,23 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (!src || !tabId || typeof ResizeObserver === 'undefined') return
         let timer
-        const observer = new ResizeObserver(() => {
+        const observer = new ResizeObserver(([{ contentRect }]) => {
           clearTimeout(timer)
+          if (!contentRect.width || !contentRect.height) return
           timer = setTimeout(() => {
             const box = contentBox()
             if (!box) return
-            // A device viewport of its own, rather than one shaped by the tab:
-            // the page keeps a stable layout when the sidebar is resized, and
-            // the picture is scaled to fit whole instead of being cropped.
-            const width = desktop ? 1280 : 390
-            const height = desktop ? 900 : 844
+            // The page gets the tab's own rectangle, so the picture is shown
+            // one to one: no letterbox, no shrink, text at its native size.
+            const width = desktop ? 1280 : Math.min(1920, Math.max(320, Math.floor(contentRect.width)))
+            const height = desktop ? 900 : Math.min(1440, Math.max(240, Math.floor(contentRect.height)))
             // Device pixels per CSS pixel of this screen: a 1x screen must not
             // get a 2x frame it then downsamples back.
             const dpr = Math.min(3, Math.max(1, Math.round(window.devicePixelRatio || 1)))
-            // The frame is shown smaller than its CSS size, so it has to be
-            // rasterized denser than the viewport for the fit view to stay sharp.
-            const zoom = Math.max(0.25, Math.min(4, width / box.width))
-            // One decimal is the precision a screen can tell apart; finer
-            // steps would only restart the cast for nothing.
-            const key = `${tabId}:${desktop ? 'desktop' : 'device'}:${width}x${height}@${zoom.toFixed(1)}`
+            // The desktop preset is shown scaled down, so it asks for a denser
+            // frame in proportion; the tab-sized viewport is already one to one.
+            const zoom = desktop ? Math.max(0.1, Math.min(4, width / box.width)) : 1
+            const key = `${tabId}:${desktop ? 'desktop' : width + 'x' + height}@${dpr}:${zoom.toFixed(1)}`
             // Only react to our local layout. Two viewers must not fight over the viewport.
             if (resized.current === key) return
             resized.current = key

@@ -1152,7 +1152,10 @@ export class BrowserManager {
         await this.#deviceScale(page, scale, size)
         page.viewport = action.desktop ? undefined : size
         page.scale = scale
-        this.#view.reset()
+        // The cast keeps running: only the viewport changed, and the next
+        // repaint covers it. Clearing the frame here would make the tab blink
+        // on every drag of the sidebar.
+        this.#view.invalidate()
         return
       }
       default: throw new Error('Unknown browser action')

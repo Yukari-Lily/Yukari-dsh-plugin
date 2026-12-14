@@ -10,10 +10,8 @@ export class BrowserView {
   #waiters = new Set()
   #fallback = false
   #version = randomUUID()
-  #maxWidth = 0
-  #maxHeight = 0
-  #pending = false
   #capturedAt = 0
+  #sharpTimer
 
   get version() { return this.#version }
 
@@ -23,10 +21,21 @@ export class BrowserView {
 
   reset() {
     clearTimeout(this.#timer)
+    clearTimeout(this.#sharpTimer)
     if (this.#page && !this.#fallback) this.#page.send('Page.stopScreencast').catch(() => {})
     this.#page = this.#frame = undefined
-    this.#maxWidth = this.#maxHeight = 0
-    this.#pending = false
+    this.#version = randomUUID()
+    this.#wake()
+  }
+
+  /**
+   * Keep the cast running but make earlier commands stale.
+   *
+   * A viewport change leaves the picture valid (the next repaint covers it) and
+   * only invalidates input aimed at the old size, so the tab does not blink
+   * while the sidebar is being dragged.
+   */
+  invalidate() {
     this.#version = randomUUID()
     this.#wake()
   }
@@ -43,34 +52,42 @@ export class BrowserView {
       this.reset()
     } else if (method === 'Page.screencastFrame') {
       page.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {})
-      // The frame itself is not used: Chrome caps a cast at the viewport's CSS
-      // size, which is soft on any screen with more device pixels than that.
-      // The event only says "the page repainted"; the frame is taken below at
-      // the page's own device pixel ratio.
-      this.#pending = true
+      // Chrome emits this frame at the viewport's CSS size: instant, but soft
+      // on a screen with more device pixels than that. Show it at once so a
+      // drag or a scroll follows the pointer, then replace it with a capture
+      // at the real device ratio once the page settles.
+      this.#frame = { id: randomUUID(), data: params.data }
+      this.#scheduleSharp()
       this.#wake()
     }
   }
 
   /** Note that input changed the page, so the next poll takes a new frame. */
   touch() {
-    this.#pending = true
     this.#wake()
+  }
+
+  /** Take the sharp frame once the page stops repainting. */
+  #scheduleSharp() {
+    clearTimeout(this.#sharpTimer)
+    this.#sharpTimer = setTimeout(() => { this.#capture().catch(() => undefined) }, 160)
+    this.#sharpTimer.unref?.()
   }
 
   /** Capture the viewport at the page's device pixel ratio. */
   async #capture() {
     const page = this.#page
     if (!page) return
-    // A page that animates repaints continuously; rasterizing every repaint
-    // would keep a core busy for a picture nobody can watch faster than this.
-    const wait = this.#capturedAt + 80 - Date.now()
+    // A page that keeps repainting would reset this pass over and over; the
+    // floor keeps a burst from rasterizing more often than it is worth.
+    const wait = this.#capturedAt + 60 - Date.now()
     if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait))
     if (this.#page !== page) return
     try {
       const { data } = await page.send('Page.captureScreenshot', { format: 'jpeg', quality: 85 })
       this.#frame = { id: randomUUID(), data }
       this.#capturedAt = Date.now()
+      this.#wake()
     } catch {
       // A page mid-navigation can refuse; the previous frame stays on screen.
     }
@@ -91,15 +108,10 @@ export class BrowserView {
     const scale = Number.isFinite(view.scale) ? view.scale : 1
     const maxWidth = Math.min(4096, Math.round(width * scale))
     const maxHeight = Math.min(4096, Math.round(height * scale))
-    // Chrome caps every frame at the size the cast was started with, so a
-    // denser viewport needs a new cast; otherwise the frames stay at the old
-    // width and the tab shows a soft image again.
-    if (this.#page !== page || maxWidth > this.#maxWidth || maxHeight > this.#maxHeight) {
+    if (this.#page !== page) {
       this.reset()
       this.#page = page
       this.#fallback = false
-      this.#maxWidth = maxWidth
-      this.#maxHeight = maxHeight
       try {
         await page.send('Page.startScreencast', {
           format: 'jpeg',
@@ -121,7 +133,7 @@ export class BrowserView {
   }
 
   async next(version, after, signal) {
-    if (this.version === version && !this.#pending && this.#frame?.id === after && !signal.aborted) {
+    if (this.version === version && this.#frame?.id === after && !signal.aborted) {
       if (this.#waiters.size >= 16) throw appError('Too many viewers', null, null, 429)
       await new Promise(resolve => {
         const done = () => {
@@ -136,11 +148,9 @@ export class BrowserView {
       })
     }
     if (this.version !== version) return { changed: true }
-    if (this.#pending) {
-      this.#pending = false
-      await this.#capture()
-      if (this.version !== version) return { changed: true }
-    }
+    // Without a cast there are no repaint events, so the poll itself has to
+    // take a frame every time it finds the previous one still current.
+    if (this.#fallback && this.#frame?.id === after) await this.#capture()
     return { version, frame: this.#frame?.id === after ? undefined : this.#frame, fallback: this.#fallback }
   }
 }
