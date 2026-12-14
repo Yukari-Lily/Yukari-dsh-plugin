@@ -628,9 +628,12 @@ test('the live view rasterizes at the ratio the viewing screen needs', async (t)
   // A 1x screen must not receive a 2x frame it then has to shrink again.
   assert.equal(await scaleAfter({ dpr: 1, zoom: 1 }), 1)
   assert.equal(await scaleAfter({ dpr: 2, zoom: 1 }), 2)
-  // Shown smaller than its own CSS size, the frame has to be denser to stay sharp.
-  assert.equal(await scaleAfter({ dpr: 2, zoom: 1.5 }), 3)
-  assert.equal(await scaleAfter({ dpr: 3, zoom: 3 }), 3, 'the cap keeps rasterization affordable')
+  // Shown smaller than its own CSS size, one frame pixel covers more than one
+  // display pixel, so the frame may stay at the screen ratio.
+  assert.equal(await scaleAfter({ dpr: 2, zoom: 1.5 }), 2)
+  // Shown larger than its CSS size, it needs extra density to stay sharp.
+  assert.equal(await scaleAfter({ dpr: 2, zoom: 0.6 }), 3)
+  assert.equal(await scaleAfter({ dpr: 3, zoom: 0.4 }), 3, 'the cap keeps rasterization affordable')
 })
 
 test('the page is presented as an ordinary desktop browser', async (t) => {

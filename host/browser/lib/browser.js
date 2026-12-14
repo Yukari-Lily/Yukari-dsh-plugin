@@ -59,9 +59,9 @@ export function desktopUserAgent(product, platform = process.platform) {
 /**
  * Device pixels per CSS pixel for the live view.
  *
- * The frame is shown at `zoom` CSS pixels per viewport pixel on a screen with
- * `dpr` device pixels per CSS pixel, so it has to be rasterized at their
- * product. A 1x screen gets a 1x frame instead of a 2x one the browser then
+ * The frame is shown at `1/zoom` of its CSS width on a screen with `dpr`
+ * device pixels per CSS pixel, so one displayed pixel needs `dpr / zoom` frame
+ * pixels. A 1x screen gets a 1x frame instead of a 2x one the browser then
  * shrinks again, which is exactly what makes text look soft.
  * @param view - `{ dpr, zoom }` reported by the tab.
  * @param ceiling - most device pixels per CSS pixel Chrome rasterizes cheaply.
@@ -70,7 +70,7 @@ export function desktopUserAgent(product, platform = process.platform) {
 export function viewerScale({ dpr, zoom } = {}, ceiling = 3) {
   const ratio = Number.isFinite(dpr) && dpr > 0 ? dpr : 1
   const fit = Number.isFinite(zoom) && zoom > 0 ? zoom : 1
-  return Math.min(ceiling, Math.max(1, Math.ceil(ratio * fit - 1e-6)))
+  return Math.min(ceiling, Math.max(1, Math.ceil(ratio / fit - 1e-6)))
 }
 
 /**

@@ -57,7 +57,6 @@ window.__ModuleLoader__.load({
       bAgent: 'Agent 浏览器',
       bStart: '启动浏览器',
       bDisabled: '请先启用 Yukari 的共享浏览器组件。',
-      bStale: '页面已切换，请核对后重试。',
       bTabs: '选择标签页',
       bNew: '新建标签页',
       bCloseTab: '关闭当前标签页',
@@ -702,7 +701,6 @@ window.__ModuleLoader__.load({
       bAgent: 'Agent Browser',
       bStart: 'Start browser',
       bDisabled: 'Enable the Yukari shared browser component first.',
-      bStale: 'The page changed. Check it before trying again.',
       bTabs: 'Select tab',
       bNew: 'New tab',
       bCloseTab: 'Close current tab',
@@ -2730,7 +2728,7 @@ window.__ModuleLoader__.load({
 .yk-cast button:disabled { cursor:wait; opacity:.5; }
 .yk-cast :focus-visible { outline:2px solid var(--dsw-alias-state-business-primary); }
 .yk-castStage { position:relative; flex:1; min-height:0; overflow:hidden; overscroll-behavior:contain; display:flex; background:color-mix(in srgb,currentColor 4%,transparent); }
-.yk-castStage img { flex:none; margin:auto; max-width:100%; max-height:100%; width:auto; height:auto; touch-action:none; user-select:none; -webkit-user-drag:none; }
+.yk-castStage img { flex:none; width:100%; height:100%; object-fit:contain; touch-action:none; user-select:none; -webkit-user-drag:none; }
 .yk-castStage textarea { position:absolute; top:0; left:0; width:1px; height:1px; opacity:0; pointer-events:none; }
 .yk-castStage:focus-within { box-shadow:inset 0 0 0 1px var(--dsw-alias-state-business-primary); }
 .yk-castEmpty { display:flex; flex-direction:column; gap:12px; margin:auto; align-items:center; padding:24px; max-width:330px; text-align:center; }
@@ -2834,8 +2832,12 @@ window.__ModuleLoader__.load({
             if (navigation) { setDraft(null); restart() }
             return result
           } catch (e) {
-            if (signal.aborted || type === 'hover' || type === 'cursor' || (type === 'resize' && e.status === 409)) return undefined
-            setError(e.status === 409 ? t('bStale') : messageOf(e))
+            if (signal.aborted || type === 'hover' || type === 'cursor') return undefined
+            // 409 means another command changed the page (a resize reset the
+            // view): resync instead of showing it as a failure the user has to
+            // acknowledge with a click that may not even land.
+            if (e.status === 409) { restart(); return undefined }
+            setError(messageOf(e))
             restart()
             return undefined
           } finally {
@@ -2848,8 +2850,28 @@ window.__ModuleLoader__.load({
         lane.current = request
         return request
       }
+      /**
+       * The rectangle the page itself occupies inside the stage.
+       *
+       * The picture keeps the device aspect ratio and is letterboxed into the
+       * stage, so pointer coordinates belong to the picture, not to the box.
+       * @returns the rendered page rectangle, or null before the first frame.
+       */
+      const contentBox = () => {
+        const el = stage.current
+        if (!el || !view?.width || !view?.height) return null
+        const rect = el.getBoundingClientRect()
+        const ratio = view.width / view.height
+        const width = Math.min(rect.width, rect.height * ratio)
+        return {
+          left: rect.left + (rect.width - width) / 2,
+          top: rect.top + (rect.height - width / ratio) / 2,
+          width,
+          height: width / ratio,
+        }
+      }
       const point = e => {
-        const rect = e.currentTarget.getBoundingClientRect()
+        const rect = contentBox() ?? e.currentTarget.getBoundingClientRect()
         const clamp = x => Math.min(1, Math.max(0, x))
         return { x: clamp((e.clientX - rect.left) / rect.width), y: clamp((e.clientY - rect.top) / rect.height) }
       }
@@ -2934,28 +2956,29 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (!src || !tabId || typeof ResizeObserver === 'undefined') return
         let timer
-        const observer = new ResizeObserver(([{ contentRect: rect }]) => {
+        const observer = new ResizeObserver(() => {
           clearTimeout(timer)
-          if (!rect.width || !rect.height) return
-          const height = Math.min(1440, Math.max(240, Math.floor(rect.height)))
-          // A page laid out for the tab's own rectangle looks like a landscape
-          // window. Keep the viewport to a portrait device shape and leave the
-          // leftover width as margin, so the frame is shown at its own size
-          // instead of being shrunk into the box.
-          const portrait = Math.floor(height * 0.62)
-          const width = Math.min(1920, Math.max(320, desktop ? Math.floor(rect.width) : Math.min(Math.floor(rect.width), portrait)))
-          // Device pixels per CSS pixel of this screen: a 1x screen must not get
-          // a 2x frame it then downsamples back.
-          const dpr = Math.min(3, Math.max(1, Math.round(window.devicePixelRatio || 1)))
-          const zoom = desktop ? width / Math.max(1, Math.floor(rect.width)) : 1
-          const key = tabId + (desktop ? ':desktop' : ':' + width + 'x' + height + '@' + dpr)
-          // Only react to our local layout. Two viewers must not fight over the viewport.
-          if (resized.current === key) return
           timer = setTimeout(() => {
+            const box = contentBox()
+            if (!box) return
+            // A device viewport of its own, rather than one shaped by the tab:
+            // the page keeps a stable layout when the sidebar is resized, and
+            // the picture is scaled to fit whole instead of being cropped.
+            const width = desktop ? 1280 : 390
+            const height = desktop ? 900 : 844
+            // Device pixels per CSS pixel of this screen: a 1x screen must not
+            // get a 2x frame it then downsamples back.
+            const dpr = Math.min(3, Math.max(1, Math.round(window.devicePixelRatio || 1)))
+            // The frame is shown smaller than its CSS size, so it has to be
+            // rasterized denser than the viewport for the fit view to stay sharp.
+            const zoom = Math.max(0.25, Math.min(4, width / box.width))
+            // One decimal is the precision a screen can tell apart; finer
+            // steps would only restart the cast for nothing.
+            const key = `${tabId}:${desktop ? 'desktop' : 'device'}:${width}x${height}@${zoom.toFixed(1)}`
+            // Only react to our local layout. Two viewers must not fight over the viewport.
+            if (resized.current === key) return
             resized.current = key
-            if (desktop ? view.resized : width !== view.width || height !== view.height || dpr !== view.dpr) {
-              send('resize', { width, height, desktop, dpr, zoom })
-            }
+            send('resize', { width, height, desktop, dpr, zoom })
           }, 160)
         })
         observer.observe(stage.current)
@@ -2992,9 +3015,6 @@ window.__ModuleLoader__.load({
             : !src ? (!offline && !view?.refused && t('loading'))
             : h('img', {
               src, alt: active.title || t('bAgent'), draggable: false,
-              // Show the page at its own CSS size; the stage centers it. Widths
-              // follow the data because only the data knows the viewport.
-              style: view?.width ? { width: view.width + 'px', height: view.height + 'px' } : undefined,
               onPointerDown: e => {
                 if (e.button !== 0) return
                 e.preventDefault()
