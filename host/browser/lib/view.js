@@ -10,6 +10,10 @@ export class BrowserView {
   #waiters = new Set()
   #fallback = false
   #version = randomUUID()
+  #maxWidth = 0
+  #maxHeight = 0
+  #pending = false
+  #capturedAt = 0
 
   get version() { return this.#version }
 
@@ -21,6 +25,8 @@ export class BrowserView {
     clearTimeout(this.#timer)
     if (this.#page && !this.#fallback) this.#page.send('Page.stopScreencast').catch(() => {})
     this.#page = this.#frame = undefined
+    this.#maxWidth = this.#maxHeight = 0
+    this.#pending = false
     this.#version = randomUUID()
     this.#wake()
   }
@@ -37,8 +43,36 @@ export class BrowserView {
       this.reset()
     } else if (method === 'Page.screencastFrame') {
       page.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {})
-      this.#frame = { id: randomUUID(), data: params.data }
+      // The frame itself is not used: Chrome caps a cast at the viewport's CSS
+      // size, which is soft on any screen with more device pixels than that.
+      // The event only says "the page repainted"; the frame is taken below at
+      // the page's own device pixel ratio.
+      this.#pending = true
       this.#wake()
+    }
+  }
+
+  /** Note that input changed the page, so the next poll takes a new frame. */
+  touch() {
+    this.#pending = true
+    this.#wake()
+  }
+
+  /** Capture the viewport at the page's device pixel ratio. */
+  async #capture() {
+    const page = this.#page
+    if (!page) return
+    // A page that animates repaints continuously; rasterizing every repaint
+    // would keep a core busy for a picture nobody can watch faster than this.
+    const wait = this.#capturedAt + 80 - Date.now()
+    if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait))
+    if (this.#page !== page) return
+    try {
+      const { data } = await page.send('Page.captureScreenshot', { format: 'jpeg', quality: 85 })
+      this.#frame = { id: randomUUID(), data }
+      this.#capturedAt = Date.now()
+    } catch {
+      // A page mid-navigation can refuse; the previous frame stays on screen.
     }
   }
 
@@ -55,16 +89,23 @@ export class BrowserView {
     const width = Number.isFinite(view.viewportWidth) ? view.viewportWidth : 1280
     const height = Number.isFinite(view.viewportHeight) ? view.viewportHeight : 900
     const scale = Number.isFinite(view.scale) ? view.scale : 1
-    if (this.#page !== page) {
+    const maxWidth = Math.min(4096, Math.round(width * scale))
+    const maxHeight = Math.min(4096, Math.round(height * scale))
+    // Chrome caps every frame at the size the cast was started with, so a
+    // denser viewport needs a new cast; otherwise the frames stay at the old
+    // width and the tab shows a soft image again.
+    if (this.#page !== page || maxWidth > this.#maxWidth || maxHeight > this.#maxHeight) {
       this.reset()
       this.#page = page
       this.#fallback = false
+      this.#maxWidth = maxWidth
+      this.#maxHeight = maxHeight
       try {
         await page.send('Page.startScreencast', {
           format: 'jpeg',
-          quality: 80,
-          maxWidth: Math.min(4096, Math.round(width * scale)),
-          maxHeight: Math.min(4096, Math.round(height * scale)),
+          quality: 85,
+          maxWidth,
+          maxHeight,
         })
       } catch {
         this.#fallback = true
@@ -75,15 +116,12 @@ export class BrowserView {
     this.#timer = setTimeout(() => this.reset(), 5000)
     this.#timer.unref()
     const version = this.version
-    if (this.#fallback || !this.#frame) {
-      const { data } = await page.send('Page.captureScreenshot', { format: 'jpeg', quality: 80 })
-      if (this.version === version) this.#frame = { id: randomUUID(), data }
-    }
+    if (this.#fallback || !this.#frame) await this.#capture()
     return version
   }
 
   async next(version, after, signal) {
-    if (this.version === version && this.#frame?.id === after && !signal.aborted) {
+    if (this.version === version && !this.#pending && this.#frame?.id === after && !signal.aborted) {
       if (this.#waiters.size >= 16) throw appError('Too many viewers', null, null, 429)
       await new Promise(resolve => {
         const done = () => {
@@ -98,6 +136,11 @@ export class BrowserView {
       })
     }
     if (this.version !== version) return { changed: true }
+    if (this.#pending) {
+      this.#pending = false
+      await this.#capture()
+      if (this.version !== version) return { changed: true }
+    }
     return { version, frame: this.#frame?.id === after ? undefined : this.#frame, fallback: this.#fallback }
   }
 }

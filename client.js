@@ -2937,15 +2937,24 @@ window.__ModuleLoader__.load({
         const observer = new ResizeObserver(([{ contentRect: rect }]) => {
           clearTimeout(timer)
           if (!rect.width || !rect.height) return
-          const width = Math.min(1920, Math.max(320, Math.floor(rect.width)))
           const height = Math.min(1440, Math.max(240, Math.floor(rect.height)))
-          const key = tabId + (desktop ? ':desktop' : ':' + width + 'x' + height)
+          // A page laid out for the tab's own rectangle looks like a landscape
+          // window. Keep the viewport to a portrait device shape and leave the
+          // leftover width as margin, so the frame is shown at its own size
+          // instead of being shrunk into the box.
+          const portrait = Math.floor(height * 0.62)
+          const width = Math.min(1920, Math.max(320, desktop ? Math.floor(rect.width) : Math.min(Math.floor(rect.width), portrait)))
+          // Device pixels per CSS pixel of this screen: a 1x screen must not get
+          // a 2x frame it then downsamples back.
+          const dpr = Math.min(3, Math.max(1, Math.round(window.devicePixelRatio || 1)))
+          const zoom = desktop ? width / Math.max(1, Math.floor(rect.width)) : 1
+          const key = tabId + (desktop ? ':desktop' : ':' + width + 'x' + height + '@' + dpr)
           // Only react to our local layout. Two viewers must not fight over the viewport.
           if (resized.current === key) return
           timer = setTimeout(() => {
             resized.current = key
-            if (desktop ? view.resized : width !== view.width || height !== view.height) {
-              send('resize', { width, height, desktop })
+            if (desktop ? view.resized : width !== view.width || height !== view.height || dpr !== view.dpr) {
+              send('resize', { width, height, desktop, dpr, zoom })
             }
           }, 160)
         })
@@ -2983,6 +2992,9 @@ window.__ModuleLoader__.load({
             : !src ? (!offline && !view?.refused && t('loading'))
             : h('img', {
               src, alt: active.title || t('bAgent'), draggable: false,
+              // Show the page at its own CSS size; the stage centers it. Widths
+              // follow the data because only the data knows the viewport.
+              style: view?.width ? { width: view.width + 'px', height: view.height + 'px' } : undefined,
               onPointerDown: e => {
                 if (e.button !== 0) return
                 e.preventDefault()

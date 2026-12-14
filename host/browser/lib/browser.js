@@ -33,6 +33,46 @@ const INPUT_TYPES = new Set(['hover', 'move', 'down', 'up', 'click', 'wheel', 'k
 /** Budget for reconnecting to a browser that is already running. */
 const ADOPT_TIMEOUT_MS = 5000
 
+/** Platform tokens a desktop Chrome writes into its user agent. */
+const UA_PLATFORM = {
+  win32: 'Windows NT 10.0; Win64; x64',
+  darwin: 'Macintosh; Intel Mac OS X 10_15_7',
+  linux: `X11; Linux ${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}`,
+}
+
+/**
+ * A desktop Chrome user agent for a real Chrome build.
+ *
+ * Headless Chrome advertises `HeadlessChrome`, and several sites (Xianyu among
+ * them) answer that with a "forbidden access" page instead of the real one.
+ * Replacing the product token keeps the rest of the identity truthful.
+ * @param product - `Browser.getVersion().product`, such as `Chrome/161.0.8216.0`.
+ * @param platform - Node platform id; anything unknown falls back to Linux.
+ * @returns the user agent string a normal desktop browser would send.
+ */
+export function desktopUserAgent(product, platform = process.platform) {
+  const match = /Chrome\/(\d+)[.\d]*/.exec(String(product ?? ''))
+  const major = match?.[1] ?? '120'
+  return `Mozilla/5.0 (${UA_PLATFORM[platform] ?? UA_PLATFORM.linux}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`
+}
+
+/**
+ * Device pixels per CSS pixel for the live view.
+ *
+ * The frame is shown at `zoom` CSS pixels per viewport pixel on a screen with
+ * `dpr` device pixels per CSS pixel, so it has to be rasterized at their
+ * product. A 1x screen gets a 1x frame instead of a 2x one the browser then
+ * shrinks again, which is exactly what makes text look soft.
+ * @param view - `{ dpr, zoom }` reported by the tab.
+ * @param ceiling - most device pixels per CSS pixel Chrome rasterizes cheaply.
+ * @returns the clamped device scale factor.
+ */
+export function viewerScale({ dpr, zoom } = {}, ceiling = 3) {
+  const ratio = Number.isFinite(dpr) && dpr > 0 ? dpr : 1
+  const fit = Number.isFinite(zoom) && zoom > 0 ? zoom : 1
+  return Math.min(ceiling, Math.max(1, Math.ceil(ratio * fit - 1e-6)))
+}
+
 /**
  * Read the DevTools endpoint Chrome published inside a profile.
  * @param userDataDir - profile directory.
@@ -258,6 +298,7 @@ export class BrowserManager {
   #exitCleanup
   #closed = false
   #disposing
+  #userAgent
 
   /**
    * @param config - the plugin row config, already normalized by the caller.
@@ -503,6 +544,9 @@ export class BrowserManager {
       '--mute-audio',
       '--no-first-run',
       '--no-default-browser-check',
+      // Chrome marks itself as automated for sites; the marker is how many
+      // anti-bot gates decide to serve a block page instead of the page.
+      '--disable-blink-features=AutomationControlled',
       '--disable-background-timer-throttling',
       '--disable-backgrounding-occluded-windows',
       '--disable-renderer-backgrounding',
@@ -627,8 +671,33 @@ export class BrowserManager {
     }
     this.#pages.set(targetId, page)
     await page.send('Page.enable').catch(() => undefined)
+    await this.#applyUserAgent(page).catch(() => undefined)
     await this.#deviceScale(page, 1).catch(() => undefined)
     return page
+  }
+
+  /**
+   * Present the page as an ordinary desktop browser.
+   *
+   * Sites read the product token and `navigator.platform` before they render,
+   * so this has to land before the first navigation, not after it.
+   * @param page - freshly attached page.
+   */
+  async #applyUserAgent(page) {
+    const configured = typeof this.#config.userAgent === 'string' ? this.#config.userAgent.trim() : ''
+    if (this.#userAgent === undefined) {
+      if (configured.length > 0) {
+        this.#userAgent = configured
+      } else {
+        const { product } = await this.#client.send('Browser.getVersion')
+        this.#userAgent = desktopUserAgent(product, process.platform)
+      }
+    }
+    await page.send('Emulation.setUserAgentOverride', {
+      userAgent: this.#userAgent,
+      acceptLanguage: 'zh-CN,zh;q=0.9,en;q=0.8',
+      platform: process.platform === 'darwin' ? 'MacIntel' : process.platform === 'win32' ? 'Win32' : 'Linux x86_64',
+    })
   }
 
   /** Apply the viewport metrics; `factor` is device pixels per CSS pixel. */
@@ -924,7 +993,10 @@ export class BrowserManager {
       // The viewer is what renders this page at device pixel ratio: the first
       // frame is already crisp instead of waiting for a resize round trip.
       if (page.scale === undefined) {
-        page.scale = this.#config.viewScale ?? 2
+        // Until the tab reports the screen it sits on, two device pixels per
+        // CSS pixel is the safe guess: it is sharp on HiDPI and only costs
+        // bytes elsewhere.
+        page.scale = Math.min(2, this.#config.viewScale ?? 2)
         await this.#deviceScale(page, page.scale, size).catch(() => undefined)
       }
       const version = await this.#view.watch(page, { ...size, scale: page.scale })
@@ -967,6 +1039,8 @@ export class BrowserManager {
   /** Dispatch one input action in the input lane. */
   async #input(action) {
     return this.#queueInput(async () => {
+      // Input is the page's reason to repaint; the poll after it takes the frame.
+      this.#view.touch()
       const page = this.#viewedPage(action.version)
       const view = page.viewport ?? this.#config
       switch (action.type) {
@@ -1070,11 +1144,11 @@ export class BrowserManager {
       }
       case 'reload': return page.send('Page.reload')
       case 'resize': {
-        const { width, height } = action
+        const { width, height, dpr, zoom } = action
         if (!action.desktop && !(Number.isInteger(width) && width >= 320 && width <= 1920 &&
           Number.isInteger(height) && height >= 240 && height <= 1440)) throw new Error('Invalid viewport size')
         const size = action.desktop ? this.#config : { viewportWidth: width, viewportHeight: height }
-        const scale = this.#config.viewScale ?? 2
+        const scale = viewerScale({ dpr, zoom }, this.#config.viewScale ?? 3)
         await this.#deviceScale(page, scale, size)
         page.viewport = action.desktop ? undefined : size
         page.scale = scale

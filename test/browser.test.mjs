@@ -608,21 +608,40 @@ test('the tab asks the page which cursor it would show', async () => {
   assert.ok(evaluate.params.expression.includes('elementFromPoint(20, 20)'), evaluate.params.expression)
 })
 
-test('the live view renders at the viewer pixel ratio and reports it', async (t) => {
+test('the live view rasterizes at the ratio the viewing screen needs', async (t) => {
   const { manager, calls } = await fakeBrowser(t)
   await manager.tabs('list')
   const state = await manager.view(undefined, new AbortController().signal)
   assert.ok(state.version)
   const cast = calls.find((call) => call.method === 'Page.startScreencast')
-  assert.equal(cast.params.maxWidth, 1280 * 2, 'the cast captures device pixels')
+  assert.equal(cast.params.maxWidth, 1280 * 2, 'the first frame guesses two device pixels per CSS pixel')
   assert.equal(cast.params.maxHeight, 900 * 2)
 
-  await manager.control({ type: 'resize', version: state.version, width: 500, height: 400 })
-  const metrics = calls.filter((call) => call.method === 'Emulation.setDeviceMetricsOverride').at(-1)
-  assert.deepEqual(
-    { width: metrics.params.width, height: metrics.params.height, dsf: metrics.params.deviceScaleFactor },
-    { width: 500, height: 400, dsf: 2 },
-  )
+  const scaleAfter = async (extra) => {
+    const next = await manager.view(undefined, new AbortController().signal)
+    await manager.control({ type: 'resize', version: next.version, width: 500, height: 400, ...extra })
+    const metrics = calls.filter((call) => call.method === 'Emulation.setDeviceMetricsOverride').at(-1)
+    assert.equal(metrics.params.width, 500)
+    assert.equal(metrics.params.height, 400)
+    return metrics.params.deviceScaleFactor
+  }
+  // A 1x screen must not receive a 2x frame it then has to shrink again.
+  assert.equal(await scaleAfter({ dpr: 1, zoom: 1 }), 1)
+  assert.equal(await scaleAfter({ dpr: 2, zoom: 1 }), 2)
+  // Shown smaller than its own CSS size, the frame has to be denser to stay sharp.
+  assert.equal(await scaleAfter({ dpr: 2, zoom: 1.5 }), 3)
+  assert.equal(await scaleAfter({ dpr: 3, zoom: 3 }), 3, 'the cap keeps rasterization affordable')
+})
+
+test('the page is presented as an ordinary desktop browser', async (t) => {
+  const { manager, calls } = await fakeBrowser(t)
+  await manager.tabs('list')
+  await manager.view(undefined, new AbortController().signal)
+  const override = calls.filter((call) => call.method === 'Emulation.setUserAgentOverride').at(-1)
+  assert.ok(override, 'the user agent is overridden before the first navigation')
+  assert.match(override.params.userAgent, /Chrome\/\d+\.0\.0\.0/)
+  assert.doesNotMatch(override.params.userAgent, /Headless/i)
+  assert.equal(override.params.platform, process.platform === 'darwin' ? 'MacIntel' : process.platform === 'win32' ? 'Win32' : 'Linux x86_64')
 })
 
 test('viewer keys carry text only when they are not shortcuts', async (t) => {

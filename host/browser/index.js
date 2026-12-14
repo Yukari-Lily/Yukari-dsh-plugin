@@ -78,9 +78,11 @@ function normalizeConfig(config = {}) {
     screenshotDir: string(config.screenshotDir) ? path.resolve(string(config.screenshotDir)) : undefined,
     viewportWidth: positive(config.viewportWidth, 1280),
     viewportHeight: positive(config.viewportHeight, 900),
-    // Device pixels per CSS pixel for the right-side live view. 2 keeps text
-    // crisp on a HiDPI screen; the frame is displayed at the tab's CSS size.
-    viewScale: Math.min(3, Math.max(1, Math.round(positive(config.viewScale, 2)))),
+    // Most device pixels per CSS pixel the live view may ask for. The tab
+    // picks its own ratio from the screen it is displayed on, up to this cap.
+    viewScale: Math.min(3, Math.max(1, Math.round(positive(config.viewScale, 3)))),
+    // Empty means "whatever desktop Chrome this build is".
+    userAgent: string(config.userAgent),
     navigationTimeoutMs: positive(config.navigationTimeoutMs, 25000),
     startTimeoutMs: positive(config.startTimeoutMs, 30000),
     settleMs: Number.isFinite(config.settleMs) && config.settleMs >= 0 ? config.settleMs : 300,

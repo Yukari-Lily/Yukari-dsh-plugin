@@ -88,8 +88,9 @@
         # 也能访问面板、内网服务与本机文件，按需改回 false
         allowLocalUrls: true
         allowAnyScreenshotPath: false
-        # 右栏实时画面的像素密度：2 在 HiDPI 屏上不糊，1 最省流量
-        viewScale: 2
+        # 右栏实时画面的像素密度上限：画面按观看屏幕自己的比例抓取，
+        # 这里只是封顶（1 最省流量，3 最清晰）
+        viewScale: 3
 
     - id: yukari-runtime
       name: yukari-dsh-plugin/runtime
