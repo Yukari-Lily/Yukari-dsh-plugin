@@ -78,40 +78,30 @@ export async function readJsonBody(req, limit = BODY_LIMITS.normal) {
 }
 
 /**
- * Ask Connection whether this request speaks for an admitted Peer.
- *
- * `admit` is the standard entry both host generations expose; the older
- * `requestRejection` wrapper was removed in 0.3.0, and 0.2.2 implements it as
- * exactly this call, so reading `admit` covers both without a version branch.
- * @param ctx - plugin context carrying the `connection` service.
- * @param req - incoming HTTP request.
- * @returns the status to refuse with, or null when the request is admitted.
- */
-function refuse(ctx, req) {
-  const admission = ctx.connection.admit(req)
-  return typeof admission?.rejection === 'number' ? admission.rejection : null
-}
-
-/**
  * Wrap a route handler with the connection guard and one error boundary.
  *
  * The guard rejects requests that did not come from an authorised connection;
  * the boundary turns an uncaught failure into the same JSON error shape every
  * action already returns, and never writes a second header block.
  * @param ctx - plugin context carrying the `connection` service.
- * @param handler - `(req, res) => Promise<void>`.
+ * @param handler - `(req, res, peer) => Promise<void>`.
  * @returns the guarded handler.
  */
 export function guardRoute(ctx, handler) {
-  return async (req, res) => {
-    const rejection = refuse(ctx, req)
-    if (rejection !== null) {
-      res.statusCode = rejection
-      res.end()
-      return
-    }
+  return async (req, res, admitted) => {
     try {
-      await handler(req, res)
+      // 0.3 hands the authorised Peer to a required route; 0.2 passes nothing and
+      // needs an explicit admission. The fallback must not run on 0.3 for a
+      // required route: there `admit()` reads `connection.authentication`
+      // through the caller's context, which this plugin never injects, so the
+      // read throws and the request dies before any handler runs.
+      const admission = admitted === undefined ? ctx.connection.admit(req) : { peer: admitted }
+      if (admission?.peer === undefined) {
+        res.statusCode = typeof admission?.rejection === 'number' ? admission.rejection : 503
+        res.end()
+        return
+      }
+      await handler(req, res, admission.peer)
     } catch (error) {
       if (res.headersSent) {
         res.end()

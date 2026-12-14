@@ -708,7 +708,7 @@ export function apply(ctx) {
         // `<img>` 拉图标时不带凭证，其余动作仍要求已认证的 Peer；0.3.0 的路由
         // 默认就是 required，这里只把图标那一条放开。
         auth: (request) => (request.url.pathname === `${API_PATH}/icon` ? 'anonymous' : 'required'),
-        handler: async (req, res) => {
+        handler: async (req, res, peer) => {
           const url = new URL(String(req.url), 'http://localhost')
           const action = url.pathname.slice(API_PATH.length).replace(/^\/+|\/+$/g, '')
 
@@ -721,7 +721,7 @@ export function apply(ctx) {
             res.end(bytes)
             return
           }
-          return guarded(req, res)
+          return guarded(req, res, peer)
         },
       }),
     `yukari: ${API_PATH}/*`,
