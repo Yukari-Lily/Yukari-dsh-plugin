@@ -2727,8 +2727,8 @@ window.__ModuleLoader__.load({
 .yk-cast button:hover { background:color-mix(in srgb,currentColor 8%,transparent); }
 .yk-cast button:disabled { cursor:wait; opacity:.5; }
 .yk-cast :focus-visible { outline:2px solid var(--dsw-alias-state-business-primary); }
-.yk-castStage { position:relative; flex:1; min-height:0; overflow:hidden; overscroll-behavior:contain; display:flex; background:color-mix(in srgb,currentColor 4%,transparent); }
-.yk-castStage img { flex:none; width:100%; height:100%; object-fit:contain; touch-action:none; user-select:none; -webkit-user-drag:none; }
+.yk-castStage { position:relative; flex:1; min-height:0; overflow-x:hidden; overflow-y:auto; overscroll-behavior:contain; display:flex; flex-direction:column; background:color-mix(in srgb,currentColor 4%,transparent); }
+.yk-castStage img { flex:none; display:block; width:100%; height:auto; touch-action:none; user-select:none; -webkit-user-drag:none; }
 .yk-castStage textarea { position:absolute; top:0; left:0; width:1px; height:1px; opacity:0; pointer-events:none; }
 .yk-castStage:focus-within { box-shadow:inset 0 0 0 1px var(--dsw-alias-state-business-primary); }
 .yk-castEmpty { display:flex; flex-direction:column; gap:12px; margin:auto; align-items:center; padding:24px; max-width:330px; text-align:center; }
@@ -2850,28 +2850,10 @@ window.__ModuleLoader__.load({
         lane.current = request
         return request
       }
-      /**
-       * The rectangle the page itself occupies inside the stage.
-       *
-       * The picture keeps the device aspect ratio and is letterboxed into the
-       * stage, so pointer coordinates belong to the picture, not to the box.
-       * @returns the rendered page rectangle, or null before the first frame.
-       */
-      const contentBox = () => {
-        const el = stage.current
-        if (!el || !view?.width || !view?.height) return null
-        const rect = el.getBoundingClientRect()
-        const ratio = view.width / view.height
-        const width = Math.min(rect.width, rect.height * ratio)
-        return {
-          left: rect.left + (rect.width - width) / 2,
-          top: rect.top + (rect.height - width / ratio) / 2,
-          width,
-          height: width / ratio,
-        }
-      }
       const point = e => {
-        const rect = contentBox() ?? e.currentTarget.getBoundingClientRect()
+        // The picture scrolls inside the stage, so its own box (which carries
+        // the scroll offset) is what the pointer has to be measured against.
+        const rect = stage.current?.querySelector('img')?.getBoundingClientRect() ?? e.currentTarget.getBoundingClientRect()
         const clamp = x => Math.min(1, Math.max(0, x))
         return { x: clamp((e.clientX - rect.left) / rect.width), y: clamp((e.clientY - rect.top) / rect.height) }
       }
@@ -2924,8 +2906,8 @@ window.__ModuleLoader__.load({
       }, [tabId])
 
       React.useEffect(() => {
-        const image = stage.current?.querySelector('img')
-        if (!image) return
+        const el = stage.current
+        if (!el) return
         // React delegates wheel passively. Keep scrolling inside the remote page.
         // One request per frame: a trackpad fires dozens of ticks, and the page
         // only needs their sum. The pointer position is the last one seen.
@@ -2936,8 +2918,12 @@ window.__ModuleLoader__.load({
         }
         const onWheel = e => {
           if (e.ctrlKey) return
+          // The picture is taller than the tab on purpose. Scroll it first and
+          // hand the leftover to the page, so the wheel never fights itself.
+          const rest = el.scrollHeight - el.clientHeight
+          if (rest > 0 && ((e.deltaY > 0 && el.scrollTop < rest - 1) || (e.deltaY < 0 && el.scrollTop > 0))) return
           e.preventDefault()
-          const by = e.deltaMode === 1 ? 30 : e.deltaMode === 2 ? image.clientHeight : 1
+          const by = e.deltaMode === 1 ? 30 : e.deltaMode === 2 ? el.clientHeight : 1
           const at = point(e)
           const batch = wheelBatch.current ?? { x: at.x, y: at.y, deltaX: 0, deltaY: 0 }
           batch.x = at.x
@@ -2949,8 +2935,8 @@ window.__ModuleLoader__.load({
             requestAnimationFrame(flush)
           }
         }
-        image.addEventListener('wheel', onWheel, { passive: false })
-        return () => image.removeEventListener('wheel', onWheel)
+        el.addEventListener('wheel', onWheel, { passive: false })
+        return () => el.removeEventListener('wheel', onWheel)
       }, [version, !!src])
 
       React.useEffect(() => {
@@ -2960,23 +2946,23 @@ window.__ModuleLoader__.load({
           clearTimeout(timer)
           if (!contentRect.width || !contentRect.height) return
           timer = setTimeout(() => {
-            const box = contentBox()
-            if (!box) return
-            // The page gets the tab's own rectangle, so the picture is shown
-            // one to one: no letterbox, no shrink, text at its native size.
-            const width = desktop ? 1280 : Math.min(1920, Math.max(320, Math.floor(contentRect.width)))
-            const height = desktop ? 900 : Math.min(1440, Math.max(240, Math.floor(contentRect.height)))
             // Device pixels per CSS pixel of this screen: a 1x screen must not
             // get a 2x frame it then downsamples back.
             const dpr = Math.min(3, Math.max(1, Math.round(window.devicePixelRatio || 1)))
-            // The desktop preset is shown scaled down, so it asks for a denser
-            // frame in proportion; the tab-sized viewport is already one to one.
-            const zoom = desktop ? Math.max(0.1, Math.min(4, width / box.width)) : 1
-            const key = `${tabId}:${desktop ? 'desktop' : width + 'x' + height}@${dpr}:${zoom.toFixed(1)}`
+            // The viewport is measured in this screen's device pixels, so the
+            // frame arrives at the size it is displayed at: no upscaling, no
+            // soft text, and no second, sharper frame to flicker against.
+            const deviceWidth = desktop ? 1280 : Math.min(1920, Math.max(320, Math.floor(contentRect.width * dpr)))
+            // Twice the visible height, also in device pixels: the page is laid
+            // out for a window that scrolls through it, so more of it is
+            // available without shrinking the text.
+            const deviceHeight = desktop ? 900 : Math.min(2400, Math.max(240, Math.floor(contentRect.height * dpr * 2)))
+            const zoom = desktop ? Math.max(0.1, Math.min(4, deviceWidth / Math.max(1, Math.floor(contentRect.width)))) : 1
+            const key = `${tabId}:${deviceWidth}x${deviceHeight}:${zoom.toFixed(1)}`
             // Only react to our local layout. Two viewers must not fight over the viewport.
             if (resized.current === key) return
             resized.current = key
-            send('resize', { width, height, desktop, dpr, zoom })
+            send('resize', { width: deviceWidth, height: deviceHeight, desktop, dpr: 1, zoom })
           }, 160)
         })
         observer.observe(stage.current)

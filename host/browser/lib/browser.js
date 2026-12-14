@@ -999,7 +999,7 @@ export class BrowserManager {
         page.scale = Math.min(2, this.#config.viewScale ?? 2)
         await this.#deviceScale(page, page.scale, size).catch(() => undefined)
       }
-      const version = await this.#view.watch(page, { ...size, scale: page.scale })
+      const version = await this.#view.watch(page)
       return { tabs, active: page.targetId, version, resized: !!page.viewport, width: size.viewportWidth, height: size.viewportHeight }
     })
     if (!state || state.refused) return state
@@ -1146,7 +1146,7 @@ export class BrowserManager {
       case 'resize': {
         const { width, height, dpr, zoom } = action
         if (!action.desktop && !(Number.isInteger(width) && width >= 320 && width <= 1920 &&
-          Number.isInteger(height) && height >= 240 && height <= 1440)) throw new Error('Invalid viewport size')
+          Number.isInteger(height) && height >= 240 && height <= 2400)) throw new Error('Invalid viewport size')
         const size = action.desktop ? this.#config : { viewportWidth: width, viewportHeight: height }
         const scale = viewerScale({ dpr, zoom }, this.#config.viewScale ?? 3)
         await this.#deviceScale(page, scale, size)

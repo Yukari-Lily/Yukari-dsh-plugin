@@ -11,7 +11,6 @@ export class BrowserView {
   #fallback = false
   #version = randomUUID()
   #capturedAt = 0
-  #sharpTimer
 
   get version() { return this.#version }
 
@@ -21,7 +20,6 @@ export class BrowserView {
 
   reset() {
     clearTimeout(this.#timer)
-    clearTimeout(this.#sharpTimer)
     if (this.#page && !this.#fallback) this.#page.send('Page.stopScreencast').catch(() => {})
     this.#page = this.#frame = undefined
     this.#version = randomUUID()
@@ -52,12 +50,9 @@ export class BrowserView {
       this.reset()
     } else if (method === 'Page.screencastFrame') {
       page.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {})
-      // Chrome emits this frame at the viewport's CSS size: instant, but soft
-      // on a screen with more device pixels than that. Show it at once so a
-      // drag or a scroll follows the pointer, then replace it with a capture
-      // at the real device ratio once the page settles.
+      // The viewport is measured in device pixels, so this CSS-sized frame is
+      // already the size the tab displays it at.
       this.#frame = { id: randomUUID(), data: params.data }
-      this.#scheduleSharp()
       this.#wake()
     }
   }
@@ -67,27 +62,19 @@ export class BrowserView {
     this.#wake()
   }
 
-  /** Take the sharp frame once the page stops repainting. */
-  #scheduleSharp() {
-    clearTimeout(this.#sharpTimer)
-    this.#sharpTimer = setTimeout(() => { this.#capture().catch(() => undefined) }, 160)
-    this.#sharpTimer.unref?.()
-  }
-
   /** Capture the viewport at the page's device pixel ratio. */
   async #capture() {
     const page = this.#page
     if (!page) return
-    // A page that keeps repainting would reset this pass over and over; the
-    // floor keeps a burst from rasterizing more often than it is worth.
-    const wait = this.#capturedAt + 60 - Date.now()
+    // One frame per repaint is already the natural rate; this floor only keeps
+    // a burst of events from rasterizing the same picture twice.
+    const wait = this.#capturedAt + 30 - Date.now()
     if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait))
     if (this.#page !== page) return
     try {
       const { data } = await page.send('Page.captureScreenshot', { format: 'jpeg', quality: 85 })
       this.#frame = { id: randomUUID(), data }
       this.#capturedAt = Date.now()
-      this.#wake()
     } catch {
       // A page mid-navigation can refuse; the previous frame stays on screen.
     }
@@ -96,18 +83,13 @@ export class BrowserView {
   /**
    * Start (or keep) the cast for one page.
    *
-   * The frame is captured in device pixels: a viewport of w×h at scale 2 comes
-   * back as a 2w×2h JPEG, which the tab shows at its CSS size — that is what
-   * keeps text crisp on a HiDPI screen instead of upscaling a 1x frame.
+   * The viewport is measured in the viewing screen's device pixels, so the
+   * cast's own frame is already the size the tab draws it at. The size cap is
+   * fixed: the viewport changes with the tab, and a cap taken from the first
+   * frame would squeeze every later one.
    * @param page - attached page to cast.
-   * @param view - CSS viewport size and the device pixel ratio it renders at.
    */
-  async watch(page, view = {}) {
-    const width = Number.isFinite(view.viewportWidth) ? view.viewportWidth : 1280
-    const height = Number.isFinite(view.viewportHeight) ? view.viewportHeight : 900
-    const scale = Number.isFinite(view.scale) ? view.scale : 1
-    const maxWidth = Math.min(4096, Math.round(width * scale))
-    const maxHeight = Math.min(4096, Math.round(height * scale))
+  async watch(page) {
     if (this.#page !== page) {
       this.reset()
       this.#page = page
@@ -116,8 +98,10 @@ export class BrowserView {
         await page.send('Page.startScreencast', {
           format: 'jpeg',
           quality: 85,
-          maxWidth,
-          maxHeight,
+          // The cast keeps its own size cap: the viewport changes with the tab,
+          // and a cap fixed at the first frame would squeeze every later one.
+          maxWidth: 4096,
+          maxHeight: 4096,
         })
       } catch {
         this.#fallback = true

@@ -614,8 +614,10 @@ test('the live view rasterizes at the ratio the viewing screen needs', async (t)
   const state = await manager.view(undefined, new AbortController().signal)
   assert.ok(state.version)
   const cast = calls.find((call) => call.method === 'Page.startScreencast')
-  assert.equal(cast.params.maxWidth, 1280 * 2, 'the first frame guesses two device pixels per CSS pixel')
-  assert.equal(cast.params.maxHeight, 900 * 2)
+  // A cap taken from the first viewport would squeeze every later one, so the
+  // cast keeps a fixed ceiling and follows the viewport instead.
+  assert.equal(cast.params.maxWidth, 4096)
+  assert.equal(cast.params.maxHeight, 4096)
 
   const scaleAfter = async (extra) => {
     const next = await manager.view(undefined, new AbortController().signal)
