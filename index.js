@@ -717,7 +717,10 @@ export function apply(ctx) {
             const bytes = iconBytes()
             res.statusCode = bytes.length === 0 ? 404 : 200
             res.setHeader('content-type', 'image/png')
-            res.setHeader('cache-control', 'public, max-age=86400')
+            // A browser that cached the bytes once keeps them for a day, and
+            // <img> never retries on its own: a broken icon stays broken until
+            // the page is loaded with an empty cache. Revalidate every time.
+            res.setHeader('cache-control', 'public, no-cache')
             res.end(bytes)
             return
           }
