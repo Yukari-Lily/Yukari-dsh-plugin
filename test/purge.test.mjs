@@ -280,7 +280,7 @@ test('the unrestricted preset names the document tool package the host ships', a
     else process.env.DSH_INSTALL_DIR = previous
   })
   process.env.DSH_INSTALL_DIR = home
-  assert.equal(toolRow().name, '@deepseek-ai/dsh-tool-office', 'a host without the renamed package gets the old row')
+  assert.equal(toolRow().name, '@deepseek-ai/dsh-tool-document', 'no evidence of the old package keeps the bundled name')
 
   delete process.env.DSH_INSTALL_DIR
   assert.equal(toolRow().name, '@deepseek-ai/dsh-tool-document', 'an install we cannot locate keeps the bundled name')

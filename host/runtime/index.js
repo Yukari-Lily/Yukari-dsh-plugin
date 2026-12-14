@@ -78,8 +78,8 @@ function duration(seconds) {
  */
 export function preflightUpgrade({ runningDir, globalRoot, nodeVersion, engines }) {
   if (typeof runningDir === 'string' && typeof globalRoot === 'string' && globalRoot !== '') {
-    const prefix = globalRoot.endsWith(path.sep) ? globalRoot : `${globalRoot}${path.sep}`
-    if (!`${runningDir}${path.sep}`.startsWith(prefix)) {
+    const relative = path.relative(globalRoot, runningDir)
+    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
       return `当前运行的是 ${runningDir} 这份副本，不在 npm 全局前缀 ${globalRoot} 内；全局安装不会替换它，请按这份副本的安装方式更新`
     }
   }
@@ -91,20 +91,37 @@ export function preflightUpgrade({ runningDir, globalRoot, nodeVersion, engines 
 }
 
 /**
- * 上一次成功安装的记录。`applied` 说明新版本是否真的成了当前运行的版本。
- * @param {string} file - 记录文件。
- * @param {string | undefined} runningVersion - 当前运行版本。
+ * What the panel should say about the last installed update.
+ *
+ * A record only describes the installation it wrote. Once the process runs a
+ * version *newer* than that record's target — an image rebuild, a manual
+ * upgrade, a later update — the record no longer explains anything, and keeping
+ * it makes the panel claim "the last update did not take effect" forever. Only
+ * a running version at or behind the target is worth reporting.
+ * @param record - parsed `last-update.json`.
+ * @param runningVersion - version this process runs, if it could be located.
+ * @returns the panel's view of the record, or null when it is stale.
  */
+export function lastUpdateOf(record, runningVersion) {
+  if (record === null || typeof record !== 'object') return null
+  if (typeof record.to !== 'string' || record.to === '') return null
+  const applied = runningVersion === undefined ? null : record.to === runningVersion
+  if (applied === false && isVersionText(runningVersion) && isVersionText(record.to) && compare(runningVersion, record.to) > 0) {
+    return null
+  }
+  return {
+    from: typeof record.from === 'string' && record.from !== '' ? record.from : null,
+    to: record.to,
+    at: typeof record.at === 'string' ? record.at : null,
+    applied,
+    missed: applied === false,
+  }
+}
+
+/** Read `last-update.json` and summarize it for the panel. */
 function readLastUpdate(file, runningVersion) {
   try {
-    const record = JSON.parse(readFileSync(file, 'utf8'))
-    if (typeof record?.to !== 'string' || record.to === '') return null
-    return {
-      from: typeof record.from === 'string' && record.from !== '' ? record.from : null,
-      to: record.to,
-      at: typeof record.at === 'string' ? record.at : null,
-      applied: runningVersion === undefined ? null : record.to === runningVersion,
-    }
+    return lastUpdateOf(JSON.parse(readFileSync(file, 'utf8')), runningVersion)
   } catch {
     return null
   }

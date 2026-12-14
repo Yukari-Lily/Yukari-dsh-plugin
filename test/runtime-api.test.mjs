@@ -45,7 +45,7 @@ function mount(options = {}) {
   const ctx = {
     tools: { register: (tool) => tools.push(tool) },
     webServer: { register: (value) => { route = value; return () => {} } },
-    connection: { admit: () => (options.reject ? { rejection: 403 } : { peer: {} }) },
+    connection: { admit: () => (options.reject ? { rejection: 403 } : { peer: { principal: { kind: 'owner' } } }) },
     effect: (callback) => { const cleanup = callback(); return () => cleanup?.() },
     logger: { warn: () => {}, info: () => {} },
     get: () => undefined,

@@ -2,7 +2,7 @@
 #
 # 全部组件默认启用。代理默认直连且不监听：只有启动时确实继承到指向本地端口的代理变量
 # （宿主把子进程钉在启动时的值上）才起一个直连转发，避免那些子进程断网；主动启用后才经
-# 节点转发。无头浏览器挂载后才会开始准备 Chrome 与缺失的运行库。
+# 节点转发。共享浏览器挂载后才会开始准备 Chrome 与缺失的运行库。
 # 不用的组件在面板「插件」页关掉即可。
 - insert:
     - id: yukari
@@ -88,6 +88,8 @@
         # 也能访问面板、内网服务与本机文件，按需改回 false
         allowLocalUrls: true
         allowAnyScreenshotPath: false
+        # 右栏实时画面的像素密度：2 在 HiDPI 屏上不糊，1 最省流量
+        viewScale: 2
 
     - id: yukari-runtime
       name: yukari-dsh-plugin/runtime

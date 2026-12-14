@@ -90,18 +90,16 @@ export async function readJsonBody(req, limit = BODY_LIMITS.normal) {
 export function guardRoute(ctx, handler) {
   return async (req, res, admitted) => {
     try {
-      // 0.3 hands the authorised Peer to a required route; 0.2 passes nothing and
-      // needs an explicit admission. The fallback must not run on 0.3 for a
-      // required route: there `admit()` reads `connection.authentication`
-      // through the caller's context, which this plugin never injects, so the
-      // read throws and the request dies before any handler runs.
+      // 0.3 passes the authenticated Peer to required routes. Only 0.2
+      // needs an explicit admission. These APIs manage Host-wide state.
       const admission = admitted === undefined ? ctx.connection.admit(req) : { peer: admitted }
-      if (admission?.peer === undefined) {
-        res.statusCode = typeof admission?.rejection === 'number' ? admission.rejection : 503
+      const peer = admission?.peer
+      if (!peer || peer.signal?.aborted || peer.principal?.kind !== 'owner') {
+        res.statusCode = admission?.rejection ?? (peer ? 403 : 503)
         res.end()
         return
       }
-      await handler(req, res, admission.peer)
+      await handler(req, res, peer)
     } catch (error) {
       if (res.headersSent) {
         res.end()

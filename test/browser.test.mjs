@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { BrowserManager, sandboxDecision } from '../host/browser/lib/browser.js'
 import { CdpClient, launchChromium } from '../host/browser/lib/cdp.js'
+import { cursorAt, pointer } from '../host/browser/lib/view.js'
 import { resolveExpression, snapshotExpression, valueExpression } from '../host/browser/lib/page-scripts.js'
 import { apply } from '../host/browser/index.js'
 import {
@@ -204,7 +205,7 @@ function pluginFixture(runtimeState = { status: 'ready', executablePath: '/tmp/c
   const ctx = {
     tools: { register: (tool) => tools.set(tool.name, tool) },
     webServer: { register: (route) => routes.push(route) },
-    connection: { admit: () => ({ peer: {} }) },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
     effect: (callback) => { const cleanup = callback(); if (cleanup) cleanups.push(cleanup) },
     logger: () => ({ warn: () => {} }),
   }
@@ -473,6 +474,7 @@ function fakeCdpClient(calls, bounds = { found: true, x: 10, y: 20, width: 140, 
       calls.push({ method, params })
       if (method === 'Target.getTargets') return { targetInfos: [{ targetId: 'page-1', type: 'page', url: 'about:blank' }] }
       if (method === 'Target.attachToTarget') return { sessionId: 'session-1' }
+      if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'page-1', url: 'about:blank' } }
       if (method === 'Page.captureScreenshot') return { data: fakePng.toString('base64') }
       if (method === 'Runtime.evaluate') {
         if (params.expression === 'document.readyState') return { result: { value: 'complete' } }
@@ -559,4 +561,82 @@ test('a cropped screenshot captures one element in document coordinates', async 
   assert.match(await message(missing.manager.screenshot({ target: { selector: '.gone' } })), /未找到可截图的目标/u)
   const empty = await fakeBrowser(t, { bounds: { found: true, x: 0, y: 0, width: 0, height: 0 } })
   assert.match(await message(empty.manager.screenshot({ target: { selector: '.hidden' } })), /目标尺寸为 0/u)
+})
+
+/** A page session that records the CDP commands a viewer action sends. */
+function fakePage() {
+  const calls = []
+  return {
+    calls,
+    async send(method, params = {}) {
+      calls.push({ method, params })
+      if (method === 'Runtime.evaluate') return { result: { value: 'pointer' } }
+      return {}
+    },
+  }
+}
+
+test('viewer pointer actions map normalized points onto the CSS viewport', async () => {
+  const page = fakePage()
+  const view = { viewportWidth: 200, viewportHeight: 100 }
+  await pointer(page, { type: 'down', x: 0.5, y: 0.25, clickCount: 2, control: true }, view)
+  assert.deepEqual(page.calls.map((call) => [call.method, call.params.type]), [['Input.dispatchMouseEvent', 'mouseMoved'], ['Input.dispatchMouseEvent', 'mousePressed']])
+  const press = page.calls[1].params
+  assert.equal(press.x, 100)
+  assert.equal(press.y, 25)
+  assert.equal(press.button, 'left')
+  assert.equal(press.buttons, 1)
+  assert.equal(press.clickCount, 2)
+  assert.equal(press.modifiers, 2, 'Ctrl travels with the press')
+
+  page.calls.length = 0
+  await pointer(page, { type: 'move', x: 1, y: 1, buttons: 1 }, view)
+  assert.deepEqual(page.calls.map((call) => call.params), [{ type: 'mouseMoved', x: 199, y: 99, button: 'left', buttons: 1, modifiers: 0 }])
+
+  page.calls.length = 0
+  await pointer(page, { type: 'up', x: 0, y: 0, clickCount: 1, shift: true }, view)
+  assert.equal(page.calls[0].params.type, 'mouseReleased')
+  assert.equal(page.calls[0].params.buttons, 0)
+  assert.equal(page.calls[0].params.modifiers, 8)
+})
+
+test('the tab asks the page which cursor it would show', async () => {
+  const page = fakePage()
+  assert.equal(await cursorAt(page, { x: 0.2, y: 0.4 }, { viewportWidth: 100, viewportHeight: 50 }), 'pointer')
+  const evaluate = page.calls.at(-1)
+  assert.equal(evaluate.method, 'Runtime.evaluate')
+  assert.ok(evaluate.params.expression.includes('elementFromPoint(20, 20)'), evaluate.params.expression)
+})
+
+test('the live view renders at the viewer pixel ratio and reports it', async (t) => {
+  const { manager, calls } = await fakeBrowser(t)
+  await manager.tabs('list')
+  const state = await manager.view(undefined, new AbortController().signal)
+  assert.ok(state.version)
+  const cast = calls.find((call) => call.method === 'Page.startScreencast')
+  assert.equal(cast.params.maxWidth, 1280 * 2, 'the cast captures device pixels')
+  assert.equal(cast.params.maxHeight, 900 * 2)
+
+  await manager.control({ type: 'resize', version: state.version, width: 500, height: 400 })
+  const metrics = calls.filter((call) => call.method === 'Emulation.setDeviceMetricsOverride').at(-1)
+  assert.deepEqual(
+    { width: metrics.params.width, height: metrics.params.height, dsf: metrics.params.deviceScaleFactor },
+    { width: 500, height: 400, dsf: 2 },
+  )
+})
+
+test('viewer keys carry text only when they are not shortcuts', async (t) => {
+  const { manager, calls } = await fakeBrowser(t)
+  await manager.tabs('list')
+  const { version } = await manager.view(undefined, new AbortController().signal)
+  await manager.control({ type: 'key', version, key: 'a', phase: 'down', text: 'a' })
+  const typed = calls.filter((call) => call.method === 'Input.dispatchKeyEvent').at(-1)
+  assert.equal(typed.params.type, 'keyDown')
+  assert.equal(typed.params.text, 'a')
+
+  await manager.control({ type: 'key', version, key: 'a', phase: 'down', control: true })
+  const shortcut = calls.filter((call) => call.method === 'Input.dispatchKeyEvent').at(-1)
+  assert.equal(shortcut.params.type, 'rawKeyDown')
+  assert.equal(shortcut.params.text, undefined, 'Ctrl+A must not type an "a"')
+  assert.equal(shortcut.params.modifiers, 2)
 })

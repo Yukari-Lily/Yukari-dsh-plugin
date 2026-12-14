@@ -15,6 +15,7 @@
  * exercised by `test/admin.test.mjs` without a Harness.
  * @module @local/chat-manager/admin
  */
+import { readSessionEvents } from '../../shared/events.js'
 import { createHash } from 'node:crypto'
 import nodeFs from 'node:fs/promises'
 import path from 'node:path'
@@ -432,6 +433,7 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
     for (const id of broken) warnings.push(`会话 ${id} 的父会话关系存在环，已按根会话展示。`)
 
     const rows = []
+    const agents = optional('agents')
     const pendingTitles = []
     for (const record of records) {
       const header = record.header
@@ -441,7 +443,6 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
       const live = session !== undefined || record.live === true
       const item = durable.get(id)
       const revision = typeof item?.revision === 'string' && item.revision !== '' ? item.revision : null
-      const agents = optional('agents')
       const running = agents !== undefined && typeof agents.get === 'function'
         ? agents.get(id)?.status === 'running'
         : false
@@ -887,8 +888,8 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
     const count = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.min(Math.floor(Number(limit)), 20) : undefined
     const sessionsService = optional('sessions')
     const live = sessionsService !== undefined && typeof sessionsService.get === 'function' ? sessionsService.get(id) : undefined
-    if (live !== undefined && typeof live.snapshotEvents === 'function') {
-      return { id, live: true, ...previewOf(live.snapshotEvents(), count) }
+    if (live !== undefined && (typeof live.readEvents === 'function' || typeof live.snapshotEvents === 'function')) {
+      return { id, live: true, ...previewOf(await readSessionEvents(live), count) }
     }
     if (persistence === undefined || typeof persistence.open !== 'function') {
       throw appError('找不到会话。', 'chats-preview-missing', undefined, 404)

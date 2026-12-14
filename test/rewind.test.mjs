@@ -509,7 +509,9 @@ test('P1-34: edit and apply_patch are captured like write', async () => {
   const exec = (name, args) => ({ name, arguments: args, agent: { session: live } })
 
   const editReceipts = await rewind.capture(exec('edit', { file_path: edited, old_string: 'before', new_string: 'after' }))
-  assert.deepEqual(editReceipts, [{ target: edited, stored: true, existed: true }])
+  const [{ anchorSeq: editAnchor, ...editRest }] = editReceipts
+  assert.ok(Number.isSafeInteger(editAnchor), 'the receipt carries the anchor it was captured at')
+  assert.deepEqual(editRest, { target: edited, stored: true, existed: true })
 
   const patch = [
     '*** Begin Patch',
@@ -558,7 +560,9 @@ test('P1-34: a failed capture whose file never appeared is dropped instead of de
   const exec = (name, args) => ({ name, arguments: args, agent: { session: live } })
 
   const receipts = await rewind.capture(exec('write', { file_path: phantom, content: 'x' }))
-  assert.deepEqual(receipts, [{ target: phantom, stored: true, existed: false }])
+  const [{ anchorSeq: phantomAnchor, ...phantomRest }] = receipts
+  assert.ok(Number.isSafeInteger(phantomAnchor))
+  assert.deepEqual(phantomRest, { target: phantom, stored: true, existed: false })
   await rewind.confirm(exec('write', { file_path: phantom, content: 'x' }), receipts, { isError: true })
   assert.deepEqual(await store.entries('s1'), [])
   // 之后同名的真实文件出现在工作区里，也不会被回撤删掉。
@@ -711,7 +715,7 @@ test('the component mounts against a minimal context', async () => {
       events.push(event)
       return () => {}
     },
-    connection: { admit: () => ({ peer: {} }) },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
     webServer: {
       register: (route) => {
         routes.push(route)
@@ -776,7 +780,7 @@ test('the capture hook snapshots before the tool body and confirms after it', as
         hooks.push({ event, handler })
         return () => {}
       },
-      connection: { admit: () => ({ peer: {} }) },
+      connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
       webServer: { register: () => () => {} },
       logger: { warn: () => {} },
     }
@@ -805,7 +809,7 @@ test('the capture hook snapshots before the tool body and confirms after it', as
 test('a client module without the rewind route does not mount the button', async () => {
   // 客户端在 404 时放弃接管；这里只锁住这个判断，避免组件关掉后还改渲染身份。
   const client = await fs.readFile(new URL('../client.js', import.meta.url), 'utf8')
-  assert.ok(client.includes("return error?.status !== 404"), 'a missing host half reads as unavailable')
+  assert.ok(client.includes("return !error?.off && error?.status !== 404"), 'a missing host half reads as unavailable')
 })
 
 test('the marker carries the cut start so the client can derive the span', () => {

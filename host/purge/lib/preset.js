@@ -58,43 +58,33 @@ export function dshInstallBase() {
   return typeof configured === 'string' && configured !== '' ? configured : null
 }
 
-/**
- * Whether this host ships the renamed document tool package.
- *
- * Unknown installs answer true: the bundled preset already names the newer
- * package, so an unreadable tree must not rewrite it to the retired name.
- */
-function hasDocumentTools() {
+/** Resolve from the CLI, including npm's hoisted dependencies. */
+function hostPackage(name) {
   const base = dshInstallBase()
-  if (base === null) return true
+  if (!base) return null
   try {
-    createRequire(path.join(base, 'package.json')).resolve(`${DOCUMENT_PACKAGE}/package.json`)
-    return true
+    const require = createRequire(path.resolve(base, 'package.json'))
+    return path.dirname(require.resolve(name + '/package.json'))
   } catch {
-    return false
+    return null
   }
 }
 
-/** Point the office row at the tool package this host actually ships. */
-function resolvePresetPackages(definition) {
-  if (!Array.isArray(definition?.plugins)) return definition
-  const document = hasDocumentTools()
-  definition.plugins = definition.plugins.map((row) => {
-    if (document && row?.name === OFFICE_PACKAGE) return { ...row, id: 'tool-document', name: DOCUMENT_PACKAGE }
-    if (!document && row?.name === DOCUMENT_PACKAGE) return { ...row, id: 'tool-office', name: OFFICE_PACKAGE }
-    return row
-  })
-  return definition
+// Only positive evidence of an office-only installation justifies a downgrade.
+const useOffice = () => !hostPackage(DOCUMENT_PACKAGE) && !!hostPackage(OFFICE_PACKAGE)
+
+function portablePreset(legacy = useOffice()) {
+  const preset = structuredClone(readBundledPreset())
+  if (legacy) {
+    const row = preset.plugins.find(plugin => plugin.name === DOCUMENT_PACKAGE)
+    if (row) Object.assign(row, { id: 'tool-office', name: OFFICE_PACKAGE })
+  }
+  return preset
 }
 
 /** The same bundled definition drives disk installation and in-memory registration. */
 export function getPresetDefinition() {
-  return resolvePlatforms(
-    withBundledSkills(resolvePresetPackages({
-      id: UNRESTRICTED_PRESET_ID,
-      ...structuredClone(readBundledPreset()),
-    })),
-  )
+  return resolvePlatforms(withBundledSkills({ id: UNRESTRICTED_PRESET_ID, ...portablePreset() }))
 }
 
 /**
@@ -111,7 +101,8 @@ export function getPresetDefinition() {
 export function bundledSkillDir() {
   const base = dshInstallBase()
   if (base === null) return null
-  const dir = path.join(base, 'node_modules', '@deepseek-ai', 'dsh-agent-preset', 'skills')
+  const installed = hostPackage('@deepseek-ai/dsh-agent-preset')
+  const dir = path.join(installed ?? path.join(base, 'node_modules', '@deepseek-ai', 'dsh-agent-preset'), 'skills')
   try {
     if (fs.statSync(dir).isDirectory()) return dir
   } catch {
@@ -153,43 +144,19 @@ const GUARDED = new Set(['agent.cordis.yml'])
  * the bundled preset reaches installs made by an older version. A file the
  * user edited and stripped of the marker is never touched.
  */
-/** The bundled row text, and the older host's spelling of the same row. */
-const DOCUMENT_ROW = {
-  json: '"id": "tool-document", "name": "@deepseek-ai/dsh-tool-document"',
-  yaml: "- id: tool-document\n  name: '@deepseek-ai/dsh-tool-document'",
-}
-const OFFICE_ROW = {
-  json: '"id": "tool-office", "name": "@deepseek-ai/dsh-tool-office"',
-  yaml: "- id: tool-office\n  name: '@deepseek-ai/dsh-tool-office'",
-}
-
-/**
- * Bundled text of one preset file, with the tool row this host can load.
- *
- * The panel shows the definition from these files, so an install on a host
- * that predates the rename must not advertise a package it cannot resolve.
- * @param file - bundled file name.
- * @returns file text, or null when the bundled copy is absent.
- */
-function readPresetFile(file) {
-  const src = path.join(BUNDLED_PRESET_DIR, file)
-  if (!fs.existsSync(src)) return null
-  const text = fs.readFileSync(src, 'utf8')
-  if (hasDocumentTools()) return text
-  if (file === 'preset.json') return text.replace(DOCUMENT_ROW.json, OFFICE_ROW.json)
-  if (file === 'agent.cordis.yml') return text.replace(DOCUMENT_ROW.yaml, OFFICE_ROW.yaml)
-  return text
-}
-
 export function ensurePresetFiles(dshHome) {
   if (!dshHome || !fs.existsSync(BUNDLED_PRESET_DIR)) return
   const targetDir = path.join(dshHome, '.agent-presets', UNRESTRICTED_PRESET_ID)
   try {
     fs.mkdirSync(targetDir, { recursive: true })
-    const files = ['preset.yml', 'preset.json', 'agent.cordis.yml']
-    for (const file of files) {
-      const bundled = readPresetFile(file)
-      if (bundled === null) continue
+    const legacy = useOffice()
+    for (const file of ['preset.yml', 'preset.json', 'agent.cordis.yml']) {
+      let bundled = fs.readFileSync(path.join(BUNDLED_PRESET_DIR, file), 'utf8')
+      if (legacy && file === 'preset.json') bundled = JSON.stringify(portablePreset(legacy), null, 2) + '\n'
+      if (legacy && file === 'agent.cordis.yml') {
+        bundled = bundled.replace(/^(- id:\s*)tool-document\s*$/m, '$1tool-office')
+          .replace(/^(\s*name:\s*['"]?)@deepseek-ai\/dsh-tool-document(['"]?\s*)$/m, '$1' + OFFICE_PACKAGE + '$2')
+      }
       const dst = path.join(targetDir, file)
       if (!fs.existsSync(dst)) {
         fs.writeFileSync(dst, bundled, 'utf8')

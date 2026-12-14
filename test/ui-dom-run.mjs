@@ -773,7 +773,7 @@ async function caseRuntimeRollback() {
     disk: { version: '0.2.2-rc.2', stale: false, error: null },
     update: { latest: '0.2.2-rc.3', checkedAt: '2026-11-14T00:00:00.000Z', available: true },
     restart: { mode: 'auto', strategy: 'execve', delayMs: 800 },
-    lastUpdate: { from: '0.2.1-rc.5', to: '0.2.2-rc.3', at: '2026-11-14T00:00:00.000Z', applied: false },
+    lastUpdate: { from: '0.2.1-rc.5', to: '0.2.2-rc.3', at: '2026-11-14T00:00:00.000Z', applied: false, missed: true },
     lastAction: null,
     busy: null,
   }

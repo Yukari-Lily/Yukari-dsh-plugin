@@ -369,7 +369,7 @@ export function apply(ctx, config = {}) {
     let assembly = null
     probing = true
     try {
-      assembly = await ctx.systemPrompt.assemble({ agent })
+      assembly = await ctx.systemPrompt.assemble({ agent, session: agent.session, scope: agent })
     } catch (error) {
       return { ok: false, reason: String(error?.message ?? error) }
     } finally {

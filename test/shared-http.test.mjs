@@ -57,7 +57,7 @@ test('the guard accepts the peer the router already authorised', async () => {
   let calls = 0
   let seen = null
   const ctx = { connection: { admit: () => { calls += 1; return { rejection: 401 } } } }
-  const peer = { id: 'peer-1' }
+  const peer = { id: 'peer-1', principal: { kind: 'owner' } }
   const route = guardRoute(ctx, async (req, res, admitted) => { seen = admitted })
   const res = recorder()
   await route({ url: '/x', method: 'GET' }, res, peer)
@@ -76,7 +76,7 @@ test('the guard rejects a request the router left anonymous', async () => {
 
 test('the guard turns a thrown failure into the shared error shape', async () => {
   const route = guardRoute(
-    { connection: { admit: () => ({ peer: {} }) } },
+    { connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) } },
     async () => { throw new Error('kaboom') },
   )
   const res = recorder()
@@ -86,7 +86,7 @@ test('the guard turns a thrown failure into the shared error shape', async () =>
 })
 
 test('the error boundary keeps client mistakes at 400 and host failures at 500', async () => {
-  const ctx = { connection: { admit: () => ({ peer: {} }) } }
+  const ctx = { connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) } }
   const run = async (error) => {
     const res = recorder()
     await guardRoute(ctx, async () => { throw error })({ url: '/x', method: 'GET' }, res)
@@ -104,7 +104,7 @@ test('the error boundary keeps client mistakes at 400 and host failures at 500',
 })
 
 test('the error envelope carries a stable code and its parameters', async () => {
-  const ctx = { connection: { admit: () => ({ peer: {} }) } }
+  const ctx = { connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) } }
   const run = async (error) => {
     const res = recorder()
     await guardRoute(ctx, async () => { throw error })({ url: '/x', method: 'GET' }, res)

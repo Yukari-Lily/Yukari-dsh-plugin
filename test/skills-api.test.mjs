@@ -56,7 +56,7 @@ async function withMount(options, run) {
   let route = null
   const ctx = {
     webServer: { register: (value) => { route = value; return () => {} } },
-    connection: { admit: () => (options.reject === true ? { rejection: 403 } : { peer: {} }) },
+    connection: { admit: () => (options.reject === true ? { rejection: 403 } : { peer: { principal: { kind: 'owner' } } }) },
     effect: (callback) => { const cleanup = callback(); return () => cleanup?.() },
     logger: { warn: () => {}, info: () => {} },
     get: () => undefined,
