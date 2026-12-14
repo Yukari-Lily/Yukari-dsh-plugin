@@ -41,7 +41,7 @@ function mount(options = {}, applyPlugin = apply) {
   let route = null
   const ctx = {
     webServer: { register: (value) => { route = value; return () => {} } },
-    connection: { requestRejection: options.reject ? () => 403 : () => undefined },
+    connection: { admit: () => (options.reject ? { rejection: 403 } : { peer: {} }) },
     effect: (callback) => { const cleanup = callback(); return () => cleanup?.() },
     logger: { warn: () => {}, info: () => {} },
     get: () => undefined,

@@ -206,14 +206,12 @@ test('a rewound span is hidden in the transcript, never deleted', async () => {
   assert.ok(text.includes("style.setAttribute('data-yk-rewind', '')"), 'the stylesheet is injected on install')
 })
 
-test('the rewind action uses host overlays and hides its internal marker', async () => {
+test('the rewind action uses host overlays', async () => {
   const text = await source()
   assert.ok(text.includes("const primitives = require('@deepseek-ai/dsh-client-ui-primitives')"), 'the native tooltip is available')
   assert.ok(text.includes("const ReactDOM = require('react-dom')"), 'the confirmation can leave the clipped actions row')
   assert.ok(text.includes('const Tooltip = primitives.Tooltip'), 'the tooltip is the host component, not a pseudo-element imitation')
   assert.ok(text.includes('ReactDOM.createPortal('), 'the confirmation is portalled to document.body')
-  assert.ok(text.includes("blocks.length === 1 && blocks[0]?.type === 'text' && blocks[0].text === MARKER_TEXT"), 'the marker is recognized by shape and content')
-  assert.ok(text.includes('blocks[0].text === MARKER_TEXT) return null'), 'the marker renders no bubble or action without deleting its log event')
   assert.equal(text.includes('.yk-rewindBtn::after'), false, 'no clipped pseudo-element tooltip remains')
   assert.ok(text.includes('.yk-rewindBtn:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); }'), 'hover matches the native copy action')
 })

@@ -64,7 +64,7 @@ async function mount(t, options = {}) {
         ? {}
         : { host: '127.0.0.1', port: 3080, protocol: 'http:', getOrigin: () => 'http://127.0.0.1:3080' }),
     },
-    connection: { requestRejection: options.reject ? () => 403 : () => undefined },
+    connection: { admit: () => (options.reject ? { rejection: 403 } : { peer: {} }) },
     // 挂载发布根是异步 effect：等它跑完，路由表才反映真实状态。
     effect: (callback) => { setups.push(Promise.resolve(callback())); return () => {} },
     logger: { warn: () => {}, info: () => {} },
@@ -193,7 +193,7 @@ test('settings: a saved path that is already taken at boot falls back to the def
         return () => { routes.delete(value.path) }
       },
     },
-    connection: { requestRejection: () => undefined },
+    connection: { admit: () => ({ peer: {} }) },
     effect: (callback) => { setups.push(Promise.resolve(callback())); return () => {} },
     logger: { warn: (message) => warnings.push(message), info: () => {} },
     get: () => undefined,

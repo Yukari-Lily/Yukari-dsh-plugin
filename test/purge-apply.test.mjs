@@ -39,7 +39,7 @@ function createCtx() {
   const ctx = {
     logger: { info() {}, warn() {} },
     systemPrompt,
-    connection: { requestRejection: () => undefined },
+    connection: { admit: () => ({ peer: {} }) },
     agentPresets: { register: async () => () => {} },
     webServer: {
       register(route) {

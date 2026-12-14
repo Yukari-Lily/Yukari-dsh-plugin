@@ -261,10 +261,11 @@
 - id: present
   name: '@deepseek-ai/dsh-tool-present'
 
-# Office 工具在宿主 skill-office 技能加载后才准入；office-kit 与 skill-office
+# 文档工具在宿主 skill-office 技能加载后才准入；office-kit 与 skill-office
 # 都由 web 组合在宿主平面挂载，预设只需要这一行工具。
-- id: tool-office
-  name: '@deepseek-ai/dsh-tool-office'
+# 0.2.3 起包名由 dsh-tool-office 改为 dsh-tool-document；旧宿主由插件在写入时换回。
+- id: tool-document
+  name: '@deepseek-ai/dsh-tool-document'
 
 - id: tool-web
   name: '@deepseek-ai/dsh-tool-web'

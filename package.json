@@ -1,6 +1,6 @@
 {
   "name": "yukari-dsh-plugin",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "自用插件合集",
   "icon": "./icon.png",
   "author": "YG",
@@ -104,6 +104,9 @@
       "immediately": true,
       "inject": [
         "@deepseek-ai/dsh-client-ui-sidebar"
+      ],
+      "external": [
+        "@deepseek-ai/dsh-client-ui-primitives"
       ]
     }
   },

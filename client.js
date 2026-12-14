@@ -7327,6 +7327,17 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * 更新提示里的目标版本。
+     *
+     * 远端版本号取不到时只剩 commit 可信；此时显示当前版本会让人以为目标就是旧版，
+     * 而那正是更新反复回滚时界面上看到的东西。
+     */
+    function updateTargetLabel(info) {
+      const commit = typeof info?.latestCommit === 'string' && info.latestCommit !== '' ? ` (${info.latestCommit})` : ''
+      return info?.latestKnown === false ? commit.trim() : `v${info?.latest ?? ''}${commit}`
+    }
+
     /** Header update control: check first, then offer the update, then the restart. */
     function UpdateControl({ t, components, onRestart, onFailure }) {
       const [phase, setPhase] = React.useState('idle')
@@ -7393,7 +7404,7 @@ window.__ModuleLoader__.load({
         phase === 'checking' ? { kind: 'busy', text: t('upChecking') }
           : phase === 'updating' ? { kind: 'busy', text: t('upUpdating') }
             : phase === 'latest' ? { kind: 'ok', text: t('upLatest') }
-              : phase === 'available' ? { kind: 'warn', text: fill(t('upAvailable'), { version: `v${info?.latest ?? ''}${info?.latestCommit ? ` (${info.latestCommit})` : ''}` }), action: h('button', { type: 'button', className: 'yk-btn yk-btn-solid yk-btn-sm', onClick: update }, t('upNow')) }
+              : phase === 'available' ? { kind: 'warn', text: fill(t('upAvailable'), { version: updateTargetLabel(info) }), action: h('button', { type: 'button', className: 'yk-btn yk-btn-solid yk-btn-sm', onClick: update }, t('upNow')) }
                 : phase === 'manual' ? { kind: 'warn', text: t(manualText) }
                   : phase === 'done' ? { kind: 'ok', text: fill(t('upDone'), { version: `v${info?.installed ?? info?.latest ?? ''}` }) }
                   : phase === 'pending' ? {
@@ -7825,9 +7836,6 @@ window.__ModuleLoader__.load({
 @media (prefers-reduced-motion: reduce) { .yk-rewindPanel * { transition: none !important; } }
 `
 
-    /** 标记与用户消息保持同构，避免把 "(empty message)" 当成真实对话渲染。 */
-    const MARKER_TEXT = '(empty message)'
-
     /** 回撤区间在 flow item 上的标记：`sessionId:seq`。 */
     const REWIND_ATTR = 'data-yk-rewind'
 
@@ -7854,10 +7862,66 @@ window.__ModuleLoader__.load({
     let rewindTeardown = null
 
     /**
+     * 一行在区间计算里需要的信息。
+     * @param row - flow item。
+     * @returns 节点 key、行上的区间序号（没有或不合法为 null）、所在轮次。
+     */
+    function rowFactsOf(row) {
+      const tag = row.getAttribute(REWIND_ATTR)
+      const seq = tag === null ? NaN : Number(tag.slice(tag.lastIndexOf(':') + 1))
+      return {
+        key: row.getAttribute('data-chat-node-key') ?? '',
+        tag: Number.isSafeInteger(seq) ? seq : null,
+        turn: row.getAttribute('data-chat-turn'),
+      }
+    }
+
+    /**
+     * 一条回撤区间要隐藏哪几行。
+     *
+     * 终点只认区间自己的内容：命中消息 id 的行，或打上区间序号的行。不能用"下一条
+     * 打了标记的行"去推——回撤之后追加的行（`/compact` 的命令卡片、压缩检查点、
+     * 注入行）既没有按钮也没有标记，按那种推法会被算进区间，界面上就是提示刚出现
+     * 又消失。两者都命中不到时返回 null，宁可少藏也不误藏。
+     * @param rows - `rowFactsOf` 的结果，按界面顺序。
+     * @param cut - 宿主给的区间 `{ start|target, marker, ids }`。
+     * @returns `[firstIndex, lastIndex]`，没有可隐藏的行时返回 null。
+     */
+    function rewindHiddenRange(rows, cut) {
+      const start = Number.isSafeInteger(cut?.start) ? cut.start : cut?.target
+      const marker = Number.isSafeInteger(cut?.marker) ? cut.marker : null
+      const ids = Array.isArray(cut?.ids) ? cut.ids : []
+      const hits = []
+      if (ids.length > 0) {
+        rows.forEach((row, index) => {
+          if (row.key !== '' && ids.some((id) => row.key.endsWith(id))) hits.push(index)
+        })
+      }
+      if (hits.length > 0) {
+        // 助手与工具行也有消息 id，收到最后一个命中就够了；再往后只跟进同一轮里的
+        // 容器行（轮尾动作行这类），碰到打了标记的行立刻停。
+        let end = hits[hits.length - 1]
+        const turn = rows[end].turn
+        while (turn !== null && end + 1 < rows.length
+          && rows[end + 1].tag === null && rows[end + 1].turn === turn) end += 1
+        return [hits[0], end]
+      }
+      if (!Number.isSafeInteger(start) || marker === null) return null
+      let first = -1
+      let last = -1
+      rows.forEach((row, index) => {
+        if (row.tag === null || row.tag < start || row.tag > marker) return
+        if (first === -1) first = index
+        last = index
+      })
+      return first === -1 ? null : [first, last]
+    }
+
+    /**
      * 按区间隐藏 flow item。
      *
-     * 先用区间里的消息 id 去匹配行（`data-chat-node-key` 以 id 结尾），命中就从第一个
-     * 命中的行隐藏到最后一个；命中不到时退回按序号打标（未打标的行跟随上一条）。
+     * 每行先抽成 `rowFactsOf` 的描述符，再由 `rewindHiddenRange` 给出要收起的下标区间；
+     * 隐藏写成 `display: none`，并记下原值以便取消回撤或卸载时还原。
      * 作用域取自按钮自己所在的会话容器——页面上可能同时挂着多个会话容器。
      * @returns `{ rows, tagged, hidden }`，用于界面与控制台核对。
      */
@@ -7875,41 +7939,12 @@ window.__ModuleLoader__.load({
         const cuts = rewindCuts.get(sessionId) ?? []
         const list = [...scope.querySelectorAll('[data-chat-flow-key]')]
         rows += list.length
+        const facts = list.map(rowFactsOf)
         const wanted = new Set()
         for (const cut of cuts) {
-          const ids = Array.isArray(cut.ids) ? cut.ids : []
-          const hits = []
-          if (ids.length > 0) {
-            list.forEach((row, index) => {
-              const key = row.getAttribute('data-chat-node-key') ?? ''
-              if (key !== '' && ids.some((id) => key.endsWith(id))) hits.push(index)
-            })
-          }
-          if (hits.length > 0) {
-            // 命中之后，一直隐藏到"下一条属于本次回撤之后"的已打标行为止——
-            // 结尾的助手/工具行没有 id 可匹配，靠这条边界才收得干净。
-            let end = list.length - 1
-            for (let index = hits[0]; index < list.length; index += 1) {
-              const tag = list[index].getAttribute(REWIND_ATTR)
-              if (tag === null) continue
-              const seq = Number(tag.slice(tag.lastIndexOf(':') + 1))
-              if (Number.isSafeInteger(seq) && seq > cut.marker) {
-                end = index - 1
-                break
-              }
-            }
-            for (let index = hits[0]; index <= end; index += 1) wanted.add(list[index])
-            continue
-          }
-          let effective = Number.NEGATIVE_INFINITY
-          for (const row of list) {
-            const tag = row.getAttribute(REWIND_ATTR)
-            if (tag !== null) {
-              const seq = Number(tag.slice(tag.lastIndexOf(':') + 1))
-              if (Number.isSafeInteger(seq)) effective = seq
-            }
-            if (effective >= (cut.start ?? cut.target) && effective <= cut.marker) wanted.add(row)
-          }
+          const range = rewindHiddenRange(facts, cut)
+          if (range === null) continue
+          for (let index = range[0]; index <= range[1]; index += 1) wanted.add(list[index])
         }
         for (const row of list) {
           if (row.getAttribute(REWIND_ATTR) !== null) tagged += 1
@@ -8199,8 +8234,6 @@ window.__ModuleLoader__.load({
           const data = props?.node?.data
           if (typeof data?.seq !== 'number' || !React.isValidElement(row)) return row
           const blocks = Array.isArray(data.content) ? data.content : []
-          // 回撤标记只记录替换区间，不是一条对话：整行不渲染，日志里的那条事件保留。
-          if (blocks.length === 1 && blocks[0]?.type === 'text' && blocks[0].text === MARKER_TEXT) return null
           const buildActions = row.props?.actions
           if (typeof buildActions !== 'function') return row
           const wrapped = (value) => {
@@ -8259,128 +8292,6 @@ window.__ModuleLoader__.load({
         return true
       } catch (error) {
         return error?.status !== 404
-      }
-    }
-
-    /**
-     * 一组 Chat 节点里，被回撤标记覆盖的 anchorSeq 区间。
-     *
-     * 标记是普通 user/message，但 `source` 会被宿主原样带到渲染节点上；回撤时
-     * 我们把自己的 `rewind-marker` 来源连同起点序号写进去，这里据此还原区间。
-     * @param nodes - Chat 视图节点。
-     * @returns `{ start, end }[]`。
-     */
-    function rewindSpansOf(nodes) {
-      const spans = []
-      for (const node of nodes) {
-        const source = node?.data?.source
-        if (source?.kind !== 'rewind-marker') continue
-        if (!Number.isSafeInteger(source.start) || !Number.isSafeInteger(node.anchorSeq)) continue
-        spans.push({ start: source.start, end: node.anchorSeq })
-      }
-      return spans
-    }
-
-    /**
-     * 把区间内的节点标成 `visibility: 'hidden'`。
-     *
-     * `spans` 由调用方传：`apply` 只带增量节点，标记本身通常不在这一批里，所以
-     * builder 需要记住上一次全量时的区间。
-     * @param nodes - Chat 视图节点。
-     * @param spans - `{ start, end }[]`，缺省时从这批节点里现算。
-     * @returns 新数组（有改动时），否则原数组。
-     */
-    function markRewindHidden(nodes, spans) {
-      if (!Array.isArray(nodes) || nodes.length === 0) return nodes
-      const ranges = Array.isArray(spans) ? spans : rewindSpansOf(nodes)
-      if (ranges.length === 0) return nodes
-      let changed = false
-      const next = nodes.map((node) => {
-        const seq = node?.anchorSeq
-        if (!Number.isSafeInteger(seq) || node.visibility === 'hidden') return node
-        if (!ranges.some((span) => seq >= span.start && seq <= span.end)) return node
-        changed = true
-        return { ...node, visibility: 'hidden' }
-      })
-      return changed ? next : nodes
-    }
-
-    /**
-     * 把隐藏交给宿主的 Chat builder。
-     *
-     * 宿主在 `uiConversation.views` 里注册 target 为 `chat` 的定义，`create()` 返回
-     * 一个 builder（`replace` 全量、`apply` 增量）。这里用 Proxy 只拦截这两个方法，
-     * 其余属性与方法原样转发；定义形状不符就放弃，继续走 DOM 隐藏。
-     * @param ctx - 客户端上下文。
-     * @returns 卸载函数，或 null（宿主没有该服务）。
-     */
-    function installChatVisibility(ctx) {
-      if (typeof ctx?.inject !== 'function') return null
-      let cleanup = null
-      let scope = null
-      try {
-        scope = ctx.inject(['uiConversation'], (child) => {
-          const ui = typeof child?.get === 'function' ? child.get('uiConversation') : child?.uiConversation
-          const views = ui?.views
-          if (views === undefined || typeof views.entries !== 'function') return
-          let target = null
-          let original = null
-          const wrapped = function wrapped(...args) {
-            const inner = original.apply(target, args)
-            if (inner === null || typeof inner !== 'object') return inner
-            if (typeof inner.replace !== 'function' || typeof inner.apply !== 'function') return inner
-            // 增量批次里没有标记节点，区间必须从上一次全量结果里留下来。
-            let spans = []
-            return new Proxy(inner, {
-              get(object, property) {
-                if (property === 'replace') {
-                  return (input) => {
-                    if (input === null || typeof input !== 'object' || !Array.isArray(input.nodes)) return object.replace(input)
-                    spans = rewindSpansOf(input.nodes)
-                    return object.replace({ ...input, nodes: markRewindHidden(input.nodes, spans) })
-                  }
-                }
-                if (property === 'apply') {
-                  return (input) => {
-                    if (input === null || typeof input !== 'object' || !Array.isArray(input.upserts)) return object.apply(input)
-                    const fresh = rewindSpansOf(input.upserts)
-                    if (fresh.length > 0) spans = spans.concat(fresh)
-                    return object.apply({ ...input, upserts: markRewindHidden(input.upserts, spans) })
-                  }
-                }
-                const value = Reflect.get(object, property, object)
-                return typeof value === 'function' ? value.bind(object) : value
-              },
-            })
-          }
-          const patch = () => {
-            let definition
-            try {
-              definition = views.entries().find((item) => item?.target === 'chat' && typeof item.create === 'function')
-            } catch {
-              return
-            }
-            if (definition === undefined || definition.create === wrapped) return
-            target = definition
-            original = definition.create
-            definition.create = wrapped
-          }
-          patch()
-          const unsubscribe = typeof views.subscribe === 'function' ? views.subscribe(patch) : undefined
-          cleanup = () => {
-            if (typeof unsubscribe === 'function') unsubscribe()
-            if (target !== null && target.create === wrapped) target.create = original
-            target = null
-            original = null
-          }
-        })
-      } catch {
-        return null
-      }
-      return () => {
-        cleanup?.()
-        cleanup = null
-        if (typeof scope === 'function') scope()
       }
     }
 
@@ -8465,9 +8376,6 @@ window.__ModuleLoader__.load({
       document.head.appendChild(style)
 
       const teardown = installRewindAction(ctx, t)
-      // 宿主愿意让我们改节点可见性时，DOM 隐藏退化成兜底；服务缺失或形状不符
-      // 时 installChatVisibility 返回 null，行为与改动前完全一致。
-      const dropVisibility = installChatVisibility(ctx)
       let stopped = false
       probeRewind().then((available) => {
         if (stopped) return
@@ -8506,7 +8414,6 @@ window.__ModuleLoader__.load({
         stopped = true
         if (scheduled !== 0) clearTimeout(scheduled)
         observer.disconnect()
-        dropVisibility?.()
         ;(rewindTeardown ?? teardown)()
         rewindTeardown = null
         style.remove()
@@ -8517,10 +8424,12 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'locale', 'uiWorkspace', 'workspaces'],
       // 地址解析与失败整理单独暴露，方便真实 DOM 用例直接断言；宿主只读 inject 与 apply。
       resolveLinkBase,
+      updateTargetLabel,
       failureOf,
       retryable,
       hostText,
       actionKeyOf,
+      rewindHiddenRange,
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, 'en', en))
         ctx.effect(() => ctx.locale.register(NS, 'zh-CN', zh))

@@ -2,6 +2,13 @@
 
 按提交时间倒序，只记用户可见的行为变化与结构性改动。版本号随功能提交递增，一段对应一次功能提交。
 
+## 0.8.1（2026-12-14，适配 DSH 0.3.0-rc.1 与运行时修复）
+
+- 兼容 DSH 0.3.0-rc.1：挂载记录改读 Cordis 根上下文符号；接口守卫改用 WebServer 传入的已认证 Peer（0.2.2 仍回退 `admit()`）并移入错误边界；站点与图标路由显式声明匿名；按宿主包名适配 `dsh-tool-document`；冷会话标题改读 `sessionProjections.getProjectionsFromCache`；补充 `dsh.client.external` 与适配报告 `docs/dsh-0.3.0-rc.1-adaptation.md`。
+- 浏览器：`browser_close` 不再将组件永久标记为已关闭；`browser_screenshot` 新增 `selector` 与 `scale`（1–4）。
+- 回撤：隐藏区间改为只覆盖被撤消息行，并移除约 140 行从未生效的对话视图包装逻辑。
+- GitHub 与更新：向运行时上下文注入 GitHub 凭据就位提示；远端版本号读取失败时仍按 commit 安装且不误传当前版本。
+
 ## 0.8.0（2026-11-19，npm 发布）
 
 ### 发布

@@ -119,7 +119,7 @@ test('list_sites schema includes every returned file and version field', () => {
     tools: { register: (tool) => tools.push(tool) },
     effect: () => {},
     webServer: { register: () => () => {} },
-    connection: { requestRejection: () => null },
+    connection: { admit: () => ({ peer: {} }) },
   }
   apply(ctx, {})
   const list = tools.find((tool) => tool.name === 'list_sites').output.schema

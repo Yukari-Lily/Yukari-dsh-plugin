@@ -187,6 +187,24 @@ return { found: true, ...describeTarget(el), ...center, disabled: el.disabled ==
 }
 
 /**
+ * Document-space rectangle of one target, for a cropped screenshot.
+ *
+ * Chrome's clip is measured from the document origin, so the scroll offset is
+ * added here and the capture does not depend on where the viewport sits.
+ * @param target - `{ ref }`, `{ selector }`, or `{ text }`.
+ * @returns an evaluable expression.
+ */
+export function boundsExpression(target) {
+  return `(() => {
+${PRELUDE}
+const el = resolveTarget(${JSON.stringify(target)});
+if (!el) return { found: false };
+const rect = el.getBoundingClientRect();
+return { found: true, x: rect.x + (window.scrollX || 0), y: rect.y + (window.scrollY || 0), width: rect.width, height: rect.height };
+})()`
+}
+
+/**
  * Focus and clear a field before text is inserted by the protocol.
  * @param target - `{ ref }`, `{ selector }`, or `{ text }`.
  * @returns an evaluable expression.
