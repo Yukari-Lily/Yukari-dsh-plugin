@@ -59,7 +59,14 @@ window.__ModuleLoader__.load({
       bDisabled: '请先启用 Yukari 的共享浏览器组件。',
       bTabs: '选择标签页',
       bNew: '新建标签页',
-      bCloseTab: '关闭当前标签页',
+      bCloseTab: '关闭标签页',
+      bMore: '更多操作',
+      bZoom: '网页缩放',
+      bSmaller: '缩小',
+      bLarger: '放大',
+      bReset: '重置缩放',
+      bCopyLink: '复制当前网址',
+      bDismiss: '关闭提示',
       bFit: '适应窗口',
       bActual: '切换到桌面宽度',
       bBack: '后退',
@@ -703,7 +710,14 @@ window.__ModuleLoader__.load({
       bDisabled: 'Enable the Yukari shared browser component first.',
       bTabs: 'Select tab',
       bNew: 'New tab',
-      bCloseTab: 'Close current tab',
+      bCloseTab: 'Close tab',
+      bMore: 'More actions',
+      bZoom: 'Zoom',
+      bSmaller: 'Zoom out',
+      bLarger: 'Zoom in',
+      bReset: 'Reset zoom',
+      bCopyLink: 'Copy page URL',
+      bDismiss: 'Dismiss',
       bFit: 'Fit to pane',
       bActual: 'Use desktop viewport',
       bBack: 'Back',
@@ -2714,356 +2728,542 @@ window.__ModuleLoader__.load({
     }
 
     const CAST_STYLES = `
-.yk-cast { display:flex; flex-direction:column; width:100%; height:100%; min-width:0; min-height:0; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); font-size:13px; --line:var(--dsw-alias-border-l2); --muted:var(--dsw-alias-label-tertiary); }
-.yk-castBar { display:flex; gap:4px; padding:6px 8px; align-items:center; border-bottom:.5px solid var(--line); }
-.yk-cast :is(button,input) { background:transparent; color:inherit; font:inherit; border:.5px solid transparent; border-radius:8px; height:30px; padding:0 7px; }
-.yk-cast input { min-width:0; flex:1; border-color:var(--line); }
-.yk-castTabs { display:flex; flex:1; gap:3px; overflow-x:auto; scrollbar-width:thin; }
-.yk-castTabs button { flex:1; max-width:210px; min-width:84px; overflow:hidden; text-overflow:ellipsis; text-align:left; color:var(--muted); }
-.yk-castTabs [aria-current=true] { background:color-mix(in srgb,currentColor 9%,transparent); color:inherit; }
-.yk-castBar input { background:color-mix(in srgb,currentColor 4%,transparent); padding:0 10px; }
-.yk-castBar input:focus { background:var(--dsw-alias-bg-base); }
-.yk-cast button { cursor:pointer; min-width:30px; white-space:nowrap; }
-.yk-cast button:hover { background:color-mix(in srgb,currentColor 8%,transparent); }
-.yk-cast button:disabled { cursor:wait; opacity:.5; }
-.yk-cast :focus-visible { outline:2px solid var(--dsw-alias-state-business-primary); }
-.yk-castStage { position:relative; flex:1; min-height:0; overflow-x:hidden; overflow-y:auto; overscroll-behavior:contain; display:flex; flex-direction:column; background:color-mix(in srgb,currentColor 4%,transparent); }
-.yk-castStage img { flex:none; display:block; width:100%; height:auto; touch-action:none; user-select:none; -webkit-user-drag:none; }
-.yk-castStage textarea { position:absolute; top:0; left:0; width:1px; height:1px; opacity:0; pointer-events:none; }
-.yk-castStage:focus-within { box-shadow:inset 0 0 0 1px var(--dsw-alias-state-business-primary); }
-.yk-castEmpty { display:flex; flex-direction:column; gap:12px; margin:auto; align-items:center; padding:24px; max-width:330px; text-align:center; }
-.yk-castEmpty strong { font-size:16px; }
-.yk-castEmpty button { color:white; background:#3564d9; padding:0 16px; }
-.yk-castEmpty button:hover { background:#2956c2; }
-.yk-cast [role=alert] { padding:8px 12px; overflow-wrap:anywhere; }
-.yk-cast [role=alert] { color:var(--dsw-alias-state-error,#db4949); }
+.yk-cast { position:relative; display:flex; flex-direction:column; min-width:0; min-height:0; width:100%; height:100%; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); font-size:13px; --line:var(--dsw-alias-border-l2); --muted:var(--dsw-alias-label-tertiary); --hover:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,currentColor 7%,transparent)); container-type:inline-size; }
+.yk-cast * { box-sizing:border-box; }
+.yk-castBar,.yk-castTabs,.yk-castUrl,.yk-castZoom,.yk-castTab { display:flex; align-items:center; }
+.yk-castBar { position:relative; gap:2px; padding:5px 6px; border-bottom:.5px solid var(--line); }
+.yk-cast button,.yk-cast input { background:transparent; color:inherit; font:inherit; border:0; margin:0; padding:0; }
+.yk-cast button { display:inline-flex; align-items:center; justify-content:center; height:28px; min-width:28px; border-radius:7px; color:var(--dsw-alias-label-secondary); cursor:pointer; }
+.yk-cast button:hover:not(:disabled),.yk-cast button[aria-expanded=true] { background:var(--hover); color:inherit; }
+.yk-cast button:active:not(:disabled) { transform:scale(.96); }
+.yk-cast button:disabled { opacity:.36; cursor:default; }
+.yk-cast button:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary); outline-offset:-2px; }
+.yk-castUrl { height:28px; gap:5px; padding-left:9px; min-width:0; flex:1; margin:0 3px; border-radius:9px; background:color-mix(in srgb,currentColor 5%,transparent); border:.5px solid transparent; }
+.yk-castUrl>svg { color:var(--muted); flex:none; }
+.yk-castUrl:focus-within { border-color:var(--dsw-alias-state-business-primary); background:var(--dsw-alias-bg-base); }
+.yk-castUrl input { min-width:0; flex:1; height:100%; outline:none; font-size:12px; padding-right:6px; text-overflow:ellipsis; }
+.yk-castUrl input:focus { text-overflow:clip; }
+.yk-castUrl button { display:none; height:24px; min-width:24px; margin-right:2px; }
+.yk-castUrl:focus-within button { display:flex; }
+.yk-castTabs { flex:none; overflow:auto; scrollbar-width:none; gap:3px; padding:4px 6px 0; }
+.yk-castTab { flex:1; max-width:210px; min-width:95px; color:var(--muted); border-radius:7px; padding-right:3px; }
+.yk-castTab:has([aria-current=true]) { background:var(--hover); color:inherit; }
+.yk-castTab button:first-child { flex:1; display:block; padding:0 8px; height:26px; text-overflow:ellipsis; overflow:hidden; text-align:left; font-size:12px; white-space:nowrap; color:inherit; }
+.yk-castTab button:last-child { min-width:20px; height:20px; }
+.yk-castMore { position:relative; }
+.yk-castPopup { position:absolute; z-index:5; top:calc(100% + 5px); right:0; min-width:205px; padding:5px; background:var(--dsw-alias-bg-base); box-shadow:0 5px 24px #0002; border:.5px solid var(--line); border-radius:12px; }
+.yk-castPopup>button { width:100%; justify-content:flex-start; gap:9px; padding:0 9px; height:32px; }
+.yk-castZoom { padding:3px 3px 6px 9px; border-bottom:.5px solid var(--line); margin-bottom:4px; }
+.yk-castZoom span { margin-right:auto; }
+.yk-castZoom button:nth-child(3) { min-width:46px; font-variant-numeric:tabular-nums; }
+.yk-castStage { position:relative; display:flex; flex:1; align-items:center; justify-content:center; min-width:0; min-height:0; overflow:hidden; overscroll-behavior:contain; container-type:size; }
+.yk-castStage canvas { display:block; width:100%; height:100%; touch-action:none; user-select:none; }
+.yk-castStage canvas[data-fit=contain] { width:min(100cqw, calc(100cqh * var(--aspect))); height:auto; }
+.yk-castStage [hidden] { display:none; }
+.yk-castStage textarea { position:absolute; top:0; left:0; width:1px; height:1px; padding:0; border:0; opacity:0; pointer-events:none; font-size:16px; }
+.yk-castEmpty { display:flex; flex-direction:column; gap:12px; align-items:center; color:var(--muted); }
+.yk-castEmpty button { background:var(--hover); color:var(--dsw-alias-label-primary); padding:0 14px; height:32px; }
+.yk-cast [role=alert] { padding:8px 12px; overflow-wrap:anywhere; color:var(--dsw-alias-state-error,#db4949); }
+.yk-castBar[aria-busy=true]::after { content:''; position:absolute; bottom:0; left:0; height:2px; background:var(--dsw-alias-state-business-primary); width:100%; transform-origin:left; animation:yk-castLoad 7s ease-out forwards; }
+@keyframes yk-castLoad { from { transform:scaleX(.06); } to { transform:scaleX(.92); } }
+@container (max-width:320px) { .yk-castBar { gap:0; padding-inline:3px; } .yk-castBar>button { min-width:25px; } .yk-castUrl>svg { display:none; } }
 `
 
-    /** A native right-hand tab. The browser belongs to the Host, not this component. */
+    const CAST_ICONS = {
+      back: 'M20 12H4m7-7-7 7 7 7', forward: 'M4 12h16m-7-7 7 7-7 7',
+      reload: 'M20 10a8 8 0 1 0-.8 6M20 4v6h-6',
+      plus: 'M5 12h14M12 5v14', minus: 'M5 12h14', close: 'M6 6l12 12M6 18 18 6',
+      desktop: 'M4 4h16a1 1 0 0 1 1 1v11H3V5a1 1 0 0 1 1-1ZM12 16v4M8 20h8',
+      fit: 'M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6',
+      link: 'm10 14 4-4m-5 1-3 3a4 4 0 0 0 6 6l3-3m0-4 3-3a4 4 0 1 0-6-6L9 7',
+    }
+    const castIcon = name => glyph(name === 'more'
+      ? [5, 12, 19].map(cx => h('circle', { key: cx, cx, cy: 12, r: 1.45, fill: 'currentColor' }))
+      : stroke(CAST_ICONS[name]), { width: 16, height: 16 })
+    const CAST_ZOOM = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200]
+
+    /** One visible sidebar owns one cancellable stream and its ordered command channel. */
+    function openCast(screen, onView, onFailure) {
+      const controller = new AbortController()
+      const { signal } = controller
+      const pending = new Map()
+      let socket, timer, previous, state, id = 0
+      let httpTail = Promise.resolve()
+      let lastState, painted, drawing = false, waiting, lastHttpMeta
+      const publish = next => {
+        if (lastState === next) return
+        lastState = next
+        onView(next)
+      }
+      const receive = next => {
+        state = next
+        if (!next || next.refused || next.version === painted) publish(next)
+      }
+      // Decode off the React path. Only the newest pending frame is useful.
+      // Match the action version to the pixels the user actually sees.
+      const draw = async (blob, ack) => {
+        if (drawing) {
+          waiting?.ack()
+          waiting = { blob, ack, version: state?.version }
+          return
+        }
+        const version = state?.version
+        drawing = true
+        try {
+          const bitmap = await createImageBitmap(blob)
+          const canvas = screen.current
+          if (!canvas || signal.aborted || !state || state.refused || version !== state.version) {
+            bitmap.close()
+            return
+          }
+          if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) canvas.style.setProperty('--aspect', String(bitmap.width / bitmap.height))
+          if (canvas.width !== bitmap.width) canvas.width = bitmap.width
+          if (canvas.height !== bitmap.height) canvas.height = bitmap.height
+          const renderer = canvas.getContext('bitmaprenderer')
+          if (renderer) renderer.transferFromImageBitmap(bitmap)
+          else {
+            canvas.getContext('2d').drawImage(bitmap, 0, 0)
+            bitmap.close()
+          }
+          painted = version
+          publish(state)
+        } catch (error) {
+          if (!signal.aborted) onFailure(error)
+        } finally {
+          ack()
+          drawing = false
+          const next = waiting
+          waiting = undefined
+          if (next && !signal.aborted && next.version === state?.version) draw(next.blob, next.ack)
+          else next?.ack()
+        }
+      }
+
+      // Older hosts and reverse proxies without upgrades keep the guarded HTTP API.
+      const poll = async () => {
+        if (signal.aborted) return
+        try {
+          const { view } = await getJson(API.browser + '/view?after=' + (previous || ''), signal)
+          if (signal.aborted) return
+          if (!view?.changed) {
+            const { frame, ...meta } = view ?? {}
+            if (!view || meta.version !== state?.version) previous = undefined
+            const key = JSON.stringify(view ? meta : null)
+            if (key !== lastHttpMeta) receive(view ? meta : null)
+            lastHttpMeta = key
+            if (frame) {
+              previous = frame.id
+              const bytes = Uint8Array.fromBase64?.(frame.data) ?? Uint8Array.from(atob(frame.data), c => c.charCodeAt(0))
+              draw(new Blob([bytes]), () => {})
+            }
+          }
+          timer = setTimeout(poll, !view || view.refused ? 900 : 0)
+        } catch (error) {
+          if (signal.aborted) return
+          lastHttpMeta = undefined
+          onFailure(error)
+          if (!error.off && error.status !== 401 && error.status !== 403) timer = setTimeout(poll, 2500)
+        }
+      }
+      const send = action => {
+        if (signal.aborted) return Promise.reject(signal.reason)
+        if (socket?.readyState !== 1) {
+          const run = () => postJson(API.browser + '/control', action, signal)
+          const request = httpTail.then(run, run)
+          httpTail = request.catch(() => {})
+          return request
+        }
+        return new Promise((resolve, reject) => {
+          const key = ++id
+          pending.set(key, { resolve, reject })
+          socket.send(JSON.stringify({ id: key, action }))
+        })
+      }
+      const discard = () => {
+        for (const call of pending.values()) call.reject(new DOMException('Disconnected', 'AbortError'))
+        pending.clear()
+      }
+      try {
+        const url = new URL(API.browser + '/live', location.href)
+        url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+        socket = new WebSocket(url)
+        const ack = () => { if (socket.readyState === 1) socket.send('{"painted":true}') }
+        timer = setTimeout(() => socket.close(), 3500)
+        socket.onopen = () => clearTimeout(timer)
+        socket.onmessage = event => {
+          if (signal.aborted) return
+          if (typeof event.data !== 'string') return void draw(event.data, ack)
+          const message = JSON.parse(event.data)
+          if ('view' in message) return receive(message.view)
+          const call = pending.get(message.id)
+          pending.delete(message.id)
+          if (message.ok) call?.resolve(message)
+          else call?.reject(Object.assign(new Error(message.error), message))
+        }
+        socket.onclose = () => {
+          clearTimeout(timer)
+          discard()
+          if (!signal.aborted) poll()
+        }
+      } catch { poll() }
+      return {
+        send,
+        close() {
+          controller.abort()
+          clearTimeout(timer)
+          discard()
+          socket?.close()
+        },
+      }
+    }
+
+    const castFlags = e => ({ alt: e.altKey, control: e.ctrlKey, meta: e.metaKey, shift: e.shiftKey })
+
+    /** Translate local mouse, touch and keyboard gestures into page events. */
+    function useCastInput({ stage, screen, input, address, send, version, zoomBy }) {
+      const drag = React.useRef(null)
+      const last = React.useRef(null)
+      const move = React.useRef(null)
+      const point = e => {
+        const box = screen.current.getBoundingClientRect()
+        const unit = value => Math.max(0, Math.min(1, value))
+        return { x: unit((e.clientX - box.left) / box.width), y: unit((e.clientY - box.top) / box.height) }
+      }
+      const flush = () => {
+        const item = move.current
+        if (!item) return
+        cancelAnimationFrame(item.raf)
+        move.current = null
+        send(item.type, item.args).then(reply => {
+          if (item.type === 'hover' && reply && screen.current && !drag.current) {
+            screen.current.style.cursor = reply.cursor || 'default'
+          }
+        })
+      }
+      const schedule = (type, args) => {
+        const previous = move.current
+        if (previous?.type === 'wheel' && type === 'wheel') {
+          args.deltaX += previous.args.deltaX
+          args.deltaY += previous.args.deltaY
+        }
+        move.current = { type, args, raf: previous?.raf ?? requestAnimationFrame(flush) }
+      }
+      React.useEffect(() => {
+        const el = stage.current
+        if (!el || !version) return
+        let wheel, sending = false
+        const drain = async () => {
+          if (!wheel || sending) return
+          sending = true
+          const batch = wheel
+          wheel = null
+          await send('wheel', batch)
+          sending = false
+          if (wheel) drain()
+        }
+        // React delegates wheel passively. Send the first tick immediately and
+        // fold later trackpad ticks while the previous event is in flight.
+        const scroll = e => {
+          if (e.target !== screen.current) return
+          e.preventDefault()
+          if (e.ctrlKey) return zoomBy(e.deltaY < 0 ? 1 : -1)
+          const by = e.deltaMode === 1 ? 30 : e.deltaMode === 2 ? el.clientHeight : 1
+          wheel = { ...point(e), ...castFlags(e), deltaX: (wheel?.deltaX || 0) + e.deltaX * by,
+            deltaY: (wheel?.deltaY || 0) + e.deltaY * by }
+          drain()
+        }
+        el.addEventListener('wheel', scroll, { passive: false })
+        return () => {
+          el.removeEventListener('wheel', scroll)
+          wheel = null
+          if (move.current) cancelAnimationFrame(move.current.raf)
+          move.current = drag.current = null
+        }
+      }, [version])
+
+      const focusAt = e => {
+        const field = input.current
+        if (!field) return
+        // Place the IME candidate window beside the clicked field.
+        const box = stage.current.getBoundingClientRect()
+        field.style.left = Math.max(0, Math.min(box.width - 1, e.clientX - box.left)) + 'px'
+        field.style.top = Math.max(0, Math.min(box.height - 1, e.clientY - box.top)) + 'px'
+        field.focus({ preventScroll: true })
+      }
+      const release = (e, cancel = false) => {
+        const down = drag.current
+        if (!down || down.id !== e.pointerId) return
+        drag.current = null
+        flush()
+        if (down.version !== version) return
+        if (down.touch) {
+          if (!cancel && !down.scroll) {
+            focusAt(e)
+            send('click', { ...point(e), double: down.clickCount === 2 })
+          }
+        } else {
+          send('up', { ...point(e), ...castFlags(e), button: down.button, clickCount: down.clickCount })
+        }
+      }
+      const canvasProps = {
+        onContextMenu: e => e.preventDefault(),
+        onPointerDown: e => {
+          if (!version || !e.isPrimary || e.button < 0 || e.button > 2) return
+          e.preventDefault()
+          e.currentTarget.setPointerCapture(e.pointerId)
+          if (move.current) cancelAnimationFrame(move.current.raf)
+          move.current = null
+          const prev = last.current
+          const repeat = prev?.version === version && Date.now() - prev.time < 400 &&
+            Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 5 && prev.button === e.button
+          const clickCount = repeat ? Math.min(3, prev.count + 1) : 1
+          last.current = { time: Date.now(), x: e.clientX, y: e.clientY, count: clickCount, version, button: e.button }
+          const button = ['left', 'middle', 'right'][e.button]
+          const touch = e.pointerType === 'touch'
+          drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, version, touch, button, clickCount }
+          if (touch) return
+          focusAt(e)
+          send('down', { ...point(e), ...castFlags(e), button, buttons: e.buttons, clickCount })
+        },
+        onPointerMove: e => {
+          if (!version || !e.isPrimary) return
+          const down = drag.current
+          if (down?.touch) {
+            const deltaX = down.x - e.clientX, deltaY = down.y - e.clientY
+            if (down.scroll || Math.hypot(deltaX, deltaY) > 4) {
+              schedule('wheel', { ...point(e), deltaX, deltaY })
+              Object.assign(down, { x: e.clientX, y: e.clientY, scroll: true })
+            }
+          } else if (down) {
+            schedule('move', { ...point(e), ...castFlags(e), button: down.button, buttons: e.buttons })
+          } else if (e.pointerType !== 'touch') schedule('hover', { ...point(e), ...castFlags(e) })
+        },
+        onPointerUp: e => release(e),
+        onPointerCancel: e => release(e, true),
+        onLostPointerCapture: e => release(e, true),
+      }
+
+      const keyboard = e => {
+        e.stopPropagation()
+        if (e.nativeEvent.isComposing || e.keyCode === 229 || e.key === 'Process' || e.key === 'Dead') return
+        const down = e.type === 'keydown'
+        const shortcut = e.ctrlKey || e.metaKey
+        const key = e.key.toLowerCase()
+        // Let the browser deliver its trusted paste event to the local textarea.
+        if (shortcut && key === 'v') return
+        e.preventDefault()
+        if (shortcut && key === 'l') {
+          if (down) { address.current?.focus(); address.current?.select() }
+          return
+        }
+        if (shortcut && ['=', '+', '-', '0'].includes(key)) return down && zoomBy(key === '0' ? 0 : key === '-' ? -1 : 1)
+        if (shortcut && ['c', 'a', 'z', 'y'].includes(key)) {
+          const action = key === 'c' ? 'copy' : key === 'a' ? 'selectAll' : e.shiftKey || key === 'y' ? 'redo' : 'undo'
+          return down && send(action)
+        }
+        if (e.altKey && ['ArrowLeft', 'ArrowRight'].includes(e.key)) return down && send(e.key === 'ArrowLeft' ? 'back' : 'forward')
+        const text = down && !shortcut && !e.altKey && e.key.length === 1 ? e.key : undefined
+        send('key', { key: e.key, code: e.code, vk: e.keyCode, text, phase: down ? 'down' : 'up', ...castFlags(e) })
+      }
+      const insert = el => {
+        if (el.value) send('text', { text: el.value })
+        el.value = ''
+      }
+      const inputProps = {
+        onKeyDown: keyboard, onKeyUp: keyboard,
+        onPaste: e => {
+          e.preventDefault()
+          e.stopPropagation()
+          const text = e.clipboardData.getData('text/plain')
+          if (text) send('text', { text })
+        },
+        onInput: e => { if (!e.nativeEvent.isComposing) insert(e.currentTarget) },
+        onCompositionEnd: e => insert(e.currentTarget),
+      }
+      return { canvasProps, inputProps }
+    }
+
+    /** Measure the usable page area, including changes of monitor and fractional zoom. */
+    function useCastSize(stage, view, desktop, zoom, send) {
+      const last = React.useRef('')
+      const { active, version, refused } = view ?? {}
+      React.useEffect(() => {
+        if (!active || refused || !stage.current || typeof ResizeObserver === 'undefined') {
+          last.current = ''
+          return
+        }
+        const node = stage.current
+        let timer, dpi
+        const measure = () => {
+          clearTimeout(timer)
+          const rect = node.getBoundingClientRect()
+          if (!rect.width || !rect.height) return
+          const dpr = Math.max(1, Math.min(3, Math.round((window.devicePixelRatio || 1) * 1000) / 1000))
+          const width = Math.min(2560, Math.max(200, Math.round(rect.width * 100 / zoom)))
+          const height = Math.min(2400, Math.max(120, Math.round(rect.height * 100 / zoom)))
+          const fit = desktop ? Math.max(1, 1280 / rect.width, 900 / rect.height) : 100 / zoom
+          const key = [active, desktop, width, height, dpr, zoom].join('/')
+          if (last.current === key) return
+          timer = setTimeout(async () => {
+            last.current = key
+            const reply = await send('resize', { width, height, dpr, zoom: fit, desktop })
+            if (!reply && last.current === key) last.current = ''
+          }, last.current ? 75 : 0)
+        }
+        const track = () => {
+          dpi?.removeEventListener('change', track)
+          dpi = window.matchMedia?.('(resolution: ' + window.devicePixelRatio + 'dppx)')
+          dpi?.addEventListener('change', track)
+          measure()
+        }
+        const observer = new ResizeObserver(measure)
+        observer.observe(node)
+        track()
+        return () => {
+          clearTimeout(timer)
+          observer.disconnect()
+          dpi?.removeEventListener('change', track)
+        }
+      }, [active, version, refused, desktop, zoom])
+    }
+
     function AgentBrowser({ t, useTabInfo }) {
       const visible = useTabInfo?.().tab.visible !== false
       const [view, setView] = React.useState()
-      const [error, setError] = React.useState('')
       const [offline, setOffline] = React.useState('')
+      const [error, setError] = React.useState('')
       const [draft, setDraft] = React.useState(null)
       const [desktop, setDesktop] = React.useState(false)
+      const [zoom, setZoom] = React.useState(100)
+      const [menu, setMenu] = React.useState(false)
       const [busy, setBusy] = React.useState(false)
       const [refresh, restart] = React.useReducer(n => n + 1, 0)
-      const input = React.useRef(null)
+      const channel = React.useRef(null)
       const stage = React.useRef(null)
+      const screen = React.useRef(null)
+      const input = React.useRef(null)
       const address = React.useRef(null)
-      const inputTail = React.useRef(Promise.resolve())
-      const wheelBatch = React.useRef(null)
-      const cursorTimer = React.useRef(0)
-      const resized = React.useRef('')
-      const drag = React.useRef(null)
-      const lastClick = React.useRef(null)
-      const hover = React.useRef(0)
-      const queued = React.useRef(0)
-      const tail = React.useRef(Promise.resolve())
-      const { signal } = useAbortOnUnmount()
+      const more = React.useRef(null)
       const active = view?.tabs?.find(tab => tab.id === view.active)
-      const version = view?.version
+      const version = view?.refused ? undefined : view?.version
+      const tabId = active?.id
+      const url = active?.url === 'about:blank' ? '' : active?.url || ''
 
       React.useEffect(() => {
         if (!visible) { setView(undefined); return }
-        let timer, controller, previous
-        const poll = async () => {
-          const current = controller
-          try {
-            const { view: next } = await getJson(API.browser + '/view?after=' + (previous?.frame?.id ?? ''), current.signal)
-            if (current.signal.aborted) return
-            setOffline('')
-            if (!next?.changed) {
-              if (next && !next.frame && next.version === previous?.version) next.frame = previous.frame
-              previous = next
-              setView(next)
-            }
-            timer = setTimeout(poll, !next ? 900 : next.refused ? 1200 : next.fallback ? 260 : 8)
-          } catch (e) {
-            if (current.signal.aborted) return
-            setOffline(e.off ? t('bDisabled') : messageOf(e))
-            setView(undefined)
-            if (!e.off && e.status !== 401 && e.status !== 403) timer = setTimeout(poll, 2500)
-          }
-        }
-        const stop = () => { clearTimeout(timer); controller?.abort() }
+        const stop = () => { channel.current?.close(); channel.current = null }
         const resume = () => {
           stop()
-          if (document.visibilityState !== 'hidden') {
-            controller = new AbortController()
-            poll()
-          }
+          setBusy(false)
+          if (document.visibilityState === 'hidden') return
+          channel.current = openCast(screen, state => {
+            setView(state)
+            setOffline('')
+          }, e => setOffline(e.off ? t('bDisabled') : messageOf(e)))
         }
         document.addEventListener('visibilitychange', resume)
         resume()
         return () => { stop(); document.removeEventListener('visibilitychange', resume) }
-      }, [refresh, visible])
+      }, [visible, refresh])
 
-      /**
-       * Send one action to the tab.
-       *
-       * Pointer, wheel and key events travel on their own lane: a running tool
-       * call must not delay them, and they must not wait for each other's
-       * navigation. Navigation keeps the ordered lane so open/back/reload never
-       * overtake one another.
-       * @param type - action name.
-       * @param args - payload.
-       * @returns the host's JSON reply, or undefined when the send failed.
-       */
-      const send = (type, args = {}) => {
+      const copy = async text => {
+        try { await navigator.clipboard.writeText(text) } catch { setError(t('copyFailed')) }
+      }
+      const send = async (type, args = {}) => {
+        const connection = channel.current
+        if (!connection) return
         const navigation = ['open', 'back', 'forward', 'reload', 'select', 'new', 'start', 'close'].includes(type)
-        const lane = navigation ? tail : inputTail
-        if (navigation) { queued.current++; setBusy(true) }
-        const request = lane.current.then(async () => {
-          if (signal.aborted) return undefined
-          try {
-            for (const key of ['deltaX', 'deltaY']) if (key in args) args[key] = Math.max(-10000, Math.min(10000, args[key]))
-            const result = await postJson(API.browser + '/control', { type, version, ...args }, signal)
-            if (type === 'copy' && result.selection && !signal.aborted) {
-              try {
-                await navigator.clipboard.writeText(result.selection)
-              } catch {
-                setError(t('copyFailed'))
-                return result
-              }
-            }
-            if (type !== 'hover' && type !== 'cursor') setError('')
-            if (navigation) { setDraft(null); restart() }
-            return result
-          } catch (e) {
-            if (signal.aborted || type === 'hover' || type === 'cursor') return undefined
-            // 409 means another command changed the page (a resize reset the
-            // view): resync instead of showing it as a failure the user has to
-            // acknowledge with a click that may not even land.
-            if (e.status === 409) { restart(); return undefined }
-            setError(messageOf(e))
-            restart()
-            return undefined
-          } finally {
-            if (navigation) {
-              queued.current--
-              if (!signal.aborted) setBusy(false)
-            }
+        if (navigation) { setBusy(true); setMenu(false) }
+        try {
+          if (type === 'wheel') {
+            for (const key of ['deltaX', 'deltaY']) args[key] = Math.max(-10000, Math.min(10000, args[key]))
           }
-        })
-        lane.current = request
-        return request
-      }
-      const point = e => {
-        // The picture scrolls inside the stage, so its own box (which carries
-        // the scroll offset) is what the pointer has to be measured against.
-        const rect = stage.current?.querySelector('img')?.getBoundingClientRect() ?? e.currentTarget.getBoundingClientRect()
-        const clamp = x => Math.min(1, Math.max(0, x))
-        return { x: clamp((e.clientX - rect.left) / rect.width), y: clamp((e.clientY - rect.top) / rect.height) }
-      }
-      /**
-       * Forward one key press to the page.
-       *
-       * Everything except the tab's own address-bar and copy conveniences goes
-       * through: printable keys as text (the page inserts them once), the rest
-       * as raw key events, and shortcuts with their modifier bits so Ctrl+A,
-       * Cmd+Z and Shift+Arrow behave the way the page expects.
-       */
-      const keyboard = e => {
-        e.stopPropagation()
-        if (e.nativeEvent.isComposing || e.keyCode === 229) return
-        const shortcut = e.ctrlKey || e.metaKey
-        const letter = e.key.toLowerCase()
-        if (shortcut && letter === 'l') {
-          e.preventDefault()
-          address.current?.focus()
-          return
+          const reply = await connection.send({ type, version: view?.version, ...args })
+          if (channel.current !== connection) return
+          if (type === 'copy' && reply.selection) await copy(reply.selection)
+          if (navigation) { setDraft(null); setError('') }
+          return reply
+        } catch (e) {
+          if (channel.current !== connection || type === 'hover' || e.status === 409 || e.name === 'AbortError') return
+          setError(messageOf(e))
+        } finally {
+          if (navigation && connection === channel.current) setBusy(false)
         }
-        if (shortcut && letter === 'c') {
-          e.preventDefault()
-          send('copy')
-          return
-        }
-        const flags = { alt: e.altKey, control: e.ctrlKey, meta: e.metaKey, shift: e.shiftKey }
-        e.preventDefault()
-        send('key', { key: e.key, phase: 'down', ...flags, ...(!shortcut && !e.altKey && e.key.length === 1 ? { text: e.key } : {}) })
       }
-      const keyboardUp = e => {
-        e.stopPropagation()
-        if (e.nativeEvent.isComposing || e.keyCode === 229) return
-        const shortcut = e.ctrlKey || e.metaKey
-        if (shortcut && ['l', 'c'].includes(e.key.toLowerCase())) return
-        send('key', { key: e.key, phase: 'up', alt: e.altKey, control: e.ctrlKey, meta: e.metaKey, shift: e.shiftKey })
+      const zoomBy = delta => {
+        setDesktop(false)
+        setZoom(value => delta === 0 ? 100 : CAST_ZOOM[CAST_ZOOM.indexOf(value) + delta] ?? value)
       }
-      const insert = target => {
-        if (target.value) send('text', { text: target.value })
-        target.value = ''
-      }
-      const button = (type, label, icon, onClick = () => send(type), disabled = false) =>
-        h('button', { type: 'button', title: t(label), 'aria-label': t(label), onClick, disabled: busy || disabled }, icon)
-      const src = view?.frame ? 'data:image/jpeg;base64,' + view.frame.data : null
-      const tabId = active?.id
+      useCastSize(stage, view, desktop, zoom, send)
+      const { canvasProps, inputProps } = useCastInput({ stage, screen, input, address, send, version, zoomBy })
+
       React.useEffect(() => {
         setDraft(null)
         stage.current?.parentElement.querySelector('[aria-current=true]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
         if (active?.url === 'about:blank') address.current?.focus()
       }, [tabId])
-
       React.useEffect(() => {
-        const el = stage.current
-        if (!el) return
-        // React delegates wheel passively. Keep scrolling inside the remote page.
-        // One request per frame: a trackpad fires dozens of ticks, and the page
-        // only needs their sum. The pointer position is the last one seen.
-        const flush = () => {
-          const batch = wheelBatch.current
-          wheelBatch.current = null
-          if (batch && (batch.deltaX !== 0 || batch.deltaY !== 0)) send('wheel', batch)
-        }
-        const onWheel = e => {
-          if (e.ctrlKey) return
-          // The picture is taller than the tab on purpose. Scroll it first and
-          // hand the leftover to the page, so the wheel never fights itself.
-          const rest = el.scrollHeight - el.clientHeight
-          if (rest > 0 && ((e.deltaY > 0 && el.scrollTop < rest - 1) || (e.deltaY < 0 && el.scrollTop > 0))) return
-          e.preventDefault()
-          const by = e.deltaMode === 1 ? 30 : e.deltaMode === 2 ? el.clientHeight : 1
-          const at = point(e)
-          const batch = wheelBatch.current ?? { x: at.x, y: at.y, deltaX: 0, deltaY: 0 }
-          batch.x = at.x
-          batch.y = at.y
-          batch.deltaX += e.deltaX * by
-          batch.deltaY += e.deltaY * by
-          if (wheelBatch.current === null) {
-            wheelBatch.current = batch
-            requestAnimationFrame(flush)
-          }
-        }
-        el.addEventListener('wheel', onWheel, { passive: false })
-        return () => el.removeEventListener('wheel', onWheel)
-      }, [version, !!src])
+        if (!menu) return
+        const dismiss = e => { if (!more.current?.contains(e.target)) setMenu(false) }
+        document.addEventListener('pointerdown', dismiss, true)
+        return () => document.removeEventListener('pointerdown', dismiss, true)
+      }, [menu])
+      const button = (label, icon, onClick, disabled = false, extra = {}) =>
+        h('button', { type: 'button', title: t(label), 'aria-label': t(label), onClick, disabled, ...extra }, castIcon(icon))
+      const menuItem = (label, icon, onClick) => h('button', { type: 'button', onClick: () => { setMenu(false); onClick() } }, castIcon(icon), t(label))
+      const submit = e => {
+        e.preventDefault()
+        const value = address.current.value.trim()
+        if (!value || busy) return
+        address.current.blur()
+        send(active ? 'open' : 'start', { url: value })
+      }
 
-      React.useEffect(() => {
-        if (!src || !tabId || typeof ResizeObserver === 'undefined') return
-        let timer
-        const observer = new ResizeObserver(([{ contentRect }]) => {
-          clearTimeout(timer)
-          if (!contentRect.width || !contentRect.height) return
-          timer = setTimeout(() => {
-            // Device pixels per CSS pixel of this screen: a 1x screen must not
-            // get a 2x frame it then downsamples back.
-            const dpr = Math.min(3, Math.max(1, Math.round(window.devicePixelRatio || 1)))
-            // The viewport is measured in this screen's device pixels, so the
-            // frame arrives at the size it is displayed at: no upscaling, no
-            // soft text, and no second, sharper frame to flicker against.
-            const deviceWidth = desktop ? 1280 : Math.min(1920, Math.max(320, Math.floor(contentRect.width * dpr)))
-            // Twice the visible height, also in device pixels: the page is laid
-            // out for a window that scrolls through it, so more of it is
-            // available without shrinking the text.
-            const deviceHeight = desktop ? 900 : Math.min(2400, Math.max(240, Math.floor(contentRect.height * dpr * 2)))
-            const zoom = desktop ? Math.max(0.1, Math.min(4, deviceWidth / Math.max(1, Math.floor(contentRect.width)))) : 1
-            const key = `${tabId}:${deviceWidth}x${deviceHeight}:${zoom.toFixed(1)}`
-            // Only react to our local layout. Two viewers must not fight over the viewport.
-            if (resized.current === key) return
-            resized.current = key
-            send('resize', { width: deviceWidth, height: deviceHeight, desktop, dpr: 1, zoom })
-          }, 160)
-        })
-        observer.observe(stage.current)
-        return () => { clearTimeout(timer); observer.disconnect() }
-      }, [tabId, version, desktop, !!src])
-
-      return h('section', { className: 'yk-cast', 'aria-label': t('bAgent') },
+      return h('section', { className: 'yk-cast', 'aria-label': t('bAgent'), onKeyDown: e => {
+        if (e.key === 'Escape' && menu) { e.stopPropagation(); setMenu(false) }
+      } },
         h('style', null, CAST_STYLES),
-        active && h('div', { className: 'yk-castBar' },
-          h('div', { className: 'yk-castTabs', role: 'group', 'aria-label': t('bTabs') },
-            view.tabs.map(tab => h('button', { key: tab.id, type: 'button', disabled: busy, title: tab.url,
-              'aria-current': tab.id === active.id, onClick: () => { if (tab.id !== active.id) send('select', { id: tab.id }) },
-            }, tab.title || tab.url || t('bNew')))),
-          button('new', 'bNew', '+'), button('close', 'bCloseTab', '×'),
-          button('zoom', desktop ? 'bFit' : 'bActual', desktop ? '↔' : '▭', () => setDesktop(!desktop)),
-        ),
-        active && h('form', { className: 'yk-castBar', onSubmit: e => {
-          e.preventDefault()
-          const url = e.currentTarget.elements.address.value.trim()
-          if (!busy && url) send('open', { url })
-        } },
-          button('back', 'bBack', '←'), button('forward', 'bForward', '→'), button('reload', 'bReload', '↻'),
-          h('input', { ref: address, name: 'address', type: 'text', inputMode: 'url', autoComplete: 'off', spellCheck: false, placeholder: t('bAddress'),
-            'aria-label': t('bAddress'), value: draft ?? (active.url === 'about:blank' ? '' : active.url), onChange: e => setDraft(e.target.value),
-            onFocus: e => e.target.select(), onKeyDown: e => { e.stopPropagation(); if (e.key === 'Escape') setDraft(null) } }),
-          h('button', { type: 'submit', disabled: busy }, t('bGo')),
-        ),
+        view?.tabs?.length > 1 && h('div', { className: 'yk-castTabs', role: 'group', 'aria-label': t('bTabs') },
+          view.tabs.map(tab => h('div', { className: 'yk-castTab', key: tab.id },
+            h('button', { type: 'button', disabled: busy, title: tab.url, 'aria-current': tab.id === tabId,
+              onClick: () => { if (tab.id !== tabId) send('select', { id: tab.id }) },
+            }, tab.url === 'about:blank' ? t('bNew') : tab.title || tab.url),
+            button('bCloseTab', 'close', () => send('close', { id: tab.id }), busy)))),
+        h('form', { className: 'yk-castBar', onSubmit: submit, 'aria-busy': busy },
+          button('bBack', 'back', () => send('back'), busy || !active || view.canBack === false),
+          button('bForward', 'forward', () => send('forward'), busy || !active || view.canForward === false),
+          button('bReload', 'reload', () => send('reload'), busy || !active),
+          h('div', { className: 'yk-castUrl' },
+            h(GlobeIcon, { width: 15, height: 15 }),
+            h('input', { ref: address, name: 'address', type: 'text', inputMode: 'url', autoComplete: 'off', spellCheck: false,
+              placeholder: t('bAddress'), 'aria-label': t('bAddress'), title: url, value: draft ?? url, onChange: e => setDraft(e.target.value),
+              onFocus: e => e.target.select(), onKeyDown: e => {
+                e.stopPropagation()
+                if (e.key === 'Escape') { setDraft(null); e.target.blur(); input.current?.focus({ preventScroll: true }) }
+              } }),
+            h('button', { type: 'submit', disabled: busy, title: t('bGo'), 'aria-label': t('bGo') }, castIcon('forward'))),
+          button('bNew', 'plus', () => send(active ? 'new' : 'start'), busy),
+          h('div', { ref: more, className: 'yk-castMore' },
+            button('bMore', 'more', () => setMenu(!menu), false, { 'aria-expanded': menu }),
+            menu && h('div', { className: 'yk-castPopup' },
+              h('div', { className: 'yk-castZoom' }, h('span', null, t('bZoom')),
+                button('bSmaller', 'minus', () => zoomBy(-1), zoom === CAST_ZOOM[0]),
+                h('button', { type: 'button', title: t('bReset'), onClick: () => zoomBy(0) }, zoom + '%'),
+                button('bLarger', 'plus', () => zoomBy(1), zoom === CAST_ZOOM.at(-1))),
+              menuItem(desktop ? 'bFit' : 'bActual', desktop ? 'fit' : 'desktop', () => { setZoom(100); setDesktop(!desktop) }),
+              url && menuItem('bCopyLink', 'link', () => copy(url)),
+              active && menuItem('bCloseTab', 'close', () => send('close'))))),
         (error || offline || view?.refused) && h('div', { role: 'alert' }, offline || error || view.refused,
-          offline && button('retry', 'bReload', '↻', restart)),
+          offline ? button('bReload', 'reload', restart) : error && button('bDismiss', 'close', () => setError(''))),
         h('div', { className: 'yk-castStage', ref: stage },
-          view === null ? h('div', { className: 'yk-castEmpty' },
-            h(GlobeIcon, { width: 32, height: 32 }), h('strong', null, t('bAgent')),
-            button('start', 'bStart', busy ? t('loading') : t('bStart')))
-            : !src ? (!offline && !view?.refused && t('loading'))
-            : h('img', {
-              src, alt: active.title || t('bAgent'), draggable: false,
-              onPointerDown: e => {
-                if (e.button !== 0) return
-                e.preventDefault()
-                e.currentTarget.setPointerCapture(e.pointerId)
-                const at = point(e)
-                const now = Date.now()
-                const last = lastClick.current
-                const double = last?.version === version && now - last.at < 400 &&
-                  Math.hypot(last.clientX - e.clientX, last.clientY - e.clientY) < 6
-                lastClick.current = { at: now, clientX: e.clientX, clientY: e.clientY, version }
-                drag.current = { ...at, version, clientX: e.clientX, clientY: e.clientY, clickCount: double ? 2 : 1 }
-                input.current?.focus({ preventScroll: true })
-                // Press now, release on pointerup: feedback starts with the button,
-                // not after the whole gesture.
-                send('down', { ...at, button: 'left', buttons: 1, clickCount: double ? 2 : 1,
-                  alt: e.altKey, control: e.ctrlKey, meta: e.metaKey, shift: e.shiftKey })
-              },
-              onPointerMove: e => {
-                const start = drag.current
-                if (e.pointerType === 'touch' && start && start.version === version) {
-                  if (start.scrolling || Math.hypot(start.clientX - e.clientX, start.clientY - e.clientY) > 4) {
-                    send('wheel', { ...point(e), deltaX: start.clientX - e.clientX, deltaY: start.clientY - e.clientY })
-                    Object.assign(start, { clientX: e.clientX, clientY: e.clientY, scrolling: true })
-                  }
-                  return
-                }
-                if (start && start.version === version) {
-                  const at = point(e)
-                  if (at.x === start.x && at.y === start.y) return
-                  start.x = at.x
-                  start.y = at.y
-                  send('move', { ...at, buttons: 1, button: 'left',
-                    alt: e.altKey, control: e.ctrlKey, meta: e.metaKey, shift: e.shiftKey })
-                  return
-                }
-                // Hover (and its cursor) at most ~25 times a second.
-                if (Date.now() - hover.current < 40) return
-                hover.current = Date.now()
-                const at = point(e)
-                send('hover', at).then(result => {
-                  const cursor = result?.cursor
-                  const image = stage.current?.querySelector('img')
-                  if (image && typeof cursor === 'string') image.style.cursor = cursor || 'default'
-                })
-              },
-              onPointerUp: e => {
-                const start = drag.current
-                drag.current = null
-                if (!start || start.scrolling || start.version !== version) return
-                const at = point(e)
-                send('up', { ...at, button: 'left', clickCount: start.clickCount ?? 1,
-                  alt: e.altKey, control: e.ctrlKey, meta: e.metaKey, shift: e.shiftKey })
-              },
-              onPointerCancel: () => {
-                const start = drag.current
-                drag.current = null
-                if (start && start.version === version) send('up', { ...start, button: 'left', clickCount: 1 })
-              },
-            }),
-          src && h('textarea', { key: 'input-' + version, ref: input, 'aria-label': t('bInput'), autoComplete: 'off', autoCapitalize: 'off', spellCheck: false,
-            onKeyDown: keyboard, onKeyUp: keyboardUp,
-            onInput: e => { if (!e.nativeEvent.isComposing) insert(e.currentTarget) },
-            onCompositionEnd: e => insert(e.currentTarget),
-          }),
-        ),
+          h('canvas', { ref: screen, hidden: !version, 'aria-label': active?.title || t('bAgent'),
+            'data-fit': desktop ? 'contain' : 'fill', ...canvasProps }),
+          version && h('textarea', { key: tabId, ref: input, 'aria-label': t('bInput'), autoComplete: 'off',
+            autoCapitalize: 'off', spellCheck: false, ...inputProps }),
+          view === null && h('div', { className: 'yk-castEmpty' },
+            h(GlobeIcon, { width: 36, height: 36 }),
+            h('button', { type: 'button', disabled: busy, onClick: () => send('start') }, busy ? t('loading') : t('bStart'))),
+          !offline && view === undefined && t('loading')),
       )
     }
 

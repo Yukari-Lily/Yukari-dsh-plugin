@@ -56,21 +56,11 @@ export function desktopUserAgent(product, platform = process.platform) {
   return `Mozilla/5.0 (${UA_PLATFORM[platform] ?? UA_PLATFORM.linux}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`
 }
 
-/**
- * Device pixels per CSS pixel for the live view.
- *
- * The frame is shown at `1/zoom` of its CSS width on a screen with `dpr`
- * device pixels per CSS pixel, so one displayed pixel needs `dpr / zoom` frame
- * pixels. A 1x screen gets a 1x frame instead of a 2x one the browser then
- * shrinks again, which is exactly what makes text look soft.
- * @param view - `{ dpr, zoom }` reported by the tab.
- * @param ceiling - most device pixels per CSS pixel Chrome rasterizes cheaply.
- * @returns the clamped device scale factor.
- */
+/** Keep fractional DPR. Zoom is the ratio of layout width to displayed width. */
 export function viewerScale({ dpr, zoom } = {}, ceiling = 3) {
   const ratio = Number.isFinite(dpr) && dpr > 0 ? dpr : 1
   const fit = Number.isFinite(zoom) && zoom > 0 ? zoom : 1
-  return Math.min(ceiling, Math.max(1, Math.ceil(ratio / fit - 1e-6)))
+  return Math.min(ceiling, Math.max(1, Math.round(ratio / fit * 1000) / 1000))
 }
 
 /**
@@ -287,6 +277,7 @@ export class BrowserManager {
   #view = new BrowserView()
   #queue = Promise.resolve()
   #inputTail = Promise.resolve()
+  #viewRead
   #starting
   #runtime
   #launchBrowser
@@ -537,10 +528,12 @@ export class BrowserManager {
       // Chrome for Testing is a full browser: without a display server it has
       // to be told to run headless before it reaches the crash reporter.
       '--headless=new',
-      sandbox.flag,
+      // A known backing scale lets each tab set its own output size exactly.
+      '--force-device-scale-factor=1',
       '--disable-gpu',
+      '--enable-features=FluentOverlayScrollbar,OverlayScrollbar',
+      sandbox.flag,
       '--disable-dev-shm-usage',
-      '--hide-scrollbars',
       '--mute-audio',
       '--no-first-run',
       '--no-default-browser-check',
@@ -577,6 +570,22 @@ export class BrowserManager {
     client.onEvent((method, params, sessionId) => {
       if (this.#client !== client) return
       this.#view.event(method, params, sessionId)
+      const page = this.#pages.get(this.#active)
+      if (page && page.sessionId === sessionId && ((method === 'Page.frameNavigated' && !params.frame.parentId) ||
+          method === 'Page.navigatedWithinDocument')) this.#readHistory(page)
+      if (method === 'Target.targetCreated' && params.targetInfo?.type === 'page') {
+        const { targetId, openerId } = params.targetInfo
+        this.#view.touch()
+        if (page && openerId === page.targetId && this.#view.accepts(page, this.#view.version) &&
+            !(Date.now() < page.backgroundUntil)) {
+          this.run(async () => {
+            if (client !== this.#client || this.#active !== openerId) return
+            if (!this.#pages.has(targetId)) await this.#attach(targetId)
+            if (this.#active === openerId) this.#activate(targetId)
+          }).catch(() => { /* the popup may already have closed */ })
+        }
+      }
+      if (method === 'Target.targetInfoChanged') this.#view.touch()
       if (method === 'Target.detachedFromTarget') {
         for (const [id, page] of this.#pages) {
           if (page.sessionId !== params.sessionId) continue
@@ -589,6 +598,8 @@ export class BrowserManager {
         if (this.#active === params.targetId) this.#activate(undefined)
       }
     })
+    // Page-created tabs otherwise look like ignored clicks until a full poll.
+    client.send('Target.setDiscoverTargets', { discover: true, filter: [{ type: 'page' }] }).catch(() => {})
     // 连接断开后 manager 必须忘掉旧 client、进程和 page session，否则下一次
     // 调用会把失效的 sessionId 交给一个已经关闭的 socket，工具永久失败。
     client.onClose(() => this.#drop(client))
@@ -667,13 +678,34 @@ export class BrowserManager {
     const page = {
       targetId,
       sessionId,
-      send: (method, params = {}) => client.send(method, params, sessionId),
+      scale: 1,
+      surfaceScale: 1,
+      send: (method, params = {}) => {
+        // CDP mouse positions target the compositor. DOM hit tests, layout and
+        // wheel deltas remain in CSS pixels, including for agent-initiated clicks.
+        if (method === 'Input.dispatchMouseEvent' && page.surfaceScale !== 1) {
+          const scale = page.surfaceScale
+          params = { ...params, x: params.x * scale, y: params.y * scale }
+        }
+        return client.send(method, params, sessionId)
+      },
     }
     this.#pages.set(targetId, page)
     await page.send('Page.enable').catch(() => undefined)
     await this.#applyUserAgent(page).catch(() => undefined)
     await this.#deviceScale(page, 1).catch(() => undefined)
+    this.#readHistory(page)
     return page
+  }
+
+  /** Refresh navigation affordances on document/history changes, not per frame. */
+  #readHistory(page) {
+    page.send('Page.getNavigationHistory').then(({ currentIndex, entries }) => {
+      if (!entries) return
+      page.canBack = currentIndex > 0
+      page.canForward = currentIndex < entries.length - 1
+      if (page.targetId === this.#active) this.#view.touch()
+    }).catch(() => {})
   }
 
   /**
@@ -700,14 +732,37 @@ export class BrowserManager {
     })
   }
 
-  /** Apply the viewport metrics; `factor` is device pixels per CSS pixel. */
-  async #deviceScale(page, factor, size = page.viewport ?? this.#config) {
-    await page.send('Emulation.setDeviceMetricsOverride', {
-      width: size.viewportWidth,
-      height: size.viewportHeight,
-      deviceScaleFactor: factor,
-      mobile: false,
-    })
+  /**
+   * The layout, screenshot pixel ratio and compositor surface are independent.
+   * Chrome normally casts the unscaled layout even with a HiDPI emulation.
+   * Give the surface real pixels while preserving the page's logical size.
+   * A temporary tool screenshot changes only the raster ratio.
+   */
+  async #deviceScale(page, factor, resize) {
+    const size = resize ?? page.viewport ?? this.#config
+    const width = size.viewportWidth
+    const height = size.viewportHeight
+    const metrics = { width, height, deviceScaleFactor: factor, mobile: false }
+    const scale = resize ? factor : page.surfaceScale
+    if (scale === 1 || page.legacySurface) {
+      await page.send('Emulation.setDeviceMetricsOverride', metrics)
+      page.surfaceScale = 1
+      return
+    }
+    await page.send('Emulation.setDeviceMetricsOverride', { ...metrics, scale, dontSetVisibleSize: true })
+    if (!resize) return
+    try {
+      await page.send('Emulation.setVisibleSize', {
+        width: Math.round(width * scale), height: Math.round(height * scale),
+      })
+      page.surfaceScale = scale
+    } catch {
+      // Older runtimes may lack a separate visible surface. Keep pointer
+      // coordinates correct and let BrowserView use native-resolution stills.
+      await page.send('Emulation.setDeviceMetricsOverride', metrics)
+      page.legacySurface = true
+      page.surfaceScale = 1
+    }
   }
 
   /** The page tool calls act on, created on demand. */
@@ -968,43 +1023,40 @@ export class BrowserManager {
     }
   }
 
-  /**
-   * Read-only viewers never launch Chromium, including after browser_close.
-   *
-   * The state read shares the input lane, not the tool queue: a long tool call
-   * must not freeze the live view, and a frame poll must not delay a tool.
-   */
-  async view(after, signal) {
-    const state = await this.#queueInput(async () => {
-      if (!this.running || signal?.aborted === true) return null
-      const { targetInfos } = await this.#client.send('Target.getTargets')
-      const pages = targetInfos.filter(info => info.type === 'page')
-      if (!pages.length) return null
-      const active = pages.find(info => info.targetId === this.#active) ?? pages[0]
-      const page = this.#pages.get(active.targetId) ?? await this.#attach(active.targetId)
-      this.#activate(page.targetId)
-      const tabs = pages.map(({ targetId, title, url }) => ({ id: targetId, title, url }))
-      const refused = blockedNavigationReason(active.url, this.#config)
-      if (refused) {
-        this.#view.refuse()
-        return { tabs, active: page.targetId, version: this.#view.version, refused }
-      }
-      const size = page.viewport ?? this.#config
-      // The viewer is what renders this page at device pixel ratio: the first
-      // frame is already crisp instead of waiting for a resize round trip.
-      if (page.scale === undefined) {
-        // Until the tab reports the screen it sits on, two device pixels per
-        // CSS pixel is the safe guess: it is sharp on HiDPI and only costs
-        // bytes elsewhere.
-        page.scale = Math.min(2, this.#config.viewScale ?? 2)
-        await this.#deviceScale(page, page.scale, size).catch(() => undefined)
-      }
-      const version = await this.#view.watch(page)
-      return { tabs, active: page.targetId, version, resized: !!page.viewport, width: size.viewportWidth, height: size.viewportHeight }
-    })
-    if (!state || state.refused) return state
+  /** Read metadata once for concurrent viewers. Never block input on a capture. */
+  async view(after, signal, onState) {
+    if (!this.running || signal?.aborted) return null
+    this.#viewRead ??= this.#inspect().finally(() => { this.#viewRead = undefined })
+    const state = await this.#viewRead
+    if (!state || state.changed || state.refused || signal?.aborted) return state
+    onState?.(state)
     const update = await this.#view.next(state.version, after, signal)
     return update.changed ? update : { ...state, ...update }
+  }
+
+  async #inspect() {
+    const client = this.#client
+    const previous = this.#active
+    const { targetInfos } = await client.send('Target.getTargets')
+    if (client !== this.#client || previous !== this.#active) return { changed: true }
+    const pages = targetInfos.filter(info => info.type === 'page')
+    if (!pages.length) return null
+    const active = pages.find(info => info.targetId === previous) ?? pages[0]
+    const page = this.#pages.get(active.targetId) ?? await this.#attach(active.targetId)
+    if (client !== this.#client || previous !== this.#active) return { changed: true }
+    this.#activate(page.targetId)
+    const tabs = pages.map(({ targetId, title, url }) => ({ id: targetId, title, url }))
+    const refused = blockedNavigationReason(active.url, this.#config)
+    if (refused) {
+      this.#view.refuse()
+      return { tabs, active: page.targetId, version: this.#view.version, refused }
+    }
+    const size = page.viewport ?? this.#config
+    const version = await this.#view.watch(page)
+    if (!version || page.targetId !== this.#active) return { changed: true }
+    return { tabs, active: page.targetId, version, resized: !!page.viewport,
+      width: size.viewportWidth, height: size.viewportHeight, scale: page.scale,
+      canBack: page.canBack, canForward: page.canForward }
   }
 
   #activate(id) {
@@ -1012,7 +1064,6 @@ export class BrowserManager {
     this.#active = id
   }
 
-  /** Called inside the very same queue as the agent. Never replay stale input. */
   /**
    * Run one viewer command.
    *
@@ -1039,10 +1090,15 @@ export class BrowserManager {
   /** Dispatch one input action in the input lane. */
   async #input(action) {
     return this.#queueInput(async () => {
-      // Input is the page's reason to repaint; the poll after it takes the frame.
-      this.#view.touch()
-      const page = this.#viewedPage(action.version)
+      const typed = ['key', 'text', 'selectAll', 'copy', 'undo', 'redo'].includes(action.type)
+      const version = typed ? this.#view.current(action.version) : action.version
+      const page = this.#viewedPage(version)
+      if (!this.#view.accepts(page, version)) throw appError('No active view', 'browser-stale', null, 409)
       const view = page.viewport ?? this.#config
+      if (page.legacySurface) this.#view.touch()
+      if (['down', 'up', 'click'].includes(action.type)) {
+        page.backgroundUntil = action.control || action.meta || action.button === 'middle' ? Date.now() + 750 : 0
+      }
       switch (action.type) {
         case 'hover': {
           await pointer(page, action, view)
@@ -1068,7 +1124,7 @@ export class BrowserManager {
               : String(window.getSelection() ?? '')
             return text.slice(0, 65536)
           })()`)
-          this.#viewedPage(action.version)
+          this.#viewedPage(version)
           return typeof selected === 'string' ? selected.slice(0, 65536) : ''
         }
         case 'text':
@@ -1101,20 +1157,25 @@ export class BrowserManager {
     if (typeof action.key !== 'string' || action.key.length === 0 || action.key.length > 32) throw new Error('Invalid key')
     const spec = keySpec(action.key)
     const mask = modifiers(action)
-    const base = { modifiers: mask, key: spec.key, code: spec.code, windowsVirtualKeyCode: spec.vk, nativeVirtualKeyCode: spec.vk }
+    const code = typeof action.code === 'string' && /^[a-zA-Z0-9]{1,32}$/.test(action.code) ? action.code : spec.code
+    const vk = Number.isInteger(action.vk) && action.vk > 0 && action.vk <= 255 ? action.vk : spec.vk
+    const base = { modifiers: mask, key: spec.key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk }
     if (action.phase === 'up') return page.send('Input.dispatchKeyEvent', { ...base, type: 'keyUp' })
-    const text = typeof action.text === 'string' && action.text !== '' && mask === 0 ? action.text : mask === 0 ? spec.text : undefined
+    // Shift is part of text entry. Alt, Ctrl and Meta are shortcuts.
+    const typed = typeof action.text === 'string' && action.text.length > 0 && action.text.length <= 32
+    const text = (mask & 7) === 0 ? (typed ? action.text : spec.text) : undefined
     return page.send('Input.dispatchKeyEvent', text !== undefined ? { ...base, type: 'keyDown', text } : { ...base, type: 'rawKeyDown' })
   }
 
   /** Navigation, tab and viewport commands; they take the tool queue. */
   async #command(action) {
-    if (action.type === 'start') {
+    if (action.type === 'start' && !action.url) {
       await this.#currentPage()
       return
     }
-    const page = this.#viewedPage(action.version)
-    if (action.type === 'open') {
+    const version = this.#view.current(action.version)
+    const page = action.type === 'start' && !this.#active ? null : this.#viewedPage(version)
+    if (action.type === 'open' || action.type === 'start') {
       if (typeof action.url !== 'string' || action.url.length > 8192) throw new Error('Invalid URL')
       const url = action.url.trim()
       await this.open(/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(url) ? 'http://' + url : url, { interactive: true })
@@ -1125,11 +1186,13 @@ export class BrowserManager {
       return
     }
     if (action.type === 'select' || action.type === 'close') {
-      await this.tabs(action.type, undefined, action.type === 'close' ? page.targetId : action.id)
+      if (action.type === 'select' && !action.id) throw new Error('Missing tab id')
+      await this.tabs(action.type, undefined, action.id ?? page.targetId)
+      this.#view.touch()
       return
     }
     const { targetInfo } = await this.#client.send('Target.getTargetInfo', { targetId: page.targetId })
-    this.#viewedPage(action.version)
+    this.#viewedPage(version)
     const refused = blockedNavigationReason(targetInfo.url, this.#config)
     if (refused) throw new CdpError(refused)
     switch (action.type) {
@@ -1145,18 +1208,27 @@ export class BrowserManager {
       case 'reload': return page.send('Page.reload')
       case 'resize': {
         const { width, height, dpr, zoom } = action
-        if (!action.desktop && !(Number.isInteger(width) && width >= 320 && width <= 1920 &&
-          Number.isInteger(height) && height >= 240 && height <= 2400)) throw new Error('Invalid viewport size')
+        if (!action.desktop && !(Number.isInteger(width) && width >= 200 && width <= 2560 &&
+          Number.isInteger(height) && height >= 120 && height <= 2400)) throw new Error('Invalid viewport size')
         const size = action.desktop ? this.#config : { viewportWidth: width, viewportHeight: height }
-        const scale = viewerScale({ dpr, zoom }, this.#config.viewScale ?? 3)
-        await this.#deviceScale(page, scale, size)
-        page.viewport = action.desktop ? undefined : size
-        page.scale = scale
-        // The cast keeps running: only the viewport changed, and the next
-        // repaint covers it. Clearing the frame here would make the tab blink
-        // on every drag of the sidebar.
-        this.#view.invalidate()
-        return
+        const pixels = Math.min(4096 / size.viewportWidth, 4096 / size.viewportHeight,
+          Math.sqrt(8388608 / (size.viewportWidth * size.viewportHeight)))
+        const scale = viewerScale({ dpr, zoom }, Math.min(this.#config.viewScale ?? 3, pixels))
+        if (page.scale === scale && !!page.viewport === !action.desktop &&
+          (action.desktop || (page.viewport.viewportWidth === width && page.viewport.viewportHeight === height))) return
+        return this.#queueInput(async () => {
+          this.#viewedPage(version)
+          page.resizing = true
+          try {
+            await this.#deviceScale(page, scale, size)
+            page.viewport = action.desktop ? undefined : size
+            page.scale = scale
+            page.surface = {
+              width: Math.round(size.viewportWidth * scale), height: Math.round(size.viewportHeight * scale),
+            }
+            this.#view.invalidate()
+          } finally { page.resizing = false }
+        })
       }
       default: throw new Error('Unknown browser action')
     }

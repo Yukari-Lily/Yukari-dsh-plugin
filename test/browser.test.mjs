@@ -616,6 +616,7 @@ test('the live view rasterizes at the ratio the viewing screen needs', async (t)
   const cast = calls.find((call) => call.method === 'Page.startScreencast')
   // A cap taken from the first viewport would squeeze every later one, so the
   // cast keeps a fixed ceiling and follows the viewport instead.
+  assert.equal(cast.params.format, 'png')
   assert.equal(cast.params.maxWidth, 4096)
   assert.equal(cast.params.maxHeight, 4096)
 
@@ -630,9 +631,10 @@ test('the live view rasterizes at the ratio the viewing screen needs', async (t)
   // A 1x screen must not receive a 2x frame it then has to shrink again.
   assert.equal(await scaleAfter({ dpr: 1, zoom: 1 }), 1)
   assert.equal(await scaleAfter({ dpr: 2, zoom: 1 }), 2)
-  // Shown smaller than its own CSS size, one frame pixel covers more than one
-  // display pixel, so the frame may stay at the screen ratio.
-  assert.equal(await scaleAfter({ dpr: 2, zoom: 1.5 }), 2)
+  // Fractional DPR must survive unchanged, including after a zoom.
+  assert.equal(await scaleAfter({ dpr: 1.8, zoom: 1 }), 1.8)
+  assert.deepEqual(calls.findLast(call => call.method === 'Emulation.setVisibleSize').params, { width: 900, height: 720 })
+  assert.equal(await scaleAfter({ dpr: 2, zoom: 1.5 }), 1.333)
   // Shown larger than its CSS size, it needs extra density to stay sharp.
   assert.equal(await scaleAfter({ dpr: 2, zoom: 0.6 }), 3)
   assert.equal(await scaleAfter({ dpr: 3, zoom: 0.4 }), 3, 'the cap keeps rasterization affordable')

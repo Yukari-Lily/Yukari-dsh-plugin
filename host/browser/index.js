@@ -8,6 +8,7 @@
  * @module @local/browser-control
  */
 import path from 'node:path'
+import { dispatch, registerLive } from './lib/live.js'
 import { markMounted } from '../shared/mounted.js'
 import { BrowserManager, resolveRuntime, sandboxDecision } from './lib/browser.js'
 import { BrowserRuntime } from './lib/runtime.js'
@@ -16,6 +17,7 @@ import { appError, guardRoute, sendJson, messageOf, readJsonBody } from '../shar
 export const API_PATH = '/browser/api'
 /** Register connection-guarded runtime status and retry routes. */
 export function registerRuntimeApi(ctx, runtime, details = {}, browser) {
+  if (browser) registerLive(ctx, API_PATH + '/live', browser)
   // Owned by the row's fiber: a later apply (row re-enabled, hot reload) would
   // otherwise collide on the duplicate prefix and leave the old closure serving.
   ctx.effect(() => ctx.webServer.register({
@@ -39,9 +41,9 @@ export function registerRuntimeApi(ctx, runtime, details = {}, browser) {
         // `control` picks the lane itself: navigation waits for the agent's tool
         // queue, input does not. Wrapping the whole call in `run` would put a
         // click behind a running snapshot.
-        const result = await browser.control(body)
+        const result = await dispatch(browser, body)
         if (res.destroyed || peer.signal?.aborted) return res.end()
-        return sendJson(res, 200, body.type === 'copy' ? { ok: true, selection: result } : { ok: true })
+        return sendJson(res, 200, result)
       }
       if (action === 'state') {
         if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'use GET' })

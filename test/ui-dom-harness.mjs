@@ -146,7 +146,7 @@ export function mountPanel(routes = {}, options = {}) {
     // 目录选择器的记忆挂在 create 上：缺了它插件会退回宿主默认起点。
     workspaces: { create: async (input) => ({ path: input?.path }), ...options.workspaces },
     get: (name) => options.services?.[name],
-    inject: (names, callback) => { callback({ get: (name) => options.services?.[name] }); return () => {} },
+    inject: (names, callback) => { callback({ get: (name) => options.services?.[name], slots: ctx.slots, effect: ctx.effect }); return () => {} },
     effect: (callback) => {
       const disposer = callback()
       if (typeof disposer === 'function') disposers.push(disposer)
@@ -181,8 +181,9 @@ export function mountPanel(routes = {}, options = {}) {
       await new Promise((resolve) => setTimeout(resolve, step))
     }
   }
-  const renderMain = async () => {
-    reactRoot.render(React.createElement(Main, {}))
+  const renderMain = () => renderSlot('yukari', {})
+  const renderSlot = async (key, props) => {
+    reactRoot.render(React.createElement(registrations.get(key), props))
     await tick()
     await tick()
   }
@@ -199,5 +200,5 @@ export function mountPanel(routes = {}, options = {}) {
       delete globalThis[key]
     }
   }
-  return { window, container, renderMain, registrations, exports: module, tick, waitFor, reportIntersection, close, picker: ctx.uiWorkspace, workspaces: ctx.workspaces, chatNodes: options.chatNodes ?? [] }
+  return { window, container, renderMain, renderSlot, registrations, exports: module, tick, waitFor, reportIntersection, close, picker: ctx.uiWorkspace, workspaces: ctx.workspaces, chatNodes: options.chatNodes ?? [] }
 }

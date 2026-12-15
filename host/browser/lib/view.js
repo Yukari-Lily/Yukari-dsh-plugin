@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { appError } from '../../shared/http.js'
 
-// One cast per manager. A slow client only ever reads the latest JPEG. Long
-// polls wait outside the tool queue so input can produce the next frame.
+// One compositor stream per active tab. A slow viewer reads only the newest
+// frame. Waiting and encoding never use the tool or input queues.
 export class BrowserView {
   #page
   #timer
@@ -10,9 +10,14 @@ export class BrowserView {
   #waiters = new Set()
   #fallback = false
   #version = randomUUID()
-  #capturedAt = 0
+  #beforeResize
+  #mismatches = 0
 
   get version() { return this.#version }
+
+  accepts(page, version) {
+    return this.#page === page && this.#version === version
+  }
 
   refuse() {
     if (this.#page) this.reset()
@@ -21,90 +26,84 @@ export class BrowserView {
   reset() {
     clearTimeout(this.#timer)
     if (this.#page && !this.#fallback) this.#page.send('Page.stopScreencast').catch(() => {})
-    this.#page = this.#frame = undefined
-    this.#version = randomUUID()
-    this.#wake()
+    this.#page = undefined
+    this.invalidate()
   }
 
-  /**
-   * Keep the cast running but make earlier commands stale.
-   *
-   * A viewport change leaves the picture valid (the next repaint covers it) and
-   * only invalidates input aimed at the old size, so the tab does not blink
-   * while the sidebar is being dragged.
-   */
+  /** Keep casting, but never pair a pre-resize image with new coordinates. */
   invalidate() {
+    this.#beforeResize = this.#page ? this.#version : undefined
+    this.#mismatches = 0
+    this.#frame = undefined
     this.#version = randomUUID()
-    this.#wake()
+    this.touch()
   }
 
-  #wake() {
-    for (const resolve of this.#waiters) resolve()
-    this.#waiters.clear()
+  /** Non-positional commands remain valid over one resize of this document. */
+  current(version) {
+    return version && version === this.#beforeResize ? this.#version : version
+  }
+
+  touch() {
+    for (const done of this.#waiters) done()
   }
 
   event(method, params, sessionId) {
     const page = this.#page
     if (!page || page.sessionId !== sessionId) return
-    if ((method === 'Page.frameNavigated' && !params.frame.parentId) || method === 'Page.navigatedWithinDocument') {
+    if (method === 'Page.frameNavigated' && !params.frame.parentId) {
       this.reset()
+    } else if (method === 'Page.navigatedWithinDocument') {
+      this.touch()
     } else if (method === 'Page.screencastFrame') {
       page.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {})
-      // The viewport is measured in device pixels, so this CSS-sized frame is
-      // already the size the tab displays it at.
-      this.#frame = { id: randomUUID(), data: params.data }
-      this.#wake()
+      if (this.#fallback || page.resizing) return
+      // An already-encoded frame may arrive after a resize or a tool screenshot.
+      if (page.surface) {
+        const header = Buffer.from(params.data.slice(0, 32), 'base64')
+        if (header.length < 24 || header.readUInt32BE(16) !== page.surface.width ||
+          header.readUInt32BE(20) !== page.surface.height) {
+          // Some runtimes ignore visible-size overrides. Do not leave the
+          // sidebar frozen on a single still when the stream never matches.
+          if (++this.#mismatches >= 4) {
+            this.#fallback = true
+            page.send('Page.stopScreencast').catch(() => {})
+            this.touch()
+          }
+          return
+        }
+        this.#mismatches = 0
+      }
+      this.#publish(params.data)
     }
   }
 
-  /** Note that input changed the page, so the next poll takes a new frame. */
-  touch() {
-    this.#wake()
+  #publish(data) {
+    if (!data || this.#frame?.data === data) return
+    this.#frame = { id: randomUUID(), data }
+    this.touch()
   }
 
-  /** Capture the viewport at the page's device pixel ratio. */
   async #capture() {
-    const page = this.#page
-    if (!page) return
-    // One frame per repaint is already the natural rate; this floor only keeps
-    // a burst of events from rasterizing the same picture twice.
-    const wait = this.#capturedAt + 30 - Date.now()
-    if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait))
-    if (this.#page !== page) return
+    const version = this.version
+    const frame = this.#frame
     try {
-      const { data } = await page.send('Page.captureScreenshot', { format: 'jpeg', quality: 85 })
-      this.#frame = { id: randomUUID(), data }
-      this.#capturedAt = Date.now()
-    } catch {
-      // A page mid-navigation can refuse; the previous frame stays on screen.
-    }
+      const { data } = await this.#page.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true })
+      if (this.version === version && this.#frame === frame) this.#publish(data)
+    } catch { /* navigation can interrupt a still */ }
   }
 
-  /**
-   * Start (or keep) the cast for one page.
-   *
-   * The viewport is measured in the viewing screen's device pixels, so the
-   * cast's own frame is already the size the tab draws it at. The size cap is
-   * fixed: the viewport changes with the tab, and a cap taken from the first
-   * frame would squeeze every later one.
-   * @param page - attached page to cast.
-   */
   async watch(page) {
-    if (this.#page !== page) {
+    if (this.#page !== page || (page.legacySurface && !this.#fallback)) {
       this.reset()
       this.#page = page
-      this.#fallback = false
-      try {
-        await page.send('Page.startScreencast', {
-          format: 'jpeg',
-          quality: 85,
-          // The cast keeps its own size cap: the viewport changes with the tab,
-          // and a cap fixed at the first frame would squeeze every later one.
-          maxWidth: 4096,
-          maxHeight: 4096,
-        })
-      } catch {
-        this.#fallback = true
+      this.#fallback = !!page.legacySurface
+      if (!this.#fallback) {
+        try {
+          await page.send('Page.startScreencast', { format: 'png', maxWidth: 4096, maxHeight: 4096 })
+        } catch {
+          if (this.#page === page) this.#fallback = true
+        }
       }
     }
     if (this.#page !== page) return null
@@ -112,12 +111,12 @@ export class BrowserView {
     this.#timer = setTimeout(() => this.reset(), 5000)
     this.#timer.unref()
     const version = this.version
-    if (this.#fallback || !this.#frame) await this.#capture()
+    if (this.#fallback && !this.#frame) await this.#capture()
     return version
   }
 
   async next(version, after, signal) {
-    if (this.version === version && this.#frame?.id === after && !signal.aborted) {
+    if (this.version === version && (!this.#frame || this.#frame.id === after) && !signal.aborted) {
       if (this.#waiters.size >= 16) throw appError('Too many viewers', null, null, 429)
       await new Promise(resolve => {
         const done = () => {
@@ -126,15 +125,18 @@ export class BrowserView {
           signal.removeEventListener('abort', done)
           resolve()
         }
-        const timer = setTimeout(done, 1000)
+        const timer = setTimeout(done, this.#fallback ? 100 : !this.#frame ? 250 : 1000)
         this.#waiters.add(done)
         signal.addEventListener('abort', done, { once: true })
       })
+      // Only request a still if the compositor hasn't delivered a first frame.
+      // Chrome temporarily modifies device metrics while taking a screenshot.
+      // Finish that transaction before advertising a new click/resize target.
+      if (!signal.aborted && this.version === version && (this.#fallback || !this.#frame)) {
+        await this.#capture()
+      }
     }
     if (this.version !== version) return { changed: true }
-    // Without a cast there are no repaint events, so the poll itself has to
-    // take a frame every time it finds the previous one still current.
-    if (this.#fallback && this.#frame?.id === after) await this.#capture()
     return { version, frame: this.#frame?.id === after ? undefined : this.#frame, fallback: this.#fallback }
   }
 }
@@ -198,8 +200,12 @@ export async function pointer(page, action, view = { viewportWidth: 1280, viewpo
   }
   if (action.type === 'down') {
     const clickCount = Number.isInteger(action.clickCount) && action.clickCount > 0 ? Math.min(3, action.clickCount) : 1
-    await send('mouseMoved', { ...at, modifiers: mask })
-    return send('mousePressed', { ...at, button, buttons: held, clickCount, modifiers: mask })
+    // CDP preserves message order. Submit both events without a round trip
+    // between positioning the mouse and pressing the button.
+    return Promise.all([
+      send('mouseMoved', { ...at, modifiers: mask }),
+      send('mousePressed', { ...at, button, buttons: held, clickCount, modifiers: mask }),
+    ])
   }
   if (action.type === 'up') {
     const clickCount = Number.isInteger(action.clickCount) && action.clickCount > 0 ? Math.min(3, action.clickCount) : 1
