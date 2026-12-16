@@ -707,7 +707,7 @@ export function apply(ctx) {
         path: API_PATH,
         // `<img>` 拉图标时不带凭证，其余动作仍要求已认证的 Peer；0.3.0 的路由
         // 默认就是 required，这里只把图标那一条放开。
-        auth: (request) => (request.url.pathname === `${API_PATH}/icon` ? 'anonymous' : 'required'),
+        auth: (request) => (request.method === 'GET' && request.url.pathname === `${API_PATH}/icon` ? 'anonymous' : 'required'),
         handler: async (req, res, peer) => {
           const url = new URL(String(req.url), 'http://localhost')
           const action = url.pathname.slice(API_PATH.length).replace(/^\/+|\/+$/g, '')
@@ -717,7 +717,10 @@ export function apply(ctx) {
             const bytes = iconBytes()
             res.statusCode = bytes.length === 0 ? 404 : 200
             res.setHeader('content-type', 'image/png')
-            res.setHeader('cache-control', 'public, max-age=86400')
+            // A browser that cached the bytes once keeps them for a day, and
+            // <img> never retries on its own: a broken icon stays broken until
+            // the page is loaded with an empty cache. Revalidate every time.
+            res.setHeader('cache-control', 'public, no-cache')
             res.end(bytes)
             return
           }

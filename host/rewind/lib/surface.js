@@ -9,7 +9,7 @@
  * @module yukari-dsh-plugin/rewind/surface
  */
 
-import { MARKER_TEXT } from './marker.js'
+import { isRewindMarker } from './marker.js'
 
 /** 能进入 surface 的消息事件类型。 */
 export const SURFACE_TYPES = new Set(['system/message', 'developer/message', 'user/message', 'assistant/message', 'tool/result'])
@@ -61,14 +61,6 @@ export function planCut(events, targetSeq) {
   return { startSeq: targetSeq, endSeq: shadowed[shadowed.length - 1], shadowed }
 }
 
-/** 一条标记事件的正文。 */
-function markerText(event) {
-  const content = event?.data?.content
-  if (!Array.isArray(content)) return null
-  const text = content.find((block) => block?.type === 'text')
-  return typeof text?.text === 'string' ? text.text : null
-}
-
 /**
  * 一条消息事件在界面节点里的 id；界面用 `${kind.length}:${kind}${id}` 做节点 key。
  * @param event - 任意事件。
@@ -95,8 +87,7 @@ export function cutsOf(events) {
   const bySeq = new Map(events.map((event) => [event.seq, event]))
   const cuts = []
   for (const event of events) {
-    if (event.type !== 'user/message' || !replaced(event)) continue
-    if (markerText(event) !== MARKER_TEXT) continue
+    if (!isRewindMarker(event)) continue
     const { startSeq } = event.surfaceOp
     if (!Number.isSafeInteger(startSeq)) continue
     const ids = (Array.isArray(event.sourceEventSeqs) ? event.sourceEventSeqs : [])

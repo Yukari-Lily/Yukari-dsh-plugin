@@ -21,12 +21,18 @@ export const MARKER_TEXT = '(empty message)'
 /** 标记事件自己的来源类型：既不是用户消息，也不与宿主任何注入类型重名。 */
 export const MARKER_SOURCE_KIND = 'rewind-marker'
 
+/** 旧版曾使用 user 来源。只在替换事件中识别旧占位符，普通同文消息仍可回撤。 */
+export function isRewindMarker(event) {
+  if (event?.type !== 'user/message' || event.surfaceOp?.op !== 'replace') return false
+  const kind = event.data?.source?.kind
+  if (kind === MARKER_SOURCE_KIND) return true
+  const content = event.data?.content
+  return (kind === 'user' || kind == null) && Array.isArray(content) &&
+    content.length === 1 && content[0]?.type === 'text' && content[0].text === MARKER_TEXT
+}
+
 /**
- * 构造一条标记事件的数据部分。
- *
- * `source.start` 是这次回撤的起点序号：宿主的 Chat 投影会把 `source` 原样带到
- * 渲染节点上（`contextMessage` 里 `source: message.source`），客户端的可见性包装
- * 器因此能从节点流里还原"隐藏哪一段"，不必知道会话号，也不必依赖服务端 cuts。
+ * 构造标记数据。保留 source.start 以兼容旧客户端，新客户端从 cuts 接口读区间。
  * @param cut - `planCut` 的结果；缺省时只写来源类型（旧调用与测试用）。
  * @returns `user/message` 的 data。
  */

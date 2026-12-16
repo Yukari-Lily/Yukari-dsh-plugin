@@ -78,7 +78,7 @@ function isSubagentContext(context) {
 const backstops = new WeakMap()
 
 /**
- * Install the assemble() backstop.
+ * Install the legacy 0.2 assemble() backstop.
  *
  * Registry sections are the primary seam, but a `complete: true` section is
  * restored after the assembly waterfall and would drop them. The wrapper is the
@@ -100,7 +100,9 @@ function installBackstop(promptHost, build, logger) {
   const slot = { build }
   const wrapped = async function assembleWithRules(...args) {
     const assembled = await original.apply(promptHost, args)
-    if (typeof slot.build !== 'function') return assembled
+    // 0.3 captures rendered sections before returning. Editing the presentation
+    // here would only change the probe and misreport what the model receives.
+    if (typeof assembled?.systemUpdates === 'function' || typeof slot.build !== 'function') return assembled
     try {
       return ensureSections(assembled, args[0], slot.build)
     } catch (error) {
@@ -462,14 +464,14 @@ export function apply(ctx, config = {}) {
     let assembly = null
     probing = true
     try {
-      assembly = await ctx.systemPrompt.assemble({ agent })
+      assembly = await ctx.systemPrompt.assemble({ agent, session: agent.session, scope: agent })
     } catch (error) {
       return { ok: false, reason: messageOf(error) }
     } finally {
       probing = false
     }
 
-    const sections = Array.isArray(assembly?.sections) ? assembly.sections : []
+    const sections = Array.isArray(assembly?.sections) ? assembly.sections.filter(section => !section?.retire) : []
     const names = sections.map((section) => String(section?.name ?? ''))
     const textOf = (name) =>
       sections

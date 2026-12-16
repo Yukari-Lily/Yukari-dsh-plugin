@@ -53,7 +53,30 @@ window.__ModuleLoader__.load({
       compProxy: '出站代理',
       compPurge: '无限制模式',
       compRules: '约束',
-      compBrowser: '无头浏览器',
+      compBrowser: '共享浏览器',
+      bAgent: 'Agent 浏览器',
+      bStart: '启动浏览器',
+      bDisabled: '请先启用 Yukari 的共享浏览器组件。',
+      bTabs: '选择标签页',
+      bNew: '新建标签页',
+      bCloseTab: '关闭标签页',
+      bMore: '更多操作',
+      bZoom: '网页缩放',
+      bSmaller: '缩小',
+      bLarger: '放大',
+      bReset: '重置缩放',
+      bCopyLink: '复制当前网址',
+      bDismiss: '关闭提示',
+      bFit: '适应窗口',
+      bActual: '切换到桌面宽度',
+      bBack: '后退',
+      bForward: '前进',
+      bReload: '刷新页面',
+      bAddress: '搜索 Google 或输入网址',
+      bSearch: '用 Google 搜索',
+      bGo: '前往',
+      bInput: '向当前网页输入文字',
+      bGuide: '在对话右侧栏新建标签，选择「Agent 浏览器」即可查看和操作当前页面。',
       compRuntime: '运行状态',
 
       upCheck: '检查更新',
@@ -584,6 +607,7 @@ window.__ModuleLoader__.load({
       'host_rewind-target-empty': '这条消息之后没有可回撤的内容。',
       'host_rewind-not-loaded': '该会话没有在运行中的 Host 里加载。',
       'host_rewind-no-fs': '宿主文件系统不可用，无法还原文件。',
+      'host_rewind-busy': '该会话正在回撤，请稍后重试。',
       'host_rewind-stale': '预览已失效，请重新预览后再回撤。',
       'host_rewind-restore-failed': '有 {count} 个文件还原失败，对话未回撤。',
       'host_rules-workspace-unknown': '未知工作区。',
@@ -681,7 +705,30 @@ window.__ModuleLoader__.load({
       compProxy: 'Proxy',
       compPurge: 'Unrestricted mode',
       compRules: 'Rules',
-      compBrowser: 'Headless browser',
+      compBrowser: 'Shared browser',
+      bAgent: 'Agent Browser',
+      bStart: 'Start browser',
+      bDisabled: 'Enable the Yukari shared browser component first.',
+      bTabs: 'Select tab',
+      bNew: 'New tab',
+      bCloseTab: 'Close tab',
+      bMore: 'More actions',
+      bZoom: 'Zoom',
+      bSmaller: 'Zoom out',
+      bLarger: 'Zoom in',
+      bReset: 'Reset zoom',
+      bCopyLink: 'Copy page URL',
+      bDismiss: 'Dismiss',
+      bFit: 'Fit to pane',
+      bActual: 'Use desktop viewport',
+      bBack: 'Back',
+      bForward: 'Forward',
+      bReload: 'Reload page',
+      bAddress: 'Search Google or enter a URL',
+      bSearch: 'Search Google',
+      bGo: 'Go',
+      bInput: 'Type on the current page',
+      bGuide: 'Open a new tab in the right sidebar of a chat and choose Agent Browser to see and control the page.',
       compRuntime: 'Status',
 
       upCheck: 'Check for updates',
@@ -1214,6 +1261,7 @@ window.__ModuleLoader__.load({
       'host_rewind-target-empty': 'Nothing after that message can be rewound.',
       'host_rewind-not-loaded': 'That chat is not loaded in the running Host.',
       'host_rewind-no-fs': 'The host filesystem is unavailable, so files cannot be restored.',
+      'host_rewind-busy': 'This chat is already being rewound. Try again later.',
       'host_rewind-stale': 'The preview expired; preview again before rewinding.',
       'host_rewind-restore-failed': '{count} files could not be restored, so the conversation was not rewound.',
       'host_rules-workspace-unknown': 'Unknown workspace.',
@@ -2681,6 +2729,594 @@ window.__ModuleLoader__.load({
       )
     }
 
+    const CAST_STYLES = `
+.yk-cast { position:relative; display:flex; flex-direction:column; min-width:0; min-height:0; width:100%; height:100%; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); font-size:13px; --line:var(--dsw-alias-border-l2); --muted:var(--dsw-alias-label-tertiary); --hover:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,currentColor 7%,transparent)); container-type:inline-size; }
+.yk-cast * { box-sizing:border-box; }
+.yk-castBar,.yk-castTabs,.yk-castUrl,.yk-castZoom,.yk-castTab { display:flex; align-items:center; }
+.yk-castBar { position:relative; gap:2px; padding:5px 6px; border-bottom:.5px solid var(--line); }
+.yk-cast button,.yk-cast input { background:transparent; color:inherit; font:inherit; border:0; margin:0; padding:0; }
+.yk-cast button { display:inline-flex; align-items:center; justify-content:center; height:28px; min-width:28px; border-radius:7px; color:var(--dsw-alias-label-secondary); cursor:pointer; }
+.yk-cast button:hover:not(:disabled),.yk-cast button[aria-expanded=true] { background:var(--hover); color:inherit; }
+.yk-cast button:active:not(:disabled) { transform:scale(.96); }
+.yk-cast button:disabled { opacity:.36; cursor:default; }
+.yk-cast button:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary); outline-offset:-2px; }
+.yk-castUrl { height:28px; gap:5px; padding-left:9px; min-width:0; flex:1; margin:0 3px; border-radius:9px; background:color-mix(in srgb,currentColor 5%,transparent); border:.5px solid transparent; }
+.yk-castUrl>svg { color:var(--muted); flex:none; }
+.yk-castUrl:focus-within { border-color:var(--dsw-alias-state-business-primary); background:var(--dsw-alias-bg-base); }
+.yk-castUrl input { min-width:0; flex:1; height:100%; outline:none; font-size:12px; padding-right:6px; text-overflow:ellipsis; }
+.yk-castUrl input:focus { text-overflow:clip; }
+.yk-castUrl button { display:none; height:24px; min-width:24px; margin-right:2px; }
+.yk-castUrl:focus-within button { display:flex; }
+.yk-castTabs { flex:none; overflow:auto; scrollbar-width:none; gap:3px; padding:4px 6px 0; }
+.yk-castTab { flex:1; max-width:210px; min-width:95px; color:var(--muted); border-radius:7px; padding-right:3px; }
+.yk-castTab:has([aria-current=true]) { background:var(--hover); color:inherit; }
+.yk-castTab button:first-child { flex:1; display:block; padding:0 8px; height:26px; text-overflow:ellipsis; overflow:hidden; text-align:left; font-size:12px; white-space:nowrap; color:inherit; }
+.yk-castTab button:last-child { min-width:20px; height:20px; }
+.yk-castMore { position:relative; }
+.yk-castPopup { position:absolute; z-index:5; top:calc(100% + 5px); right:0; min-width:205px; padding:5px; background:var(--dsw-alias-bg-base); box-shadow:0 5px 24px #0002; border:.5px solid var(--line); border-radius:12px; }
+.yk-castPopup>button { width:100%; justify-content:flex-start; gap:9px; padding:0 9px; height:32px; }
+.yk-castZoom { padding:3px 3px 6px 9px; border-bottom:.5px solid var(--line); margin-bottom:4px; }
+.yk-castZoom span { margin-right:auto; }
+.yk-castZoom button:nth-child(3) { min-width:46px; font-variant-numeric:tabular-nums; }
+.yk-castStage { position:relative; display:flex; flex:1; align-items:center; justify-content:center; min-width:0; min-height:0; overflow:hidden; overscroll-behavior:contain; container-type:size; }
+.yk-castStage canvas { display:block; width:100%; height:100%; touch-action:none; user-select:none; }
+.yk-castStage canvas[data-fit=contain] { width:min(100cqw, calc(100cqh * var(--aspect))); height:auto; }
+.yk-castStage [hidden] { display:none; }
+.yk-castStage textarea { position:absolute; top:0; left:0; width:1px; height:1px; padding:0; border:0; opacity:0; pointer-events:none; font-size:16px; }
+.yk-castEmpty { display:flex; flex-direction:column; gap:12px; align-items:center; color:var(--muted); }
+.yk-castEmpty button { background:var(--hover); color:var(--dsw-alias-label-primary); padding:0 14px; height:32px; }
+.yk-cast [role=alert] { padding:8px 12px; overflow-wrap:anywhere; color:var(--dsw-alias-state-error,#db4949); }
+.yk-castBar[aria-busy=true]::after { content:''; position:absolute; bottom:0; left:0; height:2px; background:var(--dsw-alias-state-business-primary); width:100%; transform-origin:left; animation:yk-castLoad 7s ease-out forwards; }
+@keyframes yk-castLoad { from { transform:scaleX(.06); } to { transform:scaleX(.92); } }
+@container (max-width:320px) { .yk-castBar { gap:0; padding-inline:3px; } .yk-castBar>button { min-width:25px; } .yk-castUrl>svg { display:none; } }
+`
+
+    const CAST_ICONS = {
+      back: 'M20 12H4m7-7-7 7 7 7', forward: 'M4 12h16m-7-7 7 7-7 7',
+      reload: 'M20 10a8 8 0 1 0-.8 6M20 4v6h-6',
+      plus: 'M5 12h14M12 5v14', minus: 'M5 12h14', close: 'M6 6l12 12M6 18 18 6',
+      desktop: 'M4 4h16a1 1 0 0 1 1 1v11H3V5a1 1 0 0 1 1-1ZM12 16v4M8 20h8',
+      fit: 'M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6',
+      link: 'm10 14 4-4m-5 1-3 3a4 4 0 0 0 6 6l3-3m0-4 3-3a4 4 0 1 0-6-6L9 7',
+    }
+    const castIcon = name => glyph(name === 'more'
+      ? [5, 12, 19].map(cx => h('circle', { key: cx, cx, cy: 12, r: 1.45, fill: 'currentColor' }))
+      : stroke(CAST_ICONS[name]), { width: 16, height: 16 })
+    const CAST_ZOOM = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200]
+
+    /** One visible sidebar owns one cancellable stream and its ordered command channel. */
+    function openCast(screen, onView, onFailure) {
+      const controller = new AbortController()
+      const { signal } = controller
+      const pending = new Map()
+      let socket, timer, previous, state, id = 0
+      let httpTail = Promise.resolve()
+      let lastState, painted, drawing = false, waiting, lastHttpMeta
+      const publish = next => {
+        if (lastState === next) return
+        lastState = next
+        onView(next)
+      }
+      const receive = next => {
+        state = next
+        if (!next || next.refused || next.version === painted) publish(next)
+      }
+      // Decode off the React path. Only the newest pending frame is useful.
+      // Match the action version to the pixels the user actually sees.
+      const draw = async (blob, ack) => {
+        if (drawing) {
+          waiting?.ack()
+          waiting = { blob, ack, version: state?.version }
+          return
+        }
+        const version = state?.version
+        drawing = true
+        try {
+          const bitmap = await createImageBitmap(blob)
+          const canvas = screen.current
+          if (!canvas || signal.aborted || !state || state.refused || version !== state.version) {
+            bitmap.close()
+            return
+          }
+          if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) canvas.style.setProperty('--aspect', String(bitmap.width / bitmap.height))
+          if (canvas.width !== bitmap.width) canvas.width = bitmap.width
+          if (canvas.height !== bitmap.height) canvas.height = bitmap.height
+          const renderer = canvas.getContext('bitmaprenderer')
+          if (renderer) renderer.transferFromImageBitmap(bitmap)
+          else {
+            canvas.getContext('2d').drawImage(bitmap, 0, 0)
+            bitmap.close()
+          }
+          painted = version
+          publish(state)
+        } catch (error) {
+          if (!signal.aborted) onFailure(error)
+        } finally {
+          ack()
+          drawing = false
+          const next = waiting
+          waiting = undefined
+          if (next && !signal.aborted && next.version === state?.version) draw(next.blob, next.ack)
+          else next?.ack()
+        }
+      }
+
+      // Older hosts and reverse proxies without upgrades keep the guarded HTTP API.
+      const poll = async () => {
+        if (signal.aborted) return
+        try {
+          const { view } = await getJson(API.browser + '/view?after=' + (previous || ''), signal)
+          if (signal.aborted) return
+          if (!view?.changed) {
+            const { frame, ...meta } = view ?? {}
+            if (!view || meta.version !== state?.version) previous = undefined
+            const key = JSON.stringify(view ? meta : null)
+            if (key !== lastHttpMeta) receive(view ? meta : null)
+            lastHttpMeta = key
+            if (frame) {
+              previous = frame.id
+              const bytes = Uint8Array.fromBase64?.(frame.data) ?? Uint8Array.from(atob(frame.data), c => c.charCodeAt(0))
+              draw(new Blob([bytes]), () => {})
+            }
+          }
+          timer = setTimeout(poll, !view || view.refused ? 900 : 0)
+        } catch (error) {
+          if (signal.aborted) return
+          lastHttpMeta = undefined
+          onFailure(error)
+          if (!error.off && error.status !== 401 && error.status !== 403) timer = setTimeout(poll, 2500)
+        }
+      }
+      const send = action => {
+        if (signal.aborted) return Promise.reject(signal.reason)
+        if (socket?.readyState !== 1) {
+          const run = () => postJson(API.browser + '/control', action, signal)
+          const request = httpTail.then(run, run)
+          httpTail = request.catch(() => {})
+          return request
+        }
+        return new Promise((resolve, reject) => {
+          const key = ++id
+          pending.set(key, { resolve, reject })
+          socket.send(JSON.stringify({ id: key, action }))
+        })
+      }
+      const discard = () => {
+        for (const call of pending.values()) call.reject(new DOMException('Disconnected', 'AbortError'))
+        pending.clear()
+      }
+      try {
+        const url = new URL(API.browser + '/live', location.href)
+        url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+        socket = new WebSocket(url)
+        const ack = () => { if (socket.readyState === 1) socket.send('{"painted":true}') }
+        timer = setTimeout(() => socket.close(), 3500)
+        socket.onopen = () => clearTimeout(timer)
+        socket.onmessage = event => {
+          if (signal.aborted) return
+          if (typeof event.data !== 'string') return void draw(event.data, ack)
+          const message = JSON.parse(event.data)
+          if ('view' in message) return receive(message.view)
+          const call = pending.get(message.id)
+          pending.delete(message.id)
+          if (message.ok) call?.resolve(message)
+          else call?.reject(Object.assign(new Error(message.error), message))
+        }
+        socket.onclose = () => {
+          clearTimeout(timer)
+          discard()
+          if (!signal.aborted) poll()
+        }
+      } catch { poll() }
+      return {
+        send,
+        close() {
+          controller.abort()
+          clearTimeout(timer)
+          discard()
+          socket?.close()
+        },
+      }
+    }
+
+    const castFlags = e => ({ alt: e.altKey, control: e.ctrlKey, meta: e.metaKey, shift: e.shiftKey })
+
+    // Leading events go out immediately. Keep at most two requests in
+    // flight, accumulating wheel distance and replacing obsolete positions.
+    function castMotion(send, onHover) {
+      let pending, latest, inFlight = 0
+      const flush = () => {
+        if (!pending) return
+        const event = latest = pending
+        pending = undefined
+        inFlight++
+        send(event.type, event.args).then(reply => {
+          if (reply && event === latest && event.type === 'hover') onHover(reply.cursor)
+        }).finally(() => {
+          inFlight--
+          if (inFlight < 2) flush()
+        })
+      }
+      return {
+        push(type, args) {
+          if (type === 'wheel' && pending) {
+            args.deltaX += pending.args.deltaX
+            args.deltaY += pending.args.deltaY
+          }
+          pending = { type, args }
+          if (inFlight < 2) flush()
+        },
+        flush,
+        clear() { pending = latest = undefined },
+      }
+    }
+
+    /** Translate local mouse, touch and keyboard gestures into page events. */
+    function useCastInput({ stage, screen, input, address, send, version, zoomBy }) {
+      const drag = React.useRef(null)
+      const last = React.useRef(null)
+      const wheel = React.useMemo(() => castMotion(send), [version])
+      const move = React.useMemo(() => castMotion(send, cursor => {
+        if (screen.current && !drag.current) screen.current.style.cursor = cursor || 'default'
+      }), [version])
+      const point = e => {
+        const box = screen.current.getBoundingClientRect()
+        const unit = value => Math.max(0, Math.min(1, value))
+        return { x: unit((e.clientX - box.left) / box.width), y: unit((e.clientY - box.top) / box.height) }
+      }
+      React.useEffect(() => {
+        const el = stage.current
+        if (!el || !version) return
+        // React delegates wheel passively. Listen directly so only the
+        // controlled page scrolls, even under a fast trackpad gesture.
+        const scroll = e => {
+          if (e.target !== screen.current) return
+          e.preventDefault()
+          if (e.ctrlKey) return zoomBy(e.deltaY < 0 ? 1 : -1)
+          const by = e.deltaMode === 1 ? 30 : e.deltaMode === 2 ? el.clientHeight : 1
+          wheel.push('wheel', { ...point(e), ...castFlags(e), deltaX: e.deltaX * by, deltaY: e.deltaY * by })
+        }
+        el.addEventListener('wheel', scroll, { passive: false })
+        return () => {
+          el.removeEventListener('wheel', scroll)
+          wheel.clear()
+          move.clear()
+          drag.current = null
+        }
+      }, [version])
+
+      const focusAt = e => {
+        const field = input.current
+        if (!field) return
+        // Place the IME candidate window beside the clicked field.
+        const box = stage.current.getBoundingClientRect()
+        field.style.left = Math.max(0, Math.min(box.width - 1, e.clientX - box.left)) + 'px'
+        field.style.top = Math.max(0, Math.min(box.height - 1, e.clientY - box.top)) + 'px'
+        field.focus({ preventScroll: true })
+      }
+      const release = (e, cancel = false) => {
+        const down = drag.current
+        if (!down || down.id !== e.pointerId) return
+        drag.current = null
+        if (down.version !== version) return
+        if (down.touch) wheel.flush()
+        else move.flush()
+        if (down.touch) {
+          if (!cancel && !down.scroll) {
+            focusAt(e)
+            send('click', { ...point(e), double: down.clickCount === 2 })
+          }
+        } else {
+          send('up', { ...point(e), ...castFlags(e), button: down.button, clickCount: down.clickCount })
+        }
+      }
+      const canvasProps = {
+        onContextMenu: e => e.preventDefault(),
+        onPointerDown: e => {
+          if (!version || !e.isPrimary || e.button < 0 || e.button > 2) return
+          e.preventDefault()
+          e.currentTarget.setPointerCapture(e.pointerId)
+          move.clear()
+          wheel.flush()
+          const prev = last.current
+          const repeat = prev?.version === version && Date.now() - prev.time < 400 &&
+            Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 5 && prev.button === e.button
+          const clickCount = repeat ? Math.min(3, prev.count + 1) : 1
+          last.current = { time: Date.now(), x: e.clientX, y: e.clientY, count: clickCount, version, button: e.button }
+          const button = ['left', 'middle', 'right'][e.button]
+          const touch = e.pointerType === 'touch'
+          drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, version, touch, button, clickCount }
+          if (touch) return
+          focusAt(e)
+          send('down', { ...point(e), ...castFlags(e), button, buttons: e.buttons, clickCount })
+        },
+        onPointerMove: e => {
+          if (!version || !e.isPrimary) return
+          const down = drag.current
+          if (down?.touch) {
+            const deltaX = down.x - e.clientX, deltaY = down.y - e.clientY
+            if (down.scroll || Math.hypot(deltaX, deltaY) > 4) {
+              wheel.push('wheel', { ...point(e), deltaX, deltaY })
+              Object.assign(down, { x: e.clientX, y: e.clientY, scroll: true })
+            }
+          } else if (down) {
+            move.push('move', { ...point(e), ...castFlags(e), button: down.button, buttons: e.buttons })
+          } else if (e.pointerType !== 'touch') move.push('hover', { ...point(e), ...castFlags(e) })
+        },
+        onPointerUp: e => release(e),
+        onPointerCancel: e => release(e, true),
+        onLostPointerCapture: e => release(e, true),
+      }
+
+      const keyboard = e => {
+        e.stopPropagation()
+        if (e.nativeEvent.isComposing || e.keyCode === 229 || e.key === 'Process' || e.key === 'Dead') return
+        const down = e.type === 'keydown'
+        const shortcut = e.ctrlKey || e.metaKey
+        const key = e.key.toLowerCase()
+        // Let the browser deliver its trusted paste event to the local textarea.
+        if (shortcut && key === 'v') return
+        e.preventDefault()
+        if (shortcut && key === 'l') {
+          if (down) { address.current?.focus(); address.current?.select() }
+          return
+        }
+        if (shortcut && ['=', '+', '-', '0'].includes(key)) return down && zoomBy(key === '0' ? 0 : key === '-' ? -1 : 1)
+        if (shortcut && ['c', 'a', 'z', 'y'].includes(key)) {
+          const action = key === 'c' ? 'copy' : key === 'a' ? 'selectAll' : e.shiftKey || key === 'y' ? 'redo' : 'undo'
+          return down && send(action)
+        }
+        if (e.altKey && ['ArrowLeft', 'ArrowRight'].includes(e.key)) return down && send(e.key === 'ArrowLeft' ? 'back' : 'forward')
+        const text = down && !shortcut && !e.altKey && e.key.length === 1 ? e.key : undefined
+        send('key', { key: e.key, code: e.code, vk: e.keyCode, text, phase: down ? 'down' : 'up', ...castFlags(e) })
+      }
+      const insert = el => {
+        if (el.value) send('text', { text: el.value })
+        el.value = ''
+      }
+      const inputProps = {
+        onKeyDown: keyboard, onKeyUp: keyboard,
+        onPaste: e => {
+          e.preventDefault()
+          e.stopPropagation()
+          const text = e.clipboardData.getData('text/plain')
+          if (text) send('text', { text })
+        },
+        onInput: e => { if (!e.nativeEvent.isComposing) insert(e.currentTarget) },
+        onCompositionEnd: e => insert(e.currentTarget),
+      }
+      return { canvasProps, inputProps }
+    }
+
+    /** Measure the usable page area, including changes of monitor and fractional zoom. */
+    function useCastSize(stage, view, desktop, zoom, send) {
+      const last = React.useRef('')
+      const { active, version, refused } = view ?? {}
+      React.useEffect(() => {
+        if (!active || refused || !stage.current || typeof ResizeObserver === 'undefined') {
+          last.current = ''
+          return
+        }
+        const node = stage.current
+        let timer, dpi
+        const measure = () => {
+          clearTimeout(timer)
+          const rect = node.getBoundingClientRect()
+          if (!rect.width || !rect.height) return
+          const dpr = Math.max(1, Math.min(3, Math.round((window.devicePixelRatio || 1) * 1000) / 1000))
+          const width = Math.min(2560, Math.max(200, Math.round(rect.width * 100 / zoom)))
+          const height = Math.min(2400, Math.max(120, Math.round(rect.height * 100 / zoom)))
+          const fit = desktop ? Math.max(1, 1280 / rect.width, 900 / rect.height) : 100 / zoom
+          const dark = document.body.hasAttribute('data-ds-dark-theme')
+          const key = [active, desktop, width, height, dpr, zoom, dark].join('/')
+          if (last.current === key) return
+          timer = setTimeout(async () => {
+            last.current = key
+            const reply = await send('resize', { width, height, dpr, zoom: fit, desktop, dark })
+            if (!reply && last.current === key) last.current = ''
+          }, last.current ? 75 : 0)
+        }
+        const track = () => {
+          dpi?.removeEventListener('change', track)
+          dpi = window.matchMedia?.('(resolution: ' + window.devicePixelRatio + 'dppx)')
+          dpi?.addEventListener('change', track)
+          measure()
+        }
+        const observer = new ResizeObserver(measure)
+        observer.observe(node)
+        const theme = new MutationObserver(measure)
+        theme.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
+        track()
+        return () => {
+          clearTimeout(timer)
+          observer.disconnect()
+          theme.disconnect()
+          dpi?.removeEventListener('change', track)
+        }
+      }, [active, version, refused, desktop, zoom])
+    }
+
+    // Only the human address bar can turn text into a search. Explicit URLs
+    // still go through the host's navigation policy, including local schemes.
+    function castAddress(value) {
+      if (/^(?:[a-z][a-z\d+.-]*:\/\/|(?:https?|about|file|data|blob|javascript|vbscript|mailto|tel):|[a-z]:[\\/])/i.test(value)) return value
+      if (value.startsWith('//')) return 'https:' + value
+      if (!value || /[\s\\]/.test(value) || value.startsWith('/')) return null
+      // Choose the scheme before parsing so localhost:443 keeps its port.
+      const local = /^(?:localhost\.?|127\.0\.0\.1|\[::1\])(?=[:/?#]|$)/i.test(value)
+      try {
+        const url = new URL((local ? 'http://' : 'https://') + value)
+        if (url.username || url.password) return null
+        const host = url.hostname.replace(/\.$/, '')
+        if (local || host.startsWith('[')) return url.href
+        if (/^[\d.]+$/.test(host)) {
+          // URL also accepts strings like "123" and "1.5" as IPv4.
+          if (!/^(?:\d{1,3}\.){3}\d{1,3}(?=[:/?#]|$)/.test(value)) return null
+        } else if (!/^(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+(?:[a-z]{2,63}|xn--[a-z\d-]+)$/.test(host)) return null
+        return url.href
+      } catch { return null }
+    }
+
+    function AgentBrowser({ t, useTabInfo }) {
+      const visible = useTabInfo?.().tab.visible !== false
+      const [view, setView] = React.useState()
+      const [offline, setOffline] = React.useState('')
+      const [error, setError] = React.useState('')
+      const [draft, setDraft] = React.useState(null)
+      const [desktop, setDesktop] = React.useState(false)
+      const [zoom, setZoom] = React.useState(100)
+      const [menu, setMenu] = React.useState(false)
+      const [busy, setBusy] = React.useState(false)
+      const [refresh, restart] = React.useReducer(n => n + 1, 0)
+      const channel = React.useRef(null)
+      const stage = React.useRef(null)
+      const screen = React.useRef(null)
+      const input = React.useRef(null)
+      const address = React.useRef(null)
+      const more = React.useRef(null)
+      const active = view?.tabs?.find(tab => tab.id === view.active)
+      const version = view?.refused ? undefined : view?.version
+      const tabId = active?.id
+      const url = active?.url === 'about:blank' ? '' : active?.url || ''
+
+      React.useEffect(() => {
+        if (!visible) { setView(undefined); return }
+        const stop = () => { channel.current?.close(); channel.current = null }
+        const resume = () => {
+          stop()
+          setBusy(false)
+          if (document.visibilityState === 'hidden') return
+          channel.current = openCast(screen, state => {
+            setView(state)
+            setOffline('')
+          }, e => setOffline(e.off ? t('bDisabled') : messageOf(e)))
+        }
+        document.addEventListener('visibilitychange', resume)
+        resume()
+        return () => { stop(); document.removeEventListener('visibilitychange', resume) }
+      }, [visible, refresh])
+
+      const copy = async text => {
+        try { await navigator.clipboard.writeText(text) } catch { setError(t('copyFailed')) }
+      }
+      const send = async (type, args = {}) => {
+        const connection = channel.current
+        if (!connection) return
+        const navigation = ['open', 'back', 'forward', 'reload', 'select', 'new', 'start', 'close'].includes(type)
+        if (navigation) { setBusy(true); setMenu(false) }
+        try {
+          if (type === 'wheel') {
+            for (const key of ['deltaX', 'deltaY']) args[key] = Math.max(-10000, Math.min(10000, args[key]))
+          }
+          const reply = await connection.send({ type, version: view?.version, ...args })
+          if (channel.current !== connection) return
+          if (type === 'copy' && reply.selection) await copy(reply.selection)
+          if (navigation) { setDraft(null); setError('') }
+          return reply
+        } catch (e) {
+          if (channel.current !== connection || type === 'hover' || e.status === 409 || e.name === 'AbortError') return
+          setError(messageOf(e))
+        } finally {
+          if (navigation && connection === channel.current) setBusy(false)
+        }
+      }
+      const zoomBy = delta => {
+        setDesktop(false)
+        setZoom(value => delta === 0 ? 100 : CAST_ZOOM[CAST_ZOOM.indexOf(value) + delta] ?? value)
+      }
+      useCastSize(stage, view, desktop, zoom, send)
+      const { canvasProps, inputProps } = useCastInput({ stage, screen, input, address, send, version, zoomBy })
+
+      React.useEffect(() => {
+        setDraft(null)
+        stage.current?.parentElement.querySelector('[aria-current=true]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+        if (active?.url === 'about:blank') address.current?.focus()
+      }, [tabId])
+      React.useEffect(() => {
+        if (!menu) return
+        const dismiss = e => { if (!more.current?.contains(e.target)) setMenu(false) }
+        document.addEventListener('pointerdown', dismiss, true)
+        return () => document.removeEventListener('pointerdown', dismiss, true)
+      }, [menu])
+      const button = (label, icon, onClick, disabled = false, extra = {}) =>
+        h('button', { type: 'button', title: t(label), 'aria-label': t(label), onClick, disabled, ...extra }, castIcon(icon))
+      const menuItem = (label, icon, onClick) => h('button', { type: 'button', onClick: () => { setMenu(false); onClick() } }, castIcon(icon), t(label))
+      const searching = !!draft?.trim() && !castAddress(draft.trim())
+      const submit = e => {
+        e.preventDefault()
+        const value = address.current.value.trim()
+        if (!value || busy) return
+        address.current.blur()
+        const target = castAddress(value) ?? 'https://www.google.com/search?' + new URLSearchParams({ q: value })
+        send(active ? 'open' : 'start', { url: target })
+      }
+
+      return h('section', { className: 'yk-cast', 'aria-label': t('bAgent'), onKeyDown: e => {
+        if (e.key === 'Escape' && menu) { e.stopPropagation(); setMenu(false) }
+      } },
+        h('style', null, CAST_STYLES),
+        view?.tabs?.length > 1 && h('div', { className: 'yk-castTabs', role: 'group', 'aria-label': t('bTabs') },
+          view.tabs.map(tab => h('div', { className: 'yk-castTab', key: tab.id },
+            h('button', { type: 'button', disabled: busy, title: tab.url, 'aria-current': tab.id === tabId,
+              onClick: () => { if (tab.id !== tabId) send('select', { id: tab.id }) },
+            }, tab.url === 'about:blank' ? t('bNew') : tab.title || tab.url),
+            button('bCloseTab', 'close', () => send('close', { id: tab.id }), busy)))),
+        h('form', { className: 'yk-castBar', onSubmit: submit, 'aria-busy': busy },
+          button('bBack', 'back', () => send('back'), busy || !active || view.canBack === false),
+          button('bForward', 'forward', () => send('forward'), busy || !active || view.canForward === false),
+          button('bReload', 'reload', () => send('reload'), busy || !active),
+          h('div', { className: 'yk-castUrl' },
+            h(searching ? SearchIcon : GlobeIcon, { width: 15, height: 15 }),
+            h('input', { ref: address, name: 'address', type: 'text', inputMode: 'search', enterKeyHint: searching ? 'search' : 'go',
+              autoComplete: 'off', autoCapitalize: 'off', spellCheck: false,
+              placeholder: t('bAddress'), 'aria-label': t('bAddress'), title: url, value: draft ?? url, onChange: e => setDraft(e.target.value),
+              onFocus: e => e.target.select(), onKeyDown: e => {
+                e.stopPropagation()
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                if (e.key === 'Escape') { setDraft(null); e.target.blur(); input.current?.focus({ preventScroll: true }) }
+              } }),
+            h('button', { type: 'submit', disabled: busy, title: t(searching ? 'bSearch' : 'bGo'), 'aria-label': t(searching ? 'bSearch' : 'bGo') }, castIcon('forward'))),
+          button('bNew', 'plus', () => send(active ? 'new' : 'start'), busy),
+          h('div', { ref: more, className: 'yk-castMore' },
+            button('bMore', 'more', () => setMenu(!menu), false, { 'aria-expanded': menu }),
+            menu && h('div', { className: 'yk-castPopup' },
+              h('div', { className: 'yk-castZoom' }, h('span', null, t('bZoom')),
+                button('bSmaller', 'minus', () => zoomBy(-1), zoom === CAST_ZOOM[0]),
+                h('button', { type: 'button', title: t('bReset'), onClick: () => zoomBy(0) }, zoom + '%'),
+                button('bLarger', 'plus', () => zoomBy(1), zoom === CAST_ZOOM.at(-1))),
+              menuItem(desktop ? 'bFit' : 'bActual', desktop ? 'fit' : 'desktop', () => { setZoom(100); setDesktop(!desktop) }),
+              url && menuItem('bCopyLink', 'link', () => copy(url)),
+              active && menuItem('bCloseTab', 'close', () => send('close'))))),
+        (error || offline || view?.refused) && h('div', { role: 'alert' }, offline || error || view.refused,
+          offline ? button('bReload', 'reload', restart) : error && button('bDismiss', 'close', () => setError(''))),
+        h('div', { className: 'yk-castStage', ref: stage },
+          h('canvas', { ref: screen, hidden: !version, 'aria-label': active?.title || t('bAgent'),
+            'data-fit': desktop ? 'contain' : 'fill', ...canvasProps }),
+          version && h('textarea', { key: tabId, ref: input, 'aria-label': t('bInput'), autoComplete: 'off',
+            autoCapitalize: 'off', spellCheck: false, ...inputProps }),
+          view === null && h('div', { className: 'yk-castEmpty' },
+            h(GlobeIcon, { width: 36, height: 36 }),
+            h('button', { type: 'button', disabled: busy, onClick: () => send('start') }, busy ? t('loading') : t('bStart'))),
+          !offline && view === undefined && t('loading')),
+      )
+    }
+
+    function registerAgentBrowser(ctx, t) {
+      const id = 'yukari-dsh-plugin/browser'
+      const kind = 'yukari-browser'
+      ctx.inject?.(['sidebarRightTabs', 'slots'], scope => {
+        const registry = scope.get('sidebarRightTabs')
+        if (!registry) return
+        scope.effect(() => registry.register({
+          id, kind, title: () => t('bAgent'),
+          guide: [{ id: 'open', order: 31, title: () => t('bAgent'), icon: GlobeIcon }],
+        }), 'yukari: browser tab')
+        scope.effect(() => scope.slots.inject('sidebar.right.pane.tab', () =>
+          scope.slots.register({ name: 'sidebar.right.pane.tab', key: id, locale: NS }, props => h(AgentBrowser, { t, useTabInfo: props.useTabInfo }))),
+        'yukari: browser view')
+      })
+    }
+
     function BrowserTab({ t }) {
       const [state, setState] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
@@ -2720,6 +3356,7 @@ window.__ModuleLoader__.load({
         h(Card, { title: t('compBrowser'), icon: h(GlobeIcon, { width: 16, height: 16 }), action: h(RefreshButton, { t, onClick: load, spinning: busy }) },
           state === null ? h(Loading, { text: t('loading') }) : h(React.Fragment, null,
             h('div', { className: 'yk-heroTitle' }, busy ? t('bInstalling') : status === 'ready' ? t('ovReady') : t('bInstall')),
+            h('div', { className: 'yk-cardHint' }, t('bGuide')),
             state?.version ? h('div', { className: 'yk-cardHint' }, `Chrome for Testing ${state.version}`) : null,
             state?.libraries
               ? h('div', { className: 'yk-cardHint' }, fill(t('bLibraries'), { n: state.libraries.packages }))
@@ -6030,8 +6667,9 @@ window.__ModuleLoader__.load({
       const updateSupported = feed?.supported !== false
       const restartSupported = snap?.restart?.supported !== false
       const previous = snap?.lastUpdate ?? null
-      // 磁盘上已经不是这次更新的目标版本：这次更新被回退或被旧版接管了。
-      const missed = previous !== null && previous.applied === false && previous.to !== (disk?.version ?? null)
+      // 宿主已经判过：运行版本越过目标版本时那条记录不再说明任何事。旧宿主没有这个字段，
+      // 退回原来的判断（磁盘上的目标被换掉）。
+      const missed = previous !== null && (previous.missed ?? (previous.applied === false && previous.to !== (disk?.version ?? null)))
       const strategy = snap?.restart?.strategy === 'execve' ? t('rExecve') : snap?.restart?.strategy === 'command' ? t('rCommand') : t('rExit')
       const disabled = busy !== ''
 
@@ -7842,7 +8480,7 @@ window.__ModuleLoader__.load({
     /** 一条会话里已经生效的回撤区间缓存。 */
     const rewindCuts = new Map()
     /** 正在取回撤区间的会话。 */
-    const rewindLoading = new Set()
+    const rewindLoading = new Map()
     /** 取失败的会话与剩余重试次数。 */
     const rewindRetries = new Map()
     /** 被我们隐藏过的行 → 原来的 display，取消回撤或卸载时还原。 */
@@ -7854,12 +8492,12 @@ window.__ModuleLoader__.load({
 
     /** 记一个会话的回撤区间，超上限先淘汰最早的。 */
     function rememberCut(sessionId, cuts) {
+      rewindLoading.delete(sessionId)
+      rewindRetries.delete(sessionId)
       rewindCuts.delete(sessionId)
       rewindCuts.set(sessionId, cuts)
       while (rewindCuts.size > REWIND_CACHE_SESSIONS) rewindCuts.delete(rewindCuts.keys().next().value)
     }
-    /** 当前安装的清理函数。 */
-    let rewindTeardown = null
 
     /**
      * 一行在区间计算里需要的信息。
@@ -7926,6 +8564,12 @@ window.__ModuleLoader__.load({
      * @returns `{ rows, tagged, hidden }`，用于界面与控制台核对。
      */
     function applyRewindHiding() {
+      for (const [row, display] of rewindHidden) {
+        if (!row.isConnected) {
+          row.style.display = display
+          rewindHidden.delete(row)
+        }
+      }
       const scopes = new Set()
       for (const root of rewindRoots) {
         const scope = root.closest?.('[data-conversation-session]')
@@ -8000,9 +8644,11 @@ window.__ModuleLoader__.load({
       if (left <= 0) return
       rewindRetries.set(sessionId, left - 1)
       while (rewindRetries.size > REWIND_CACHE_SESSIONS) rewindRetries.delete(rewindRetries.keys().next().value)
-      rewindLoading.add(sessionId)
+      const request = Symbol()
+      rewindLoading.set(sessionId, request)
       getJson(`${API.rewind}/cuts?sessionId=${encodeURIComponent(sessionId)}`)
         .then((payload) => {
+          if (rewindLoading.get(sessionId) !== request) return
           rememberCut(sessionId, Array.isArray(payload.cuts) ? payload.cuts : [])
           applyRewindHiding()
         })
@@ -8010,7 +8656,7 @@ window.__ModuleLoader__.load({
           // 组件关掉或接口不可用：不隐藏任何行，也别把行藏错。
           if (error?.status !== 404) console.warn('[yukari-rewind] 取回撤区间失败', error)
         })
-        .finally(() => rewindLoading.delete(sessionId))
+        .finally(() => { if (rewindLoading.get(sessionId) === request) rewindLoading.delete(sessionId) })
     }
 
     /**
@@ -8280,18 +8926,19 @@ window.__ModuleLoader__.load({
         }
         taken.clear()
         releaseRewindHiding()
+        rewindLoading.clear()
         rewindCuts.clear()
         rewindRetries.clear()
       }
     }
 
-    /** 宿主半在不在：空 sessionId 会拿到 400，路由不存在是 404。 */
+    /** 回撤组件单独开关，探测不读会话。 */
     async function probeRewind() {
       try {
-        await getJson(`${API.rewind}/cuts?sessionId=`)
+        await getJson(`${API.rewind}/state`)
         return true
       } catch (error) {
-        return error?.status !== 404
+        return !error?.off && error?.status !== 404
       }
     }
 
@@ -8377,11 +9024,6 @@ window.__ModuleLoader__.load({
 
       const teardown = installRewindAction(ctx, t)
       let stopped = false
-      probeRewind().then((available) => {
-        if (stopped) return
-        if (!available) teardown()
-        else rewindTeardown = teardown
-      })
 
       // 流式输出会让 DOM 高频变化：合并到一次调度里，别每条 token 都扫。
       //
@@ -8402,6 +9044,7 @@ window.__ModuleLoader__.load({
         }, wait)
       }
       const observer = new MutationObserver((records) => {
+        if (!rewindHidden.size && !rewindRoots.size) return
         for (const record of records) {
           if (record.type === 'childList' || record.attributeName === 'style') {
             schedule()
@@ -8410,14 +9053,16 @@ window.__ModuleLoader__.load({
         }
       })
       observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] })
-      return () => {
+      const stop = () => {
+        if (stopped) return
         stopped = true
         if (scheduled !== 0) clearTimeout(scheduled)
         observer.disconnect()
-        ;(rewindTeardown ?? teardown)()
-        rewindTeardown = null
+        teardown()
         style.remove()
       }
+      probeRewind().then(available => { if (!available) stop() })
+      return stop
     }
 
     return {
@@ -8453,6 +9098,7 @@ window.__ModuleLoader__.load({
             ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 20, locale: NS, label: () => t('title') }, PanelIcon),
           ),
         )
+        registerAgentBrowser(ctx, t)
         // 会话回撤：接管用户消息操作行、按区间隐藏被撤的行。
         ctx.effect(() => mountRewind(ctx, t), 'yukari-rewind: rows')
         // 目录选择器：省略路径时从记忆里的目录开始。

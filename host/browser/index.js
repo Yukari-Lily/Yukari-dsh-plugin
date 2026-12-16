@@ -1,6 +1,5 @@
 /**
- * Browser control for the Harness: a headless Chromium the agent drives with
- * ordinary tool calls.
+ * One Chromium shared between the agent tools and the right sidebar.
  *
  * The plugin owns one lazy browser process and exposes navigate, snapshot,
  * click, type, key, scroll, screenshot, evaluate, tab, and close tools. Page
@@ -9,20 +8,43 @@
  * @module @local/browser-control
  */
 import path from 'node:path'
+import { dispatch, registerLive } from './lib/live.js'
 import { markMounted } from '../shared/mounted.js'
 import { BrowserManager, resolveRuntime, sandboxDecision } from './lib/browser.js'
 import { BrowserRuntime } from './lib/runtime.js'
-import { appError, guardRoute, sendJson, messageOf } from '../shared/http.js'
+import { appError, guardRoute, sendJson, messageOf, readJsonBody } from '../shared/http.js'
 
 export const API_PATH = '/browser/api'
 /** Register connection-guarded runtime status and retry routes. */
-export function registerRuntimeApi(ctx, runtime, details = {}) {
+export function registerRuntimeApi(ctx, runtime, details = {}, browser) {
+  if (browser) registerLive(ctx, API_PATH + '/live', browser)
   // Owned by the row's fiber: a later apply (row re-enabled, hot reload) would
   // otherwise collide on the duplicate prefix and leave the old closure serving.
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix', path: API_PATH,
-    handler: guardRoute(ctx, async (req, res) => {
-      const action = new URL(String(req.url), 'http://localhost').pathname.slice(API_PATH.length).replace(/^\/+|\/+$/g, '')
+    handler: guardRoute(ctx, async (req, res, peer) => {
+      const url = new URL(String(req.url), 'http://localhost')
+      const action = url.pathname.slice(API_PATH.length).replace(/^\/+|\/+$/g, '')
+      if (action === 'view' && browser) {
+        if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'use GET' })
+        const abort = new AbortController()
+        res.once('close', () => abort.abort())
+        const signal = peer.signal ? AbortSignal.any([peer.signal, abort.signal]) : abort.signal
+        const view = await browser.view(url.searchParams.get('after'), signal)
+        if (signal.aborted) return res.end()
+        return sendJson(res, 200, { ok: true, view })
+      }
+      if (action === 'control' && browser) {
+        if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'use POST' })
+        if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) return sendJson(res, 415, { ok: false, error: 'use JSON' })
+        const body = await readJsonBody(req)
+        // `control` picks the lane itself: navigation waits for the agent's tool
+        // queue, input does not. Wrapping the whole call in `run` would put a
+        // click behind a running snapshot.
+        const result = await dispatch(browser, body)
+        if (res.destroyed || peer.signal?.aborted) return res.end()
+        return sendJson(res, 200, result)
+      }
       if (action === 'state') {
         if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'use GET' })
         return sendJson(res, 200, { ok: true, state: { ...runtime.state(), ...details } })
@@ -58,6 +80,11 @@ function normalizeConfig(config = {}) {
     screenshotDir: string(config.screenshotDir) ? path.resolve(string(config.screenshotDir)) : undefined,
     viewportWidth: positive(config.viewportWidth, 1280),
     viewportHeight: positive(config.viewportHeight, 900),
+    // Most device pixels per CSS pixel the live view may ask for. The tab
+    // picks its own ratio from the screen it is displayed on, up to this cap.
+    viewScale: Math.min(3, Math.max(1, Math.round(positive(config.viewScale, 3)))),
+    // Empty means "whatever desktop Chrome this build is".
+    userAgent: string(config.userAgent),
     navigationTimeoutMs: positive(config.navigationTimeoutMs, 25000),
     startTimeoutMs: positive(config.startTimeoutMs, 30000),
     settleMs: Number.isFinite(config.settleMs) && config.settleMs >= 0 ? config.settleMs : 300,
@@ -171,7 +198,7 @@ function registerTools(ctx, config, runtime) {
 
   register({
     name: 'browser_open',
-    description: 'Open a URL in the controlled headless Chromium and wait for it to load. Returns the page title, address, and a text excerpt. Use browser_snapshot for the full page and its clickable elements.',
+    description: 'Open a URL in the Chromium shared with the user in the Agent Browser sidebar and wait for it to load. Returns the page title, address, and a text excerpt. Use browser_snapshot for the full page and its clickable elements.',
     parameters: {
       properties: {
         url: { type: 'string', description: 'Absolute URL, or a hostname with an implied https://.' },
@@ -308,7 +335,7 @@ function registerTools(ctx, config, runtime) {
 
   register({
     name: 'browser_tabs',
-    description: 'List, open, select, or close browser tabs of the controlled Chromium. The selected tab is the one every other browser tool acts on.',
+    description: 'List, open, select, or close browser tabs of the controlled Chromium. The selected tab is shared with the user and all browser tools. Refresh the list if the user changes tabs.',
     parameters: {
       properties: {
         action: { type: 'string', enum: ['list', 'new', 'select', 'close'], description: 'Tab operation; defaults to list.' },
@@ -357,7 +384,7 @@ export function apply(ctx, config, dependencies = {}) {
   } catch { /* background provisioning supplies the runtime */ }
   const runtime = dependencies.runtime ?? new BrowserRuntime({ ...options, executablePath: executable })
   const browser = registerTools(ctx, options, runtime)
-  registerRuntimeApi(ctx, runtime, { sandbox: sandboxDecision(options) })
+  registerRuntimeApi(ctx, runtime, { sandbox: sandboxDecision(options) }, browser)
   markMounted(ctx, 'browser', {
     viewportWidth: options.viewportWidth,
     viewportHeight: options.viewportHeight,

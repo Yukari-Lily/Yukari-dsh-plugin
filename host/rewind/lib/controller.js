@@ -9,11 +9,12 @@
  * @module yukari-dsh-plugin/rewind/controller
  */
 
+import { readSessionEvents } from '../../shared/events.js'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { messageOf } from '../../shared/http.js'
 import { assertSessionId } from './safe-path.js'
-import { MARKER_TEXT, markerData, markerOptions } from './marker.js'
+import { isRewindMarker, markerData, markerOptions } from './marker.js'
 import { cutsOf, planCut } from './surface.js'
 
 /** 等一次运行中的回合停下来最多多久。 */
@@ -46,14 +47,6 @@ function optionalService(ctx, name) {
   }
 }
 
-/** 一条事件里第一个文本块的正文。 */
-function textOfEvent(event) {
-  const content = event?.data?.content
-  if (!Array.isArray(content)) return null
-  const block = content.find((item) => item?.type === 'text')
-  return typeof block?.text === 'string' ? block.text : null
-}
-
 /**
  * 事件是不是操作者自己发的消息。
  *
@@ -69,11 +62,8 @@ function isHumanUserMessage(event) {
   const source = event.data?.source
   if (source === null || typeof source !== 'object' || source.kind !== 'user') return false
   if (event.data?.role !== undefined && event.data.role !== 'user') return false
-  return textOfEvent(event) !== MARKER_TEXT
+  return !isRewindMarker(event)
 }
-
-/** 宿主以 user/message 记下、但不属于对话轮次的来源。 */
-const INTERNAL_USER_SOURCES = new Set(['compact-checkpoint', 'runtime-context', 'compaction'])
 
 /** 一次工具调用会写哪些文件；不写文件的工具返回空数组。 */
 function writeTargets(exec) {
@@ -91,7 +81,7 @@ function writeTargets(exec) {
 }
 
 /**
- * 从 Codex 风格补丁文本里取出所有会被写的路径（含 Move 的目标）。
+ * 从 `apply_patch` 补丁文本里取出所有会被写的路径（含 Move 的目标）。
  * @param input - `apply_patch` 的 `input` 参数。
  * @returns 去重后的原始路径，相对路径按会话工作目录解析。
  */
@@ -125,7 +115,7 @@ export function createRewind({ ctx, store }) {
   async function eventsOf(sessionId) {
     assertSessionId(sessionId)
     const live = liveSession(sessionId)
-    if (live !== undefined) return live.snapshotEvents()
+    if (live !== undefined) return readSessionEvents(live)
     if (persistence === undefined || typeof persistence.open !== 'function') throw failure(404, '找不到会话。')
     let handle
     try {
@@ -219,14 +209,6 @@ export function createRewind({ ctx, store }) {
     const event = events[seq]
     if (event === undefined) throw failure(409, '找不到这条消息。')
     if (event.type !== 'user/message') throw failure(409, '只能回撤到用户消息。', 'rewind-target-not-user')
-    // 宿主把自己的注入也记成 user/message：压缩检查点、运行时上下文、以及本
-    // 组件写的回撤标记。它们不是对话轮次，回撤到那里会切在句子中间，所以先按
-    // 来源判定，不让 surface 计算给出"这条消息已经不在对话里"这种误导。
-    const source = event?.data?.source
-    const kind = typeof source?.kind === 'string' ? source.kind : ''
-    if (INTERNAL_USER_SOURCES.has(kind) || textOfEvent(event) === MARKER_TEXT) {
-      throw failure(409, '只能回撤到自己发送的消息，注入的上下文与回撤标记不能作为目标。', 'rewind-target-internal')
-    }
     if (!isHumanUserMessage(event)) throw failure(409, '只能回撤到自己发送的消息，注入的上下文与回撤标记不能作为目标。', 'rewind-target-internal')
     const cut = planCut(events, seq)
     if (cut === null) throw failure(409, '这条消息已经不在当前对话里。', 'rewind-target-gone')
@@ -249,8 +231,8 @@ export function createRewind({ ctx, store }) {
    */
   function signatureOf(sessionId, seq, events) {
     const target = events[seq]
-    return createHash('sha1')
-      .update([sessionId, seq, target?.type ?? '', textOfEvent(target) ?? ''].join('|'))
+    return createHash('sha256')
+      .update(JSON.stringify([sessionId, seq, target.type, target.data?.id, target.data?.content]))
       .digest('hex')
   }
 
@@ -320,20 +302,25 @@ export function createRewind({ ctx, store }) {
     const session = liveSession(sessionId)
     if (session === undefined) throw failure(409, '会话没有在运行中的 Host 里加载。', 'rewind-not-loaded')
     // 先确认目标合法再打断回合：不合法的目标不该把正在跑的回合停掉。
-    targetOf(session.snapshotEvents(), seq)
+    const before = await readSessionEvents(session)
+    targetOf(before, seq)
     const key = planKey(sessionId, seq)
     const stored = peekPlan(key)
-    if (typeof planToken === 'string' && planToken !== '') {
+    const previewed = typeof planToken === 'string' && planToken !== ''
+    if (previewed) {
       // 只认预览端点发出去的标识：重新算一个哈希并不能证明用户看过这个范围。
-      if (stored === undefined || stored === null || stored.signature !== planToken) {
+      if (stored === undefined || stored === null || stored.signature !== planToken || signatureOf(sessionId, seq, before) !== planToken) {
         throw failure(409, '预览已失效，请重新预览后再回撤。', 'rewind-stale')
       }
     }
     await settle(sessionId)
     // 停回合期间日志会继续增长（助手最后一条消息、被取消的工具结果），那正是操作者
     // 想一起撤掉的部分。只要目标消息还在 surface 上，范围就仍然是"它到末尾"。
-    const after = session.snapshotEvents()
+    const after = await readSessionEvents(session)
     const current = targetOf(after, seq)
+    if (previewed && signatureOf(sessionId, seq, after) !== planToken) {
+      throw failure(409, '目标消息已变化，请重新预览。', 'rewind-stale')
+    }
     // 文件先还原、成功后再切对话：失败时会话保持不动，可以继续或回滚。
     const files =
       restoreFiles === true
@@ -348,7 +335,7 @@ export function createRewind({ ctx, store }) {
     return {
       markerSeq: marker.seq,
       hidden: current.cut.shadowed.length,
-      cuts: cutsOf(session.snapshotEvents()),
+      cuts: cutsOf(await readSessionEvents(session)),
       restored: files.restored,
       deleted: files.deleted,
       skipped: files.skipped,
@@ -409,7 +396,7 @@ export function createRewind({ ctx, store }) {
         continue
       }
       const target = path.isAbsolute(entry) ? entry : path.resolve(cwd, entry)
-      receipts.push({ target, ...(await store.capture({ sessionId, anchorSeq, workspaceRoot, target })) })
+      receipts.push({ target, anchorSeq, ...(await store.capture({ sessionId, anchorSeq, workspaceRoot, target })) })
     }
     return receipts
   }
@@ -423,7 +410,8 @@ export function createRewind({ ctx, store }) {
   async function confirm(exec, receipts, result) {
     const session = exec?.agent?.session
     const sessionId = session?.id
-    const anchorSeq = session?.seq
+    // Other tools may have appended events while this one was running.
+    const anchorSeq = receipts?.find(item => item.stored)?.anchorSeq
     if (typeof sessionId !== 'string' || !Number.isSafeInteger(anchorSeq)) return { dropped: 0 }
     const targets = (Array.isArray(receipts) ? receipts : [])
       .filter((receipt) => receipt.stored === true && receipt.existed === false)
@@ -431,7 +419,20 @@ export function createRewind({ ctx, store }) {
     return store.confirm({ sessionId, anchorSeq, targets, failed: result?.isError === true })
   }
 
-  return { plan, apply, resume, cuts, capture, confirm }
+  // A restore and its log marker form one operation, even across multiple viewers.
+  const pending = new Set()
+  const exclusive = operation => async request => {
+    const id = request.sessionId
+    if (pending.has(id)) throw failure(409, '该会话正在处理回撤，请稍后再试。', 'rewind-busy')
+    pending.add(id)
+    try {
+      return await operation(request)
+    } finally {
+      pending.delete(id)
+    }
+  }
+
+  return { plan, apply: exclusive(apply), resume: exclusive(resume), cuts, capture, confirm }
 }
 
 /**

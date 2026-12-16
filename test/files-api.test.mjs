@@ -52,7 +52,7 @@ async function mount(root, options = {}) {
   const counters = { registry: 0, sessions: 0 }
   const ctx = {
     webServer: { register: (value) => { route = value } },
-    connection: { admit: () => ({ peer: {} }) },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
     effect: (callback) => { const cleanup = callback(); return () => cleanup?.() },
     logger: { warn: () => {}, info: () => {} },
     get: (name) => {

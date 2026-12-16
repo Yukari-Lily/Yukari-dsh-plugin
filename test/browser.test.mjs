@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { BrowserManager, sandboxDecision } from '../host/browser/lib/browser.js'
 import { CdpClient, launchChromium } from '../host/browser/lib/cdp.js'
+import { cursorAt, pointer } from '../host/browser/lib/view.js'
 import { resolveExpression, snapshotExpression, valueExpression } from '../host/browser/lib/page-scripts.js'
 import { apply } from '../host/browser/index.js'
 import {
@@ -204,7 +205,7 @@ function pluginFixture(runtimeState = { status: 'ready', executablePath: '/tmp/c
   const ctx = {
     tools: { register: (tool) => tools.set(tool.name, tool) },
     webServer: { register: (route) => routes.push(route) },
-    connection: { admit: () => ({ peer: {} }) },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
     effect: (callback) => { const cleanup = callback(); if (cleanup) cleanups.push(cleanup) },
     logger: () => ({ warn: () => {} }),
   }
@@ -473,6 +474,7 @@ function fakeCdpClient(calls, bounds = { found: true, x: 10, y: 20, width: 140, 
       calls.push({ method, params })
       if (method === 'Target.getTargets') return { targetInfos: [{ targetId: 'page-1', type: 'page', url: 'about:blank' }] }
       if (method === 'Target.attachToTarget') return { sessionId: 'session-1' }
+      if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'page-1', url: 'about:blank' } }
       if (method === 'Page.captureScreenshot') return { data: fakePng.toString('base64') }
       if (method === 'Runtime.evaluate') {
         if (params.expression === 'document.readyState') return { result: { value: 'complete' } }
@@ -490,7 +492,7 @@ function fakeCdpClient(calls, bounds = { found: true, x: 10, y: 20, width: 140, 
 
 /** A manager whose launch and connection are stubbed; no Chromium is started. */
 async function fakeBrowser(t, options = {}) {
-  const { bounds, ...config } = options
+  const { bounds, onConnect, ...config } = options
   const directory = await temporary(t)
   const executable = path.join(directory, 'chrome')
   await writeFile(executable, '#!/bin/sh\nexit 0\n')
@@ -510,7 +512,11 @@ async function fakeBrowser(t, options = {}) {
       launched.push(handle)
       return handle
     },
-    connect: async () => fakeCdpClient(calls, bounds),
+    connect: async () => {
+      const client = fakeCdpClient(calls, bounds)
+      onConnect?.(client)
+      return client
+    },
   })
   return { manager, directory, launched, calls }
 }
@@ -559,4 +565,149 @@ test('a cropped screenshot captures one element in document coordinates', async 
   assert.match(await message(missing.manager.screenshot({ target: { selector: '.gone' } })), /未找到可截图的目标/u)
   const empty = await fakeBrowser(t, { bounds: { found: true, x: 0, y: 0, width: 0, height: 0 } })
   assert.match(await message(empty.manager.screenshot({ target: { selector: '.hidden' } })), /目标尺寸为 0/u)
+})
+
+/** A page session that records the CDP commands a viewer action sends. */
+function fakePage() {
+  const calls = []
+  return {
+    calls,
+    async send(method, params = {}) {
+      calls.push({ method, params })
+      if (method === 'Runtime.evaluate') return { result: { value: 'pointer' } }
+      return {}
+    },
+  }
+}
+
+test('viewer pointer actions map normalized points onto the CSS viewport', async () => {
+  const page = fakePage()
+  const view = { viewportWidth: 200, viewportHeight: 100 }
+  await pointer(page, { type: 'down', x: 0.5, y: 0.25, clickCount: 2, control: true }, view)
+  assert.deepEqual(page.calls.map((call) => [call.method, call.params.type]), [['Input.dispatchMouseEvent', 'mouseMoved'], ['Input.dispatchMouseEvent', 'mousePressed']])
+  const press = page.calls[1].params
+  assert.equal(press.x, 100)
+  assert.equal(press.y, 25)
+  assert.equal(press.button, 'left')
+  assert.equal(press.buttons, 1)
+  assert.equal(press.clickCount, 2)
+  assert.equal(press.modifiers, 2, 'Ctrl travels with the press')
+
+  page.calls.length = 0
+  await pointer(page, { type: 'move', x: 1, y: 1, buttons: 1 }, view)
+  assert.deepEqual(page.calls.map((call) => call.params), [{ type: 'mouseMoved', x: 199, y: 99, button: 'left', buttons: 1, modifiers: 0 }])
+
+  page.calls.length = 0
+  await pointer(page, { type: 'up', x: 0, y: 0, clickCount: 1, shift: true }, view)
+  assert.equal(page.calls[0].params.type, 'mouseReleased')
+  assert.equal(page.calls[0].params.buttons, 0)
+  assert.equal(page.calls[0].params.modifiers, 8)
+})
+
+test('the tab asks the page which cursor it would show', async () => {
+  const page = fakePage()
+  assert.equal(await cursorAt(page, { x: 0.2, y: 0.4 }, { viewportWidth: 100, viewportHeight: 50 }), 'pointer')
+  const evaluate = page.calls.at(-1)
+  assert.equal(evaluate.method, 'Runtime.evaluate')
+  assert.ok(evaluate.params.expression.includes('elementFromPoint(20, 20)'), evaluate.params.expression)
+})
+
+test('the live view rasterizes at the ratio the viewing screen needs', async (t) => {
+  const { manager, calls } = await fakeBrowser(t)
+  await manager.tabs('list')
+  const state = await manager.view(undefined, new AbortController().signal)
+  assert.ok(state.version)
+  const cast = calls.find((call) => call.method === 'Page.startScreencast')
+  // A cap taken from the first viewport would squeeze every later one, so the
+  // cast keeps a fixed ceiling and follows the viewport instead.
+  assert.equal(cast.params.format, 'png')
+  assert.equal(cast.params.maxWidth, 4096)
+  assert.equal(cast.params.maxHeight, 4096)
+
+  const scaleAfter = async (extra) => {
+    const next = await manager.view(undefined, new AbortController().signal)
+    await manager.control({ type: 'resize', version: next.version, width: 500, height: 400, ...extra })
+    const metrics = calls.filter((call) => call.method === 'Emulation.setDeviceMetricsOverride').at(-1)
+    assert.equal(metrics.params.width, 500)
+    assert.equal(metrics.params.height, 400)
+    return metrics.params.deviceScaleFactor
+  }
+  // A 1x screen must not receive a 2x frame it then has to shrink again.
+  assert.equal(await scaleAfter({ dpr: 1, zoom: 1 }), 1)
+  assert.equal(await scaleAfter({ dpr: 2, zoom: 1 }), 2)
+  // Fractional DPR must survive unchanged, including after a zoom.
+  assert.equal(await scaleAfter({ dpr: 1.8, zoom: 1 }), 1.8)
+  assert.deepEqual(calls.findLast(call => call.method === 'Emulation.setVisibleSize').params, { width: 900, height: 720 })
+  assert.equal(await scaleAfter({ dpr: 2, zoom: 1.5 }), 1.333)
+  // Shown larger than its CSS size, it needs extra density to stay sharp.
+  assert.equal(await scaleAfter({ dpr: 2, zoom: 0.6 }), 3)
+  assert.equal(await scaleAfter({ dpr: 3, zoom: 0.4 }), 3, 'the cap keeps rasterization affordable')
+})
+
+test('the page is presented as an ordinary desktop browser', async (t) => {
+  const { manager, calls } = await fakeBrowser(t)
+  await manager.tabs('list')
+  await manager.view(undefined, new AbortController().signal)
+  const override = calls.filter((call) => call.method === 'Emulation.setUserAgentOverride').at(-1)
+  assert.ok(override, 'the user agent is overridden before the first navigation')
+  assert.match(override.params.userAgent, /Chrome\/\d+\.0\.0\.0/)
+  assert.doesNotMatch(override.params.userAgent, /Headless/i)
+  assert.equal(override.params.platform, process.platform === 'darwin' ? 'MacIntel' : process.platform === 'win32' ? 'Win32' : 'Linux x86_64')
+})
+
+test('live input pipelines wheel events and waits for both replies before a multi-step edit', async t => {
+  let client
+  const { manager, calls } = await fakeBrowser(t, { onConnect: value => { client = value } })
+  t.after(() => manager.dispose())
+  await manager.tabs('list')
+  const signal = AbortSignal.timeout(3000)
+  const { version } = await manager.view(undefined, signal)
+  await manager.view(undefined, signal)
+  const targets = () => calls.filter(c => c.method === 'Target.getTargets').length
+  const count = targets()
+  for (let i = 0; i < 6; i++) await manager.view(undefined, signal)
+  assert.equal(targets(), count, 'no per-frame tab lookup')
+  client.handlers.event('Target.targetInfoChanged', { targetInfo: { targetId: 'page-1' } })
+  await manager.view(undefined, signal)
+  assert.equal(targets(), count + 1, 'a target update invalidates the cached list')
+
+  const send = client.send.bind(client)
+  const pending = []
+  const events = []
+  client.send = (method, params) => {
+    if (params?.type === 'mouseWheel') {
+      events.push(params.deltaY)
+      return new Promise(resolve => pending.push(resolve))
+    }
+    if (method === 'Input.dispatchKeyEvent') events.push(params.type)
+    return send(method, params)
+  }
+  const wheel = deltaY => manager.control({ type: 'wheel', version, x: 0.5, y: 0.5, deltaX: 0, deltaY })
+  const first = wheel(11), second = wheel(22)
+  const edit = manager.control({ type: 'selectAll', version })
+  const key = manager.control({ type: 'key', version, key: 'a', phase: 'down', text: 'a' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(events, [11, 22])
+  pending[1]()
+  await second
+  assert.deepEqual(events, [11, 22], 'out-of-order replies cannot release the edit early')
+  pending[0]()
+  await Promise.all([first, edit, key])
+  assert.deepEqual(events, [11, 22, 'rawKeyDown', 'keyUp', 'keyDown'])
+})
+
+test('viewer keys carry text only when they are not shortcuts', async (t) => {
+  const { manager, calls } = await fakeBrowser(t)
+  await manager.tabs('list')
+  const { version } = await manager.view(undefined, new AbortController().signal)
+  await manager.control({ type: 'key', version, key: 'a', phase: 'down', text: 'a' })
+  const typed = calls.filter((call) => call.method === 'Input.dispatchKeyEvent').at(-1)
+  assert.equal(typed.params.type, 'keyDown')
+  assert.equal(typed.params.text, 'a')
+
+  await manager.control({ type: 'key', version, key: 'a', phase: 'down', control: true })
+  const shortcut = calls.filter((call) => call.method === 'Input.dispatchKeyEvent').at(-1)
+  assert.equal(shortcut.params.type, 'rawKeyDown')
+  assert.equal(shortcut.params.text, undefined, 'Ctrl+A must not type an "a"')
+  assert.equal(shortcut.params.modifiers, 2)
 })

@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>浏览器试用 · Yukari</title>
+<style>
+  * { box-sizing: border-box }
+  :root { color-scheme: light dark; --ink: #232529; --muted: #646972; --line: #e1e4e6; --surface: white; --tint: #f4f6f7; --accent: #086653 }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink: #eeeff0; --muted: #aaacb2; --line: #393c40; --surface: #1a1c1e; --tint: #242729; --accent: #7bdbba }
+  }
+  body { margin: 0; color: var(--ink); background: var(--surface); font: 14px/1.6 system-ui, "Microsoft YaHei", sans-serif }
+  main { width: min(100%, 640px); margin: auto; padding: 20px clamp(16px, 5vw, 32px) 48px }
+  header, form, nav, .size, .scale, .row { display: flex; align-items: center; gap: 8px }
+  header, nav, .row { justify-content: space-between }
+  header { font-size: 12px; font-weight: 600; color: var(--muted) }
+  header b { color: var(--accent); letter-spacing: .06em }
+  h1 { font-size: 24px; letter-spacing: -.03em; margin: 12px 0 6px }
+  h2 { font-size: 15px; margin: 0 0 12px }
+  section { border-top: 1px solid var(--line); margin-top: 20px; padding-top: 18px }
+  p { margin: 0 0 14px; color: var(--muted) }
+  .size { gap: 12px; margin: 9px 0 }
+  .size small, .row small { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted) }
+  .size small { min-width: 26px }
+  .size span { font-size: var(--size) }
+  input, button { font: inherit; height: 38px; border: 1px solid var(--line); padding: 0 12px; border-radius: 9px; background: var(--surface); color: inherit }
+  input { min-width: 0; flex: 1; accent-color: var(--accent) }
+  button { cursor: pointer; color: var(--surface); background: var(--ink); border-color: var(--ink) }
+  button:hover { background: var(--accent); border-color: var(--accent) }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+  output, a { color: var(--accent) }
+  #result { display: block; padding: 7px 0; font-size: 13px; overflow-wrap: anywhere }
+  .scale { gap: 16px }
+  .scale output { font-variant-numeric: tabular-nums; min-width: 3em; text-align: right }
+  input[type=range] { margin: 0; padding: 0; cursor: ew-resize }
+  #sample { height: 6px; border-radius: 4px; background: hsl(162 55% 44%); width: 45% }
+  nav { margin: 16px 0; flex-wrap: wrap }
+  a { text-underline-offset: 3px }
+  .hscroll { overflow-x: auto; margin: 16px 0; border: 1px solid var(--line); border-radius: 10px }
+  .hscroll div { display: flex; width: max-content; align-items: center; gap: 24px; padding: 12px 16px; color: var(--muted); font-size: 13px }
+  .hscroll span:first-child, .hscroll span:last-child { color: var(--accent); font-weight: 600 }
+  #rows { border: 1px solid var(--line); border-radius: 10px; overflow: hidden }
+  .row { padding: 12px 14px; gap: 12px }
+  .row:nth-child(odd) { background: var(--tint) }
+  .row span { font-weight: 500; flex: 1 }
+  .row i { width: 12px; height: 12px; border-radius: 50% }
+</style>
+</head>
+<body>
+<main id="top">
+  <header><b>YUKARI · 0.9.0</b><span id="size"></span></header>
+  <h1>浏览器试用</h1>
+  <p>拖宽右栏，看看下面三行字。选中一句复制，再粘贴到输入框。</p>
+  <div class="size"><small>12 px</small><span style="--size:12px">微风穿过树梢，水面泛起涟漪。Aa 0123</span></div>
+  <div class="size"><small>14 px</small><span style="--size:14px">晴空下的街道 · Light &amp; shadow</span></div>
+  <div class="size"><small>16 px</small><span style="--size:16px">横竖撇捺，清晰可辨。Ag 89</span></div>
+  <section>
+    <h2>输入与点击</h2>
+    <form><input autocomplete="off" aria-label="试用文本" placeholder="输入中文，按回车"><button>确认</button></form>
+    <output id="result" aria-live="polite">等待输入</output>
+    <div class="scale"><label for="slider">拖动滑块</label><input type="range" value="45" id="slider"><output id="value">45%</output></div>
+    <div id="sample"></div>
+  </section>
+  <section>
+    <h2>滚动与标签</h2>
+    <p>在列表中快速向下滚动，再反向滚回。跳到页尾后，也可以用工具栏的后退按钮返回。</p>
+    <nav><a href="#end">跳到页尾 ↓</a><a href="?tab=2" target="_blank" rel="noopener">新标签打开本页 ↗</a></nav>
+    <div class="hscroll" tabindex="0" aria-label="横向滚动练习">
+      <div><span>横向拖动下方滑块 →</span><span>01　山间微光</span><span>02　午后溪流</span><span>03　傍晚云影</span><span>04　夜色渐深</span><span>到达右侧</span></div>
+    </div>
+    <div id="rows"></div>
+    <nav id="end"><strong>已到页尾</strong><a href="#top">返回开头 ↑</a></nav>
+    <p>练习页仅在本页显示输入内容，刷新后清空。</p>
+  </section>
+</main>
+<script>
+  const get = id => document.getElementById(id)
+  function measure() {
+    get('size').textContent = innerWidth + ' × ' + innerHeight + ' · ' + Number(devicePixelRatio.toFixed(2)) + '×'
+  }
+  measure()
+  window.addEventListener('resize', measure)
+  let count = 0
+  document.querySelector('form').onsubmit = event => {
+    event.preventDefault()
+    get('result').textContent = '已确认 ' + ++count + ' 次　' + event.target.querySelector('input').value
+  }
+  get('slider').oninput = event => {
+    const value = event.target.value + '%'
+    get('value').textContent = value
+    get('sample').style.width = value
+  }
+  const names = ['清晨', '薄雾', '溪流', '微风', '松林', '晴空', '远山', '日落']
+  for (let n = 0; n < 40; n++) {
+    const row = document.createElement('div')
+    row.className = 'row'
+    row.innerHTML = '<small>' + String(n + 1).padStart(2, '0') + '</small><span>' + names[n % names.length] + '</span><i></i>'
+    row.lastChild.style.background = 'hsl(' + (160 + n * 9) + ' 60% 55%)'
+    get('rows').append(row)
+  }
+</script>
+</body>
+</html>

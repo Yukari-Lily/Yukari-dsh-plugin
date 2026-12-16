@@ -100,7 +100,7 @@ const TAB_NAMES = {
   proxy: '代理',
   github: 'GitHub',
   purge: '无限制模式',
-  browser: '无头浏览器',
+  browser: '共享浏览器',
   runtime: '状态',
 }
 

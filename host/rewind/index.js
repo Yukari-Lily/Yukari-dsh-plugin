@@ -67,6 +67,7 @@ export function apply(ctx) {
           const url = new URL(String(req.url), 'http://localhost')
           const action = url.pathname.slice(API_PATH.length).replace(/^\/+|\/+$/g, '')
 
+          if (action === 'state' && req.method === 'GET') return sendJson(res, 200, { ok: true })
           if (action === 'cuts') {
             if (req.method !== 'GET') {
               sendJson(res, 405, { ok: false, error: '请使用 GET。' })

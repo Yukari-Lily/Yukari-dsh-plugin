@@ -54,7 +54,7 @@ async function mount(t) {
         return () => { routes.delete(value.path) }
       },
     },
-    connection: { admit: () => ({ peer: {} }) },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
     effect: (callback) => { setups.push(Promise.resolve(callback())); return () => {} },
     logger: { warn: () => {}, info: () => {} },
     get: () => undefined,

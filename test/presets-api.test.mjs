@@ -98,7 +98,7 @@ function createCtx(options = {}) {
       list: async () => (options.sessions ?? []).map((preset) => ({ header: { id: `s-${preset}`, agentPreset: preset } })),
     },
     logger: { info() {}, warn() {} },
-    connection: { admit: () => ({ peer: {} }) },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
     webServer: {
       register(route) {
         routes.push(route)
