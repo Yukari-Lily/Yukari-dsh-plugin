@@ -82,7 +82,9 @@ export async function apply(ctx) {
   function selection(url, body) {
     const key = assertKey(url?.searchParams?.get('key') ?? body?.key)
     const form = assertForm(url?.searchParams?.get('form') ?? body?.form)
-    return { key, form }
+    const state = url?.searchParams?.get('state') ?? body?.state
+    const revision = url?.searchParams?.get('revision') ?? body?.revision
+    return { key, form, selected: { state, revision } }
   }
 
   ctx.effect(
@@ -100,14 +102,14 @@ export async function apply(ctx) {
           }
 
           if (req.method === 'GET' && action === 'skill') {
-            const { key, form } = selection(url)
-            sendJson(res, 200, { ok: true, ...(await readSkill(key, form)) })
+            const { key, form, selected } = selection(url)
+            sendJson(res, 200, { ok: true, ...(await readSkill(key, form, selected)) })
             return
           }
 
           if (req.method === 'GET' && action === 'download') {
-            const { key, form } = selection(url)
-            const { entries, item } = await archiveEntries(key, form)
+            const { key, form, selected } = selection(url)
+            const { entries, item } = await archiveEntries(key, form, selected)
             const base = item.name === '' ? key : item.name
             res.setHeader('x-content-type-options', 'nosniff')
             if (form === 'file') {
@@ -147,21 +149,21 @@ export async function apply(ctx) {
           if (req.method === 'POST') {
             const body = await readJsonBody(req, BODY_LIMIT)
             if (action === 'save') {
-              const { key, form } = selection(undefined, body)
+              const { key, form, selected } = selection(undefined, body)
               const text = typeof body.text === 'string' ? body.text : ''
-              const result = await serialized(() => saveSkill(key, form, text))
+              const result = await serialized(() => saveSkill(key, form, text, selected))
               sendJson(res, 200, { ok: true, ...result })
               return
             }
             if (action === 'enable' || action === 'disable') {
-              const { key, form } = selection(undefined, body)
-              const item = await serialized(() => setEnabled(key, form, action === 'enable'))
+              const { key, form, selected } = selection(undefined, body)
+              const item = await serialized(() => setEnabled(key, form, action === 'enable', selected))
               sendJson(res, 200, { ok: true, item })
               return
             }
             if (action === 'delete') {
-              const { key, form } = selection(undefined, body)
-              sendJson(res, 200, { ok: true, ...(await serialized(() => removeSkill(key, form))) })
+              const { key, form, selected } = selection(undefined, body)
+              sendJson(res, 200, { ok: true, ...(await serialized(() => removeSkill(key, form, selected))) })
               return
             }
           }

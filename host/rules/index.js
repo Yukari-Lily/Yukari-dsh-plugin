@@ -14,6 +14,7 @@
  * resolved against the workspace registry and confined to the two fixed files.
  * @module yukari-dsh-plugin/rules
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import fs from 'node:fs'
 import path from 'node:path'
 import { markMounted } from '../shared/mounted.js'
@@ -33,6 +34,7 @@ export const inject = ['systemPrompt', 'webServer', 'connection']
 
 /** Per-file injection ceiling unless the row says otherwise. */
 const DEFAULT_MAX_BYTES = 16384
+const assemblies = new AsyncLocalStorage()
 /** The largest ceiling the panel can save through one JSON body. */
 const HARD_MAX_BYTES = 122880
 /** The editor may read more than the injection ceiling; it must not be silently cut. */
@@ -48,11 +50,6 @@ function normalizeMaxBytes(value) {
   const number = Math.trunc(Number(value))
   if (!Number.isFinite(number)) return DEFAULT_MAX_BYTES
   return Math.min(HARD_MAX_BYTES, Math.max(1024, number))
-}
-
-function shortId(id) {
-  const text = typeof id === 'string' ? id : ''
-  return text.length > 10 ? text.slice(0, 10) : text
 }
 
 /**
@@ -99,16 +96,18 @@ function installBackstop(promptHost, build, logger) {
 
   const slot = { build }
   const wrapped = async function assembleWithRules(...args) {
-    const assembled = await original.apply(promptHost, args)
-    // 0.3 captures rendered sections before returning. Editing the presentation
-    // here would only change the probe and misreport what the model receives.
-    if (typeof assembled?.systemUpdates === 'function' || typeof slot.build !== 'function') return assembled
-    try {
-      return ensureSections(assembled, args[0], slot.build)
-    } catch (error) {
-      logger?.warn?.(`yukari-rules: 后备注入失败: ${messageOf(error)}`)
-      return assembled
-    }
+    return assemblies.run({}, async () => {
+      const assembled = await original.apply(promptHost, args)
+      // 0.3 captures rendered sections before returning. Editing the presentation
+      // here would only change the probe and misreport what the model receives.
+      if (typeof assembled?.systemUpdates === 'function' || typeof slot.build !== 'function') return assembled
+      try {
+        return ensureSections(assembled, args[0], slot.build)
+      } catch (error) {
+        logger?.warn?.(`yukari-rules: 后备注入失败: ${messageOf(error)}`)
+        return assembled
+      }
+    })
   }
   wrapped._yukariRulesWrapped = true
   wrapped._yukariRulesSlot = slot
@@ -238,6 +237,8 @@ export function apply(ctx, config = {}) {
   /** Read both files and render one constraint body. */
   function build(context) {
     const session = sessionOf(context)
+    const scopeCache = assemblies.getStore()
+    if (scopeCache?.built && scopeCache.built.session === session) return scopeCache.built
     const scope = resolveScope(ctx, session, { onDegrade: scopeDegraded })
     const globalDoc = cache.read(globalPath, maxBytes)
     const projectDoc = scope.file === null ? null : projectDocFor(scope.file, scope.projectRoot)
@@ -248,7 +249,9 @@ export function apply(ctx, config = {}) {
       tailAnchor: settings.tailAnchor,
       maxBytes,
     })
-    return { session, scope, globalDoc, projectDoc, rendered }
+    const built = { session, scope, globalDoc, projectDoc, rendered }
+    if (scopeCache) scopeCache.built = built
+    return built
   }
 
   /* --------------------------------------------------------------- tracking */
@@ -273,7 +276,7 @@ export function apply(ctx, config = {}) {
     const scopeName = workspace?.title ?? (built.scope.projectRoot === null ? '' : path.basename(built.scope.projectRoot))
     stats.recent.push({
       at: stats.lastAt,
-      session: shortId(id),
+      session: id,
       origin: isSubagentContext(context) ? 'subagent' : 'main',
       workspace: scopeName,
       bytes: stats.bytes,
@@ -321,7 +324,7 @@ export function apply(ctx, config = {}) {
 
   registerSection(RULES_ANCHOR_SECTION, ANCHOR_ORDER, (context) => {
     try {
-      return build(context).rendered.anchor
+      return settings.tailAnchor ? build(context).rendered.anchor : ''
     } catch (error) {
       warnOnce('anchor', error)
       return ''
@@ -456,7 +459,7 @@ export function apply(ctx, config = {}) {
     } else {
       agent =
         live.find(
-          (entry) => entry?.session?.id === target || entry?.id === target || shortId(entry?.session?.id) === target,
+          (entry) => entry?.session?.id === target || entry?.id === target,
         ) ?? null
       if (agent === null) return { ok: false, reason: 'not-live', sessionId: target }
     }
@@ -481,7 +484,7 @@ export function apply(ctx, config = {}) {
     const built = build({ agent })
     return {
       ok: true,
-      sessionId: shortId(agent.session?.id ?? target),
+      sessionId: agent.session?.id ?? target,
       hasHead: names.includes(RULES_SECTION) && textOf(RULES_SECTION) !== '',
       hasAnchor: names.includes(RULES_ANCHOR_SECTION) && textOf(RULES_ANCHOR_SECTION) !== '',
       sections: names.slice(0, 12),

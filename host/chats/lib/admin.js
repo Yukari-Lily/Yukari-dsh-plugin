@@ -20,7 +20,9 @@ import { createHash } from 'node:crypto'
 import nodeFs from 'node:fs/promises'
 import path from 'node:path'
 import { appError } from '../../shared/http.js'
-import { removeCreatedFiles, removeWorkspaceDirectory } from './cleanup.js'
+import { sessionPresets } from '../../shared/session-preset.js'
+import { canDetach, liveRelease, dropProjection, fileBacked } from './lifecycle.js'
+import { removeCreatedFiles, removeWorkspaceDirectory, unsafeDirectoryReason } from './cleanup.js'
 import { artifactDirectory, isArtifactDirectoryOf, isInside } from './paths.js'
 import { previewOf } from './preview.js'
 
@@ -141,14 +143,17 @@ export function subagentDescendants(headers, roots) {
  * whole directory go.
  * @param fs - filesystem seam.
  * @param target - path to canonicalize.
- * @returns the real path, or the resolved one when it cannot be resolved.
+ * @returns the real path, resolving the nearest existing parent of an absent path.
  */
 export async function canonicalPath(fs, target) {
   if (typeof target !== 'string' || target === '') return null
   try {
     return await fs.realpath(target)
-  } catch {
-    return path.resolve(target)
+  } catch (error) {
+    const absolute = path.resolve(target)
+    const parent = path.dirname(absolute)
+    if (error?.code !== 'ENOENT' || parent === absolute) throw error
+    return path.join(await canonicalPath(fs, parent), path.basename(absolute))
   }
 }
 
@@ -326,9 +331,12 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
     }
   }
 
-  function workspaceList() {
+  function workspaceList(strict = false) {
     const registry = optional('workspaceRegistry')
-    if (registry === undefined || typeof registry.list !== 'function') return []
+    if (typeof registry?.list !== 'function') {
+      if (strict) throw new Error('无法确认已登记的工作区，已保留目录')
+      return []
+    }
     try {
       return registry.list().map((workspace) => ({
         id: String(workspace.id),
@@ -336,7 +344,8 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
         path: String(workspace.path ?? ''),
         sessionIds: Array.isArray(workspace.sessionIds) ? workspace.sessionIds.map(String) : [],
       }))
-    } catch {
+    } catch (error) {
+      if (strict) throw error
       return []
     }
   }
@@ -434,6 +443,7 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
 
     const rows = []
     const agents = optional('agents')
+    const presets = sessionPresets(ctx)
     const pendingTitles = []
     for (const record of records) {
       const header = record.header
@@ -473,7 +483,9 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
         origin: header.origin ?? null,
         parentSession: parents.get(id) ?? null,
         delegationDepth: Number.isInteger(header.delegationDepth) ? header.delegationDepth : 0,
-        agentPreset: header.agentPreset ?? null,
+        agentPreset: presets.display(header, session),
+        deleteBlocked: (item || record.persisted) && !fileBacked(item) ? 'unsupported-store'
+          : live && (!session || !canDetach(store)) ? 'detach-failed' : null,
         directory,
       })
     }
@@ -520,6 +532,7 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
     return {
       generatedAt: new Date().toISOString(),
       root: root(),
+      canDeleteWorkspaceDir: typeof optional('workspaceRegistry')?.list === 'function',
       sessions: rows,
       workspaces,
       totals,
@@ -589,37 +602,6 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
     return Array.isArray(activity) ? activity : []
   }
 
-  /**
-   * Take one loaded chat out of this process before its artifact goes away.
-   *
-   * Flushing first drains what is still buffered, detaching closes the write
-   * handle, and the store then emits `session/disposed` — which is what the
-   * Host's sidebar listens to. Without the detach the next append writes into an
-   * unlinked inode: the message is accepted and gone.
-   * @param id - the Session id.
-   * @param notes - warnings collected for this request.
-   * @returns whether a loaded chat was released.
-   */
-  async function releaseLive(id, notes) {
-    const store = optional('sessions')
-    if (store === undefined || typeof store.get !== 'function') return false
-    const live = store.get(id)
-    if (live === undefined) return false
-    if (typeof store.flush === 'function') {
-      try {
-        await store.flush(live)
-      } catch (error) {
-        // 转录已经写不下去时这里会失败；删除仍要继续，但失败要出现在 warnings 里。
-        notes.push(`会话缓冲区未能写盘（${messageOf(error)}）`)
-      }
-    }
-    if (typeof store.liveEntryFor !== 'function' || typeof store.detachEntered !== 'function') {
-      throw new Error('会话服务未提供 liveEntryFor/detachEntered，无法在删除前分离会话')
-    }
-    store.detachEntered(store.liveEntryFor(live))
-    return true
-  }
-
   /** Tell every connected client that this chat no longer exists. */
   function announceRemoval(id, notes) {
     if (typeof ctx.emit !== 'function') {
@@ -630,17 +612,6 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
       ctx.emit('api-session/removed', id)
     } catch (error) {
       notes.push(`会话移除通知未发出（${messageOf(error)}）`)
-    }
-  }
-
-  /** Drop one session's projection-cache row; it is derived data, so a failure is a warning. */
-  async function dropProjection(id, notes) {
-    const cache = optional('sessionProjectionCache')
-    if (cache === undefined || typeof cache.requireTable !== 'function') return
-    try {
-      await cache.requireTable().delete(id)
-    } catch (error) {
-      notes.push(`投影缓存行未清理（${messageOf(error)}）`)
     }
   }
 
@@ -681,7 +652,7 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
     const records = await query.listSessions()
     const headers = new Map(records.map((record) => [String(record.header.id), record.header]))
     const sessionRoot = root()
-    const workspaces = workspaceList()
+    const workspaces = workspaceList(deleteWorkspaceDir)
 
     // Subagent chats go with their parent; fork branches do not, because
     // `parentSession` on those names a source rather than a parent.
@@ -706,21 +677,27 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
     // 两种写法会让"目录里还有未选中会话"这条判断看到零个。
     const workspaceTarget = workspaceDir === null ? null : await canonicalPath(fs, workspaceDir)
     if (workspaceTarget !== null) {
-      // Removing the folder takes every chat living in it, so refuse when some of
-      // them were not part of this request: the caller can select them and retry.
-      const cwdAliases = new Map()
-      const canonicalCwd = async (cwd) => {
-        if (!cwdAliases.has(cwd)) cwdAliases.set(cwd, await canonicalPath(fs, cwd))
-        return cwdAliases.get(cwd)
+      const reason = unsafeDirectoryReason(workspaceTarget, [sessionRoot])
+      if (reason) throw new Error(`已保留工作区目录（${reason}）`)
+      // Compare complete path segments. A sibling named "project-old" is independent.
+      const paths = new Map()
+      const covered = async (cwd) => {
+        if (!cwd) return false
+        if (!paths.has(cwd)) paths.set(cwd, await canonicalPath(fs, cwd))
+        const relative = path.relative(workspaceTarget, paths.get(cwd))
+        return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)
       }
       let survivors = 0
-      for (const record of records) {
-        const cwd = record.header?.cwd
-        if (typeof cwd !== 'string' || targets.has(String(record.header.id))) continue
-        if (await canonicalCwd(cwd) === workspaceTarget) survivors += 1
+      for (const { header } of records) {
+        if (!targets.has(String(header.id)) && await covered(header.cwd)) survivors++
       }
       if (survivors > 0) {
         throw appError(`该目录中还有 ${survivors} 个未选中的会话，请一并选中后再删除目录`, 'chats-unselected-remain', { count: survivors })
+      }
+      for (const workspace of workspaces) {
+        if (workspace.id !== registered?.id && await covered(workspace.path)) {
+          throw appError('目录中还有其他已登记的工作区，请先单独处理。', 'chats-nested-workspace')
+        }
       }
     }
     // 截断要发生在校验之后：静默少删会留下用户以为已经删掉的会话。
@@ -731,6 +708,12 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
       throw error
     }
 
+    const durable = new Map()
+    if (targets.size && typeof persistence?.list === 'function') {
+      for (const item of await persistence.list()) durable.set(String(item.header.id), item)
+    }
+    const liveIds = new Set(records.filter(record => record.live).map(record => String(record.header.id)))
+    const persisted = new Set(records.filter(record => record.persisted).map(record => String(record.header.id)))
     const deleted = []
     const failed = []
     const notes = []
@@ -753,7 +736,12 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
         failed.push({ id, reason: 'running' })
         continue
       }
-      const directory = directoryOf(header)
+      const item = durable.get(id)
+      if ((item || persisted.has(id)) && !fileBacked(item)) {
+        failed.push({ id, reason: 'unsupported-store' })
+        continue
+      }
+      const directory = item ? path.dirname(item.location.path) : directoryOf(header)
       const info = directory === null ? null : await pathStat(directory)
       if (info !== null && (!isInside(sessionRoot, directory) || !isArtifactDirectoryOf(sessionRoot, directory, id))) {
         failed.push({ id, reason: 'unsafe-path' })
@@ -761,9 +749,28 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
       }
       const store = optional('sessions')
       const session = store !== undefined && typeof store.get === 'function' ? store.get(id) : undefined
-      if (info === null && session === undefined) {
+      if (liveIds.has(id) && !session) {
+        failed.push({ id, reason: 'detach-failed' })
+        continue
+      }
+      if (info === null && (session === undefined || item)) {
         // 既没有工件也不在本进程里，没有可删的东西。
         failed.push({ id, reason: 'no-artifact' })
+        continue
+      }
+      try {
+        if (info !== null) {
+          const rootPath = await canonicalPath(fs, sessionRoot)
+          const artifact = await canonicalPath(fs, directory)
+          if (!info.isDirectory || !isArtifactDirectoryOf(rootPath, artifact, id)) {
+            failed.push({ id, reason: 'unsafe-path' })
+            continue
+          }
+          await fs.access?.(path.dirname(directory), nodeFs.constants.W_OK)
+        }
+        await liveRelease(store, session)()
+      } catch (error) {
+        failed.push({ id, reason: 'detach-failed', detail: messageOf(error) })
         continue
       }
       // The workspace directory goes as a whole below; file-by-file is only for the rest.
@@ -779,13 +786,6 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
         filesDeleted += cleaned.removed
         notes.push(...cleaned.notes)
       }
-      try {
-        await releaseLive(id, notes)
-      } catch (error) {
-        failed.push({ id, reason: 'detach-failed', detail: `会话无法从存储分离：${messageOf(error)}` })
-        continue
-      }
-      await dropProjection(id, notes)
       if (info !== null) {
         try {
           await fs.rm(directory, { recursive: true, force: true, maxRetries: 2 })
@@ -795,6 +795,7 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
         }
         await dropSpill(id, notes)
       }
+      await dropProjection(optional('sessionProjectionCache'), id, notes)
       deleted.push(id)
       if (session !== undefined) removed.add(id)
       titleMemory.delete(id)

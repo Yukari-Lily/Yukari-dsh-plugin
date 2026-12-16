@@ -95,8 +95,8 @@ test('resolving a path refuses to follow a symbolic link outside the root', asyn
 
   const outside = await temporary(t)
   await writeFile(path.join(outside, 'secret.txt'), 'secret')
-  await symlink(path.join(outside, 'secret.txt'), path.join(root, 'leak.txt'))
-  await assert.rejects(resolveInside(root, 'leak.txt'), /符号链接指向工作区外/u)
+  await symlink(outside, path.join(root, 'leak'), process.platform === 'win32' ? 'junction' : 'dir')
+  await assert.rejects(resolveInside(root, 'leak/secret.txt'), /符号链接指向工作区外/u)
 
   await assert.rejects(resolveInside(root, 'missing.txt'), /路径不存在/u)
 })
@@ -190,7 +190,7 @@ test('the archive keeps the executable bit and the file mtime', async (t) => {
   ])
 
   const [executable, text] = centralEntries(response.result())
-  assert.equal(executable.attributes >>> 16, 0o100755)
+  assert.equal(executable.attributes >>> 16, process.platform === 'win32' ? 0o100644 : 0o100755)
   assert.equal(text.attributes >>> 16, 0o100644)
   assert.equal(executable.time, (9 << 11) | (30 << 5) | (14 >> 1), 'the DOS time comes from the mtime')
   assert.equal(executable.date, ((2024 - 1980) << 9) | (5 << 5) | 6, 'the DOS date comes from the mtime')
@@ -218,4 +218,13 @@ test('an independent ZIP implementation accepts the archive', async (t) => {
   // `-t` 会逐条解压并校验 CRC，用的是与这个 writer 完全无关的实现。
   const { stdout } = await run('python3', ['-m', 'zipfile', '-t', archive])
   assert.match(stdout, /Done testing/u)
+})
+
+test('ZIP32 entry and path limits reject before any streaming', async () => {
+  for (const entries of [Array(65535).fill({ name: 'folder/', path: '.' }), [{ name: '中'.repeat(22000), path: '.' }]]) {
+    const sink = collector()
+    await assert.rejects(writeZip(sink, entries), /条目|路径/)
+    assert.equal(sink.result().length, 0)
+    assert.equal(sink.destroyed, false)
+  }
 })

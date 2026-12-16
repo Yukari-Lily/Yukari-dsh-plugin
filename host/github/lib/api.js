@@ -172,6 +172,7 @@ export async function getUser(token, options = {}) {
     throw new GitHubApiError('GitHub 返回的用户信息不完整')
   }
   return {
+    id: Number.isSafeInteger(body.id) && body.id > 0 ? body.id : null,
     login: body.login,
     name: typeof body.name === 'string' ? body.name : '',
     avatarUrl: typeof body.avatar_url === 'string' ? body.avatar_url : '',

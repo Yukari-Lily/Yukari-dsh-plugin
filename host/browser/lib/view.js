@@ -35,24 +35,32 @@ export function scrollbarStyle(dark, zoom) {
 // scripts, DOM nodes or a second, simulated scroll position. The CSS domain
 // can be expensive on complex pages, so subscribe only while installing it.
 export function styleScrollbars(page, css) {
-  if (!css || page.scrollbarCSS === css) return page.styling
-  page.scrollbarCSS = css
+  if (!css || page.scrollbarCSS === css || page.scrollbarTask?.css === css) return page.styling
+  const task = page.scrollbarTask = { css }
+  page.scrollbarCSS = undefined
   const install = async () => {
+    if (task !== page.scrollbarTask) return
     const frameId = page.frameId ?? (await page.send('Page.getFrameTree')).frameTree?.frame?.id
-    if (!frameId) return
+    if (!frameId || task !== page.scrollbarTask) return
     await page.send('DOM.enable')
     try {
       await page.send('CSS.enable')
+      if (task !== page.scrollbarTask) return
       const { styleSheetId } = await page.send('CSS.createStyleSheet', { frameId })
+      if (task !== page.scrollbarTask) return
       await page.send('CSS.setStyleSheetText', { styleSheetId, text: css })
+      if (task === page.scrollbarTask) page.scrollbarCSS = css
     } finally {
       await page.send('CSS.disable').catch(() => {})
       await page.send('DOM.disable').catch(() => {})
     }
   }
-  // A navigation can interrupt installation. Keep the browser usable if
-  // the runtime lacks CSS support and try again on the next document.
-  page.styling = (page.styling ?? Promise.resolve()).then(install).catch(() => {})
+  // Serialize inspector sessions. Navigation invalidates the task even when the frame id is reused.
+  page.styling = (page.styling ?? Promise.resolve()).then(install).catch(() => {}).finally(() => {
+    if (page.scrollbarTask !== task) return
+    page.scrollbarTask = undefined
+    page.scrollbarRetryAt = page.scrollbarCSS ? 0 : Date.now() + 1000
+  })
   return page.styling
 }
 

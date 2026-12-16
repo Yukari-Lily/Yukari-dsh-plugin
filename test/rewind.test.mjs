@@ -223,8 +223,9 @@ test('P1-31: capture refuses symlinks, including one hiding an escape', async ()
   const outside = path.join(base, 'outside')
   await fs.mkdir(outside)
   await fs.writeFile(path.join(outside, 'x.txt'), 'secret')
-  await fs.symlink(path.join(outside, 'x.txt'), path.join(work, 'link.txt'))
-  await fs.symlink(outside, path.join(work, 'linkdir'))
+  if (process.platform === 'win32') await fs.symlink(outside, path.join(work, 'link.txt'), 'junction')
+  else await fs.symlink(path.join(outside, 'x.txt'), path.join(work, 'link.txt'))
+  await fs.symlink(outside, path.join(work, 'linkdir'), process.platform === 'win32' ? 'junction' : 'dir')
 
   assert.deepEqual(await captureFile(store, work, path.join(work, 'link.txt')), { skipped: 'symlink' })
   assert.deepEqual(await captureFile(store, work, path.join(work, 'linkdir', 'x.txt')), { skipped: 'outside-workspace' })
@@ -259,7 +260,8 @@ test('P1-31: restore refuses a target that turned into a symlink after the captu
   await fs.writeFile(file, 'before')
   await captureFile(store, work, file)
   await fs.rm(file)
-  await fs.symlink(outside, file)
+  if (process.platform === 'win32') await fs.symlink(base, file, 'junction')
+  else await fs.symlink(outside, file)
 
   const plan = await planFiles(store, work, 3)
   assert.deepEqual(plan.files, [])
@@ -728,7 +730,7 @@ test('the component mounts against a minimal context', async () => {
   assert.equal(routes[0].path, '/rewind/api')
   assert.equal(typeof routes[0].handler, 'function')
   // 捕获挂在工具真正执行的位置（审批与守卫之后），而不是权限门之前。
-  assert.deepEqual(events, ['tools/execute'])
+  assert.deepEqual(events, ['api-session/removed', 'tools/execute'])
   for (const dispose of disposers) assert.equal(typeof dispose, 'function', 'every effect returns its disposer')
 
   // 真的走一遍路由：没有持久化服务时，读一个不存在的会话得到 404 JSON。
@@ -816,4 +818,107 @@ test('the marker carries the cut start so the client can derive the span', () =>
   const data = markerData({ startSeq: 7, endSeq: 9, shadowed: [7, 8, 9] })
   assert.equal(data.source.kind, MARKER_SOURCE_KIND)
   assert.equal(data.source.start, 7)
+})
+
+function transaction(work, store) {
+  const live = fakeSession('s1', [appended(0), appended(1, 'assistant/message')], { cwd: work })
+  const fsService = fakeHostFs(work)
+  const ctx = fakeCtx({ sessions: { get: () => live }, agents: { get: () => undefined }, fsService, workspaceRoot: work })
+  const request = { sessionId: 's1', seq: 0, restoreFiles: true }
+  return { request, live, fsService, ctx, rewind: createRewind({ ctx, store }) }
+}
+
+test('a preview cannot expand to new paths or overwrite changed contents', async () => {
+  const { work, store } = await storeFixture()
+  const { rewind, request, fsService } = transaction(work, store)
+  const target = path.join(work, 'late.txt')
+  const first = await rewind.plan(request)
+  await captureFile(store, work, target)
+  await fs.writeFile(target, 'new')
+  await assert.rejects(rewind.apply({ ...request, planToken: first.planToken }), { appCode: 'rewind-stale' })
+  const next = await rewind.plan(request)
+  await fs.writeFile(target, 'edited outside the agent')
+  await assert.rejects(rewind.apply({ ...request, planToken: next.planToken }), { appCode: 'rewind-stale' })
+  assert.deepEqual(fsService.calls, [])
+})
+
+test('a missed initial snapshot blocks an intermediate restore', async () => {
+  const { work, store } = await storeFixture()
+  const file = path.join(work, 'large.txt')
+  await fs.writeFile(file, Buffer.alloc(1024 * 1024 + 1))
+  await captureFile(store, work, file, 2)
+  await fs.writeFile(file, 'intermediate')
+  await captureFile(store, work, file, 4)
+  await fs.writeFile(file, 'last')
+  const plan = await planFiles(store, work, 0)
+  assert.deepEqual(plan.files, [])
+  assert.deepEqual(plan.skipped, [{ path: file, reason: 'too-large' }])
+  const result = await store.restore('s1', 0, { workspaceRoot: work, io: testIo() })
+  assert.deepEqual(result.skipped, plan.skipped)
+  assert.equal(await fs.readFile(file, 'utf8'), 'last')
+})
+
+test('only snapshots in the requested range need to be read', async () => {
+  const { root, work } = await storeFixture()
+  const target = path.join(work, 'late.txt')
+  let reads = 0
+  const fake = {
+    ...fs,
+    readdir: async () => Array.from({ length: 5001 }, (_, i) => String(i + 1).padStart(8, '0') + '-aaaaaaaaaaaaaaaa.json'),
+    readFile: async file => {
+      if (!file.endsWith('.json') || file.endsWith('.journal.json')) throw Object.assign(new Error(), { code: 'ENOENT' })
+      reads++
+      return JSON.stringify({ path: target, existed: false, root: work, anchorSeq: 5001 })
+    },
+  }
+  const plan = await planFiles(createSnapshotStore({ root, fs: fake }), work, 5000)
+  assert.equal(reads, 1)
+  assert.deepEqual(plan.files, [{ path: target, action: 'delete' }])
+})
+
+for (const mode of ['continue', 'rollback']) {
+  test('after a marker error the original operation can ' + mode + ' across reload', async () => {
+    const { work, root, store } = await storeFixture()
+    const file = path.join(work, 'saved.txt')
+    await fs.writeFile(file, 'before')
+    await captureFile(store, work, file, 1)
+    await fs.writeFile(file, 'after')
+    const { live, rewind, request, ctx, fsService } = transaction(work, store)
+    const original = live.append
+    live.append = () => { throw new Error('no marker') }
+    const { planToken } = await rewind.plan(request)
+    await assert.rejects(rewind.apply({ ...request, planToken }), /no marker/)
+    assert.equal(await store.forget('s1'), false)
+    assert.equal(await fs.readFile(file, 'utf8'), 'before')
+    live.append = original
+    const reloaded = createRewind({ ctx, store: createSnapshotStore({ root }) })
+    assert.equal((await reloaded.plan(request)).recovery, true)
+    await reloaded.resume({ ...request, mode })
+    assert.equal(await fs.readFile(file, 'utf8'), mode === 'continue' ? 'before' : 'after')
+    assert.equal(fsService.calls.length, mode === 'continue' ? 1 : 2)
+    assert.equal(live.snapshotEvents().length, mode === 'continue' ? 3 : 2)
+    assert.equal(await store.recovery('s1'), null)
+  })
+}
+
+test('flush failure after append only retries persistence, never file writes or a second marker', async t => {
+  const { base, work, store } = await storeFixture()
+  t.after(() => fs.rm(base, { recursive: true, force: true }))
+  const file = path.join(work, 'durable.txt')
+  await fs.writeFile(file, 'before')
+  await captureFile(store, work, file, 1)
+  await fs.writeFile(file, 'after')
+  const { live, rewind, request, ctx, fsService } = transaction(work, store)
+  let fail = true
+  ctx.get('sessions').flush = async () => { if (fail) throw new Error('flush interrupted') }
+  const { planToken } = await rewind.plan(request)
+  await assert.rejects(rewind.apply({ ...request, planToken }), /flush interrupted/)
+  assert.equal((await rewind.plan(request)).marked, true)
+  await assert.rejects(rewind.resume({ ...request, mode: 'rollback' }), /回撤标记/)
+  fail = false
+  const result = await rewind.resume({ ...request, mode: 'continue' })
+  assert.equal(result.cuts.length, 1)
+  assert.equal(live.snapshotEvents().length, 3)
+  assert.equal(fsService.calls.length, 1)
+  assert.equal(await store.recovery('s1'), null)
 })

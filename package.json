@@ -1,6 +1,12 @@
 {
   "name": "yukari-dsh-plugin",
-  "version": "0.9.7",
+  "version": "0.9.8",
+  "scripts": {
+    "build:client": "node scripts/build-client.mjs",
+    "check:client": "node scripts/build-client.mjs --check",
+    "prepack": "npm run build:client",
+    "test": "node --test --test-force-exit --test-timeout=60000 --test-concurrency=4 test/*.test.mjs"
+  },
   "description": "自用插件合集",
   "icon": "./icon.png",
   "author": "YG",

@@ -874,7 +874,7 @@ async function caseSkills() {
   assert.ok(disableButton !== undefined, 'the enabled row offers 停用')
   disableButton.dispatchEvent(new panel.window.MouseEvent('click', { bubbles: true }))
   assert.equal(await panel.waitFor(() => posts.length === 1), true, 'the disable request is sent')
-  assert.deepEqual(posts[0], { key: 'demo-skill', form: 'file' }, 'disabling posts the entry identity')
+  assert.deepEqual(posts[0], { key: 'demo-skill', form: 'file', state: 'enabled' }, 'disabling posts the entry identity')
   // 重新加载落地后，这一行的动作从「停用」换成「启用」，按钮也重新可用。
   const enableButton = () => buttonIn(rows()[0], 'skEnable')
   assert.equal(
@@ -943,10 +943,12 @@ async function casePickerMemoryStale() {
     uiWorkspace: workspace,
     seed: (window) => window.localStorage.setItem(PICKER_KEY, '/workspace/gone'),
   })
-  await assert.rejects(() => panel.picker.listDirectory(undefined), /cannot list/u)
+  assert.equal((await panel.picker.listDirectory(undefined)).home, '/home/node')
   assert.equal(panel.window.localStorage.getItem(PICKER_KEY), null, '记下的目录不在了，清掉记忆')
-  await panel.picker.listDirectory(undefined)
+  const newer = async () => ({ path: '/different' })
+  panel.picker.listDirectory = newer
   await panel.close()
+  assert.equal(panel.picker.listDirectory, newer)
 }
 async function caseImportPreview() {
   const base = {
@@ -1346,7 +1348,58 @@ async function caseRewindHiding() {
   await panel.close()
 }
 
-const cases = [['failure-retry', caseFailureRetry], ['failure-network', caseFailureNetwork], ['tabs', caseTabs], ['keep-alive', caseKeepAlive], ['confirm-focus', caseConfirmFocus], ['chat-counts', caseChatCounts], ['chat-preview', caseChatPreview], ['chat-preview-below', caseChatPreviewBelow], ['chat-preview-tap', caseChatPreviewTap], ['chat-preview-gone', caseChatPreviewGone], ['files-markdown', caseFilesMarkdown], ['probe-note', caseProbeNote], ['restart-watch', caseRestartWatch], ['update-applies', caseUpdateApplies], ['update-unknown-version', caseUpdateUnknownVersion], ['update-restarts', caseUpdateRestarts], ['update-windows', caseUpdateWindows], ['update-error', caseUpdateError], ['update-manual', caseUpdateManual], ['restart-resume', caseRestartResume], ['restart-already-done', caseRestartAlreadyDone], ['runtime-rollback', caseRuntimeRollback], ['rewind-hiding', caseRewindHiding], ['github-signing', caseGithubSigning], ['skills', caseSkills], ['picker-memory', casePickerMemory], ['picker-memory-seeded', casePickerMemorySeeded], ['picker-memory-stale', casePickerMemoryStale], ['import-preview', caseImportPreview], ['sites-links', caseSitesLinks], ['proxy-bypass', caseProxyBypass]]
+async function caseOneRequestPerSource() {
+  for (const initial of ['overview', 'files']) {
+    const seen = new Map()
+    const fixtures = { ...routes, '/rewind/api/state': { ok: true },
+      '/publish/api/list': { ok: true, sites: [] }, '/dshctl/api/state': { ok: true }, '/ssproxy/api/state': { ok: true },
+      '/browser/api/state': { ok: true }, '/rules/api/config': { ok: true }, '/purge/api/config': { ok: true },
+      '/presets/api/state': { ok: true, items: [] }, '/skills/api/state': { ok: true, items: [] }, '/github/api/state': { ok: true },
+    }
+    const panel = mountPanel(Object.fromEntries(Object.entries(fixtures).map(([key, value]) => [key, async () => {
+      seen.set(key, (seen.get(key) ?? 0) + 1)
+      if (key === '/yukari/api/overview') await new Promise(resolve => setTimeout(resolve, 30))
+      return value
+    }])), { seed: w => w.localStorage.setItem('yukari-dsh-plugin:tab', initial) })
+    await panel.renderMain()
+    const expected = initial === 'overview' ? 13 : 4
+    assert.ok(await panel.waitFor(() => seen.size >= expected && panel.container.textContent.includes('v1.0.0')))
+    await panel.tick()
+    assert.equal([...seen.values()].reduce((a, b) => a + b, 0), expected, JSON.stringify([...seen]))
+    await panel.close()
+  }
+}
+
+async function caseNoRewindScans() {
+  const h = React.createElement
+  const Actions = props => h('div', {}, props.extraActions)
+  const Row = props => h('div', {}, props.actions())
+  const entry = { options: { key: 'user' }, component: () => h(Row, { actions: () => h(Actions) }) }
+  let calls = 0, scans = 0
+  const panel = mountPanel({
+    '/rewind/api/state': { ok: true },
+    '/rewind/api/cuts': () => { calls++; return { ok: true, cuts: [] } },
+  }, { chatNodes: [entry] })
+  const scope = panel.window.document.createElement('div')
+  scope.setAttribute('data-conversation-session', 'test')
+  panel.window.document.body.appendChild(scope)
+  const root = ReactDOMClient.createRoot(scope)
+  const query = scope.querySelectorAll.bind(scope)
+  scope.querySelectorAll = selector => {
+    if (selector === '[data-chat-flow-key]') scans++
+    return query(selector)
+  }
+  root.render(Array.from({ length: 100 }, (_, seq) => h('div', { key: seq, 'data-chat-flow-key': seq },
+    h(entry.component, { node: { data: { seq, content: [{ type: 'text', text: 'Hello' }] } }, inputActions: {} }))))
+  assert.ok(await panel.waitFor(() => query('[data-yk-rewind]').length === 100 && calls > 0))
+  await panel.tick()
+  assert.equal(calls, 1)
+  assert.equal(scans, 0)
+  root.unmount()
+  await panel.close()
+}
+
+const cases = [['summary-requests', caseOneRequestPerSource], ['no-rewind-scans', caseNoRewindScans], ['failure-retry', caseFailureRetry], ['failure-network', caseFailureNetwork], ['tabs', caseTabs], ['keep-alive', caseKeepAlive], ['confirm-focus', caseConfirmFocus], ['chat-counts', caseChatCounts], ['chat-preview', caseChatPreview], ['chat-preview-below', caseChatPreviewBelow], ['chat-preview-tap', caseChatPreviewTap], ['chat-preview-gone', caseChatPreviewGone], ['files-markdown', caseFilesMarkdown], ['probe-note', caseProbeNote], ['restart-watch', caseRestartWatch], ['update-applies', caseUpdateApplies], ['update-unknown-version', caseUpdateUnknownVersion], ['update-restarts', caseUpdateRestarts], ['update-windows', caseUpdateWindows], ['update-error', caseUpdateError], ['update-manual', caseUpdateManual], ['restart-resume', caseRestartResume], ['restart-already-done', caseRestartAlreadyDone], ['runtime-rollback', caseRuntimeRollback], ['rewind-hiding', caseRewindHiding], ['github-signing', caseGithubSigning], ['skills', caseSkills], ['picker-memory', casePickerMemory], ['picker-memory-seeded', casePickerMemorySeeded], ['picker-memory-stale', casePickerMemoryStale], ['import-preview', caseImportPreview], ['sites-links', caseSitesLinks], ['proxy-bypass', caseProxyBypass]]
 for (const [name, run] of cases) {
   await run()
   process.stdout.write(`ok ${name}\n`)

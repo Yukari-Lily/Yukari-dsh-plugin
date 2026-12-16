@@ -240,7 +240,7 @@ test('a folder delete is refused while chats in it were not selected', async (t)
 test('the folder guard compares real paths, so a symlinked cwd still counts as selected elsewhere', async (t) => {
   const f = await fixture(t)
   const link = path.join(f.tmp, 'ws-link')
-  await fs.symlink(f.ws, link, 'dir')
+  await fs.symlink(f.ws, link, process.platform === 'win32' ? 'junction' : 'dir')
   // 未选中的会话用符号链接写法登记 cwd；字符串比较会把它算成不在这个目录里。
   const other = { id: 'session-other', cwd: link, createdAt: Date.now() }
   const ctx = {
@@ -468,4 +468,35 @@ test('a composition without the registry says so instead of pretending to archiv
   const snapshot = await admin.snapshot()
   assert.equal(snapshot.canArchive, false)
   await assert.rejects(admin.setArchived({ id: 's1', archived: true }), /未提供归档能力/)
+})
+
+test('a nested chat or independent child workspace prevents every destructive step', async t => {
+  const f = await fixture(t, { live: ['session-123'] })
+  const child = { id: 'nested', cwd: path.join(f.ws, 'src') }
+  const request = { ids: [f.header.id], workspaceId: 'ws-1', deleteWorkspaceDir: true }
+  f.sessionQuery.listSessions = async () => [{ header: f.header }, { header: child }]
+  await assert.rejects(f.admin.remove(request), /未选中/)
+  child.cwd = f.ws + '-sibling'
+  f.registry.workspaces.push({ id: 'sub', path: path.join(f.ws, 'src') })
+  await assert.rejects(f.admin.remove(request), /工作区/)
+  assert.deepEqual(f.calls, [])
+  assert.equal(await exists(f.created), true)
+  f.registry.workspaces.pop()
+  assert.equal((await f.admin.remove(request)).workspaceDirDeleted, true)
+})
+
+test('an unsupported durable store or failed detach never erases created files', async t => {
+  const f = await fixture(t, { live: ['session-123'] })
+  const request = { ids: [f.header.id], deleteFiles: true }
+  const list = f.persistence.list
+  f.persistence.list = async () => [{ header: f.header, revision: 'shared:2' }]
+  const attempt = await f.admin.remove(request)
+  assert.equal(attempt.failed[0].reason, 'unsupported-store')
+  assert.equal(attempt.state.sessions.length, 1)
+  assert.deepEqual(f.calls, [])
+  f.persistence.list = list
+  f.ctx.sessions.detachEntered = () => { throw new Error('in use') }
+  assert.equal((await f.admin.remove(request)).failed[0].reason, 'detach-failed')
+  assert.equal(await exists(f.created), true)
+  assert.equal(await exists(f.artifact), true)
 })

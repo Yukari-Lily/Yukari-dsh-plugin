@@ -18,6 +18,7 @@
  */
 import path from 'node:path'
 import { markMounted } from '../shared/mounted.js'
+import { sessionPresets } from '../shared/session-preset.js'
 import { resolveDshHome } from '../shared/home.js'
 import { legacySibling, migratePath } from '../shared/migrate.js'
 import { appError, guardRoute, messageOf, readJsonBody, sendJson } from '../shared/http.js'
@@ -38,27 +39,6 @@ export const API_PATH = '/presets/api'
 
 /** Services this component needs. */
 export const inject = ['agentPresets', 'sessionPersistence', 'webServer', 'connection']
-
-/**
- * How many stored sessions name this preset.
- *
- * Deleting the preset leaves those sessions pointing at an id the registry no
- * longer resolves, which makes them fail to open — so the reference check runs
- * before the entry is released. A Host without the persistence service (tests,
- * headless profiles) has nothing to check and reports zero.
- * @param ctx - plugin context.
- * @param id - preset id.
- */
-async function sessionsUsing(ctx, id) {
-  const persistence = ctx.sessionPersistence
-  if (persistence === undefined || typeof persistence.list !== 'function') return 0
-  const items = await persistence.list()
-  let count = 0
-  for (const item of Array.isArray(items) ? items : []) {
-    if (String(item?.header?.agentPreset ?? '') === id) count += 1
-  }
-  return count
-}
 
 /** A composition this large is already unreasonable; refuse it before parsing. */
 const MAX_BODY = 512 * 1024
@@ -125,6 +105,13 @@ export async function apply(ctx) {
     for (let attempt = 0; attempt < REGISTER_ATTEMPTS; attempt += 1) {
       try {
         const release = await ctx.agentPresets.register(definition)
+        try {
+          const row = (await ctx.agentPresets.list()).find(item => item.id === entry.id)
+          if (row?.broken) throw new Error(`预设未能加载：${row.broken}`)
+        } catch (error) {
+          await release?.()
+          throw error
+        }
         releases.set(entry.id, release)
         conflicts.delete(entry.id)
         return
@@ -350,9 +337,9 @@ export async function apply(ctx) {
     if (ctx.agentPresets.defaultId === id) {
       throw appError('该预设为当前默认；请先在「设置 → 智能体预设」中将默认切换到其他模式后再删除。', 'preset-default')
     }
-    const inUse = await sessionsUsing(ctx, id)
+    const inUse = await sessionPresets(ctx).count(id)
     if (inUse > 0) {
-      const error = new Error(`仍有 ${inUse} 个会话使用该预设，请先将这些会话切换到其他预设后再删除。`)
+      const error = new Error(`仍有 ${inUse} 个会话使用该预设，已保留预设。`)
       error.appCode = 'preset-in-use'
       error.params = { count: inUse }
       throw error

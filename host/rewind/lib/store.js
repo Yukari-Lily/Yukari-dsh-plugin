@@ -30,7 +30,12 @@ export const MAX_ENTRIES = 5000
 const PRUNE_INTERVAL_MS = 10 * 60 * 1000
 
 /** 快照文件名：八位锚点序号 + 路径摘要。journal、跳过记录与救援副本都不匹配它。 */
-const ENTRY_FILE = /^\d{8}-[0-9a-f]{16}\.json$/
+const isEntry = name => /^\d{8,}-[0-9a-f]{16}\.json$/.test(name)
+const isJournal = name => /^restore-\d{8,}\.journal\.json$/.test(name)
+const anchorOf = name => Number(name.slice(0, name.indexOf('-')))
+const hash = bytes => createHash('sha256').update(bytes).digest('hex')
+const conflict = (message, appCode) => Object.assign(new Error(message), { status: 409, appCode })
+const stale = () => conflict('文件或快照已变化，请重新预览。', 'rewind-stale')
 
 /** 救援副本目录与跳过记录的名字。 */
 const RESCUE_DIR = 'rescue'
@@ -48,8 +53,12 @@ const journalName = (targetSeq) => `restore-${String(targetSeq).padStart(8, '0')
 /** 写一个文件并原子替换目标：先写同目录下的临时名，再 rename。 */
 async function writeAtomic(fs, file, text, mode) {
   const temp = `${file}.${process.pid}.${randomUUID()}.tmp`
-  await fs.writeFile(temp, text, { mode })
-  await fs.rename(temp, file)
+  try {
+    await fs.writeFile(temp, text, { mode })
+    await fs.rename(temp, file)
+  } finally {
+    await fs.rm(temp, { force: true }).catch(() => {})
+  }
 }
 
 /**
@@ -100,7 +109,7 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
   async function readEntry(file) {
     try {
       const parsed = JSON.parse(await fs.readFile(file, 'utf8'))
-      if (typeof parsed?.path !== 'string' || !path.isAbsolute(parsed.path)) return null
+      if (typeof parsed?.path !== 'string' || !path.isAbsolute(parsed.path) || typeof parsed.existed !== 'boolean') return null
       return {
         path: path.resolve(parsed.path),
         root: typeof parsed.root === 'string' && path.isAbsolute(parsed.root) ? path.resolve(parsed.root) : null,
@@ -176,6 +185,7 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
         const info = await fs.stat(target)
         if (info.size > MAX_SNAPSHOT_BYTES) return recordSkip(id, anchorSeq, target, 'too-large')
         bytes = await fs.readFile(target)
+        if (bytes.length > MAX_SNAPSHOT_BYTES) return recordSkip(id, anchorSeq, target, 'too-large')
       } catch (error) {
         if (error?.code !== 'ENOENT') return recordSkip(id, anchorSeq, target, 'unreadable')
       }
@@ -190,7 +200,7 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
       data: bytes === null ? null : bytes.toString('base64'),
     }
     await writeAtomic(fs, path.join(dir, entryName(anchorSeq, target)), JSON.stringify(entry), 0o600)
-    await prune(id)
+    await prune(id).catch(() => {})
     return { stored: true, existed: bytes !== null }
   }
 
@@ -221,109 +231,125 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
     return { dropped }
   }
 
-  /** 一个会话的全部快照，按锚点序号升序。 */
-  async function entries(sessionId) {
-    const dir = sessionDir(sessionId)
-    let names = []
-    try {
-      names = await fs.readdir(dir)
-    } catch (error) {
-      if (error?.code === 'ENOENT') return []
-      throw error
-    }
+  /** Filenames are the anchor/path index. Filter by range before opening snapshot payloads. */
+  async function namesOf(id) {
+    try { return await fs.readdir(sessionDir(id)) }
+    catch (error) { if (error.code === 'ENOENT') return []; throw error }
+  }
+
+  async function entries(id) {
     const found = []
-    for (const name of names) {
-      if (!ENTRY_FILE.test(name)) continue
-      const file = path.join(dir, name)
+    for (const name of (await namesOf(id)).filter(isEntry).sort()) {
+      const file = path.join(sessionDir(id), name)
       const entry = await readEntry(file)
-      if (entry !== null && Number.isSafeInteger(entry.anchorSeq)) found.push({ ...entry, file })
+      if (entry) found.push({ ...entry, file })
     }
-    found.sort((left, right) => left.anchorSeq - right.anchorSeq)
-    return found.slice(0, MAX_ENTRIES)
+    return found
   }
 
-  /** 读取记下的跳过原因。 */
-  async function skipRecords(sessionId) {
-    let text = ''
+  async function skipRecords(id) {
     try {
-      text = await fs.readFile(path.join(sessionDir(sessionId), SKIP_FILE), 'utf8')
+      const text = await fs.readFile(path.join(sessionDir(id), SKIP_FILE), 'utf8')
+      return text.split('\n').filter(Boolean).map(line => JSON.parse(line))
     } catch (error) {
-      if (error?.code === 'ENOENT') return []
+      if (error.code === 'ENOENT') return []
       throw error
     }
-    const records = []
-    for (const line of text.split('\n')) {
-      if (line === '') continue
-      try {
-        const parsed = JSON.parse(line)
-        if (typeof parsed?.path === 'string' && Number.isSafeInteger(parsed.anchorSeq) && typeof parsed.reason === 'string') {
-          records.push(parsed)
-        }
-      } catch {
-        // 半行（写到一半被中断）不影响其它记录。
-      }
-    }
-    return records
   }
 
-  /** 回撤点之后每个路径的第一份快照：那正是它在回撤点上的原样。 */
-  function firstAfter(all, targetSeq) {
+  // Only version files that the host can restore losslessly, including on rollback.
+  async function currentFile(target, root) {
+    const checked = await inspect(target, root)
+    if (!checked.ok) return checked
+    if (!checked.exists) return { ...checked, hash: null, bytes: null }
+    try {
+      if ((await fs.stat(target)).size > MAX_SNAPSHOT_BYTES) return { reason: 'too-large' }
+      const bytes = await fs.readFile(target)
+      if (bytes.length > MAX_SNAPSHOT_BYTES) return { reason: 'too-large' }
+      if (textOf(bytes) === null) return { reason: 'not-text' }
+      return { ...checked, hash: hash(bytes), bytes }
+    } catch { return { reason: 'unreadable' } }
+  }
+
+  async function prepare(id, seq, workspaceRoot) {
+    const names = (await namesOf(id)).filter(name => isEntry(name) && anchorOf(name) > seq)
+      .sort((a, b) => anchorOf(a) - anchorOf(b) || a.localeCompare(b))
+    const skips = (await skipRecords(id)).filter(record => record.anchorSeq > seq)
     const first = new Map()
-    const duplicates = []
-    for (const entry of all) {
-      if (entry.anchorSeq <= targetSeq) continue
-      if (!first.has(entry.path)) first.set(entry.path, entry)
-      else duplicates.push(entry.path)
+    const duplicates = new Set()
+    for (const record of skips) {
+      const key = digest(record.path)
+      if (!first.has(key) || record.anchorSeq < first.get(key).anchorSeq) first.set(key, record)
     }
-    return { first, duplicates }
-  }
-
-  /**
-   * 算回撤到 `targetSeq` 时要动哪些文件。
-   * @returns `{ files: [{ path, action }], skipped: [{ path, reason }], duplicates }`。
-   */
-  async function planRestore(sessionId, targetSeq, { workspaceRoot } = {}) {
-    const id = assertSessionId(sessionId)
-    const all = await entries(id)
-    const { first, duplicates } = firstAfter(all, targetSeq)
-    const files = []
-    const skipped = []
-    for (const [target, entry] of first) {
-      const checked = await inspect(target, workspaceRoot ?? entry.root)
-      if (!checked.ok) {
-        skipped.push({ path: target, reason: checked.reason })
+    for (const name of names) {
+      const key = name.slice(-21, -5)
+      const anchorSeq = anchorOf(name)
+      if (!first.has(key) || anchorSeq < first.get(key).anchorSeq) first.set(key, { name, anchorSeq })
+      else duplicates.add(key)
+    }
+    if (first.size > MAX_ENTRIES) throw conflict(`涉及超过 ${MAX_ENTRIES} 个文件，请选择更近的消息。已取消本次回撤。`)
+    const items = [], skipped = [], repeated = []
+    for (const [key, record] of first) {
+      if (!record.name) {
+        skipped.push({ path: record.path, reason: record.reason })
         continue
       }
-      if (entry.existed && (entry.data === null || textOf(Buffer.from(entry.data, 'base64')) === null)) {
+      const entry = await readEntry(path.join(sessionDir(id), record.name))
+      if (!entry || entry.anchorSeq !== record.anchorSeq) throw conflict('快照无法读取，已停止回撤。')
+      const target = entry.path
+      if (duplicates.has(key)) repeated.push(target)
+      const root = workspaceRoot ?? entry.root
+      const current = await currentFile(target, root)
+      if (!current.ok) {
+        skipped.push({ path: target, reason: current.reason })
+        continue
+      }
+      const bytes = entry.existed && entry.data !== null ? Buffer.from(entry.data, 'base64') : null
+      if (entry.existed && (!bytes || textOf(bytes) === null)) {
         skipped.push({ path: target, reason: 'not-text' })
         continue
       }
-      files.push({ path: target, action: entry.existed ? 'write' : 'delete' })
+      items.push({
+        path: target, root, real: current.real, action: entry.existed ? 'write' : 'delete',
+        source: record.name, before: current.hash, after: bytes ? hash(bytes) : null,
+      })
     }
-    const seen = new Set(files.map((file) => file.path))
-    for (const record of await skipRecords(id)) {
-      if (record.anchorSeq <= targetSeq) continue
-      if (first.has(record.path) || seen.has(record.path)) continue
-      seen.add(record.path)
-      skipped.push({ path: record.path, reason: record.reason })
-    }
-    files.sort((left, right) => (left.path < right.path ? -1 : 1))
-    return { files, skipped, duplicates: [...new Set(duplicates)] }
+    items.sort((a, b) => a.path.localeCompare(b.path))
+    const revision = hash(JSON.stringify([workspaceRoot, names, items, skipped]))
+    return { items, names, skips, skipped, duplicates: repeated, revision }
   }
 
-  /** 读一份 journal；不存在返回 null。 */
-  async function readJournal(sessionId, targetSeq) {
+  async function planRestore(sessionId, targetSeq, { workspaceRoot } = {}) {
+    const id = assertSessionId(sessionId)
+    const journal = await activeJournal(id, targetSeq)
+    const plan = journal ?? await prepare(id, targetSeq, workspaceRoot)
+    return {
+      files: plan.items.map(({ path, action }) => ({ path, action })),
+      skipped: plan.skipped ?? [], duplicates: plan.duplicates ?? [], revision: plan.revision,
+      recovery: journal !== null, rollbackOnly: journal?.version === 1,
+    }
+  }
+
+  async function readJournal(id, seq) {
     try {
-      const parsed = JSON.parse(await fs.readFile(journalPath(sessionId, targetSeq), 'utf8'))
-      if (parsed?.version !== 1 || !Array.isArray(parsed.items)) return null
-      return parsed
-    } catch {
-      return null
+      const data = JSON.parse(await fs.readFile(journalPath(id, seq), 'utf8'))
+      if (![1, 2].includes(data?.version) || data.sessionId !== id || data.targetSeq !== seq || !Array.isArray(data.items)) {
+        throw conflict('还原记录不完整，已停止操作。')
+      }
+      return data
+    } catch (error) {
+      if (error.code === 'ENOENT') return null
+      throw error
     }
   }
 
-  const writeJournal = (sessionId, journal) =>
-    writeAtomic(fs, journalPath(sessionId, journal.targetSeq), JSON.stringify(journal), 0o600)
+  async function activeJournal(id, seq) {
+    const data = await readJournal(id, seq)
+    return !data || data.status === 'rolled-back' ? null : data
+  }
+
+  const writeJournal = (id, journal) =>
+    writeAtomic(fs, journalPath(id, journal.targetSeq), JSON.stringify(journal), 0o600)
 
   /** 救援副本按回撤点分组，互不覆盖。 */
   const rescueDir = (sessionId, targetSeq) => path.join(sessionDir(sessionId), RESCUE_DIR, String(targetSeq).padStart(8, '0'))
@@ -334,193 +360,188 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
     return relative === '' || path.isAbsolute(relative) || relative.startsWith('..') ? digest(target) : relative
   }
 
-  /**
-   * 写回之前先把目标当前的内容复制到快照目录。回滚靠它。
-   * @returns 相对救援目录的路径，或 null（目标当前不存在/不是普通文件）。
-   */
-  async function takeRescue(sessionId, targetSeq, item) {
-    let info
-    try {
-      info = await fs.lstat(item.path)
-    } catch (error) {
-      if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') throw error
-      return null
-    }
-    if (!info.isFile()) return null
-    const bytes = await fs.readFile(item.path)
+  async function stage(id, seq, item, current) {
+    if (current.bytes === null) return null
     const relative = rescueName(item.path, item.root)
-    const file = path.join(rescueDir(sessionId, targetSeq), relative)
+    const file = path.join(rescueDir(id, seq), relative)
     await fs.mkdir(path.dirname(file), { recursive: true })
-    await writeAtomic(fs, file, bytes, 0o600)
+    await writeAtomic(fs, file, current.bytes, 0o600)
     return relative
   }
 
-  /**
-   * 执行（或继续）一次还原。
-   * @param sessionId - 会话 id。
-   * @param targetSeq - 回撤到的序号。
-   * @param options - 工作区、宿主写入通道 `{ write, remove }`、取消信号。
-   * @returns `{ restored, deleted, skipped, failed, notes, journal }`。
-   */
-  async function restore(sessionId, targetSeq, { workspaceRoot, io, signal } = {}) {
+  async function restoreItem(id, journal, item, io, signal) {
+    const current = await currentFile(item.path, item.root)
+    if (!current.ok || current.real !== item.real) throw stale()
+    if (item.status !== 'pending' && current.hash === item.after) return
+    if (item.status === 'done' || current.hash !== item.before) throw stale()
+    if (!isEntry(item.source)) throw stale()
+    const entry = await readEntry(path.join(sessionDir(id), item.source))
+    if (!entry || entry.path !== item.path || entry.existed !== (item.action === 'write')) throw stale()
+    const bytes = entry.existed ? Buffer.from(entry.data, 'base64') : null
+    if ((bytes === null ? null : hash(bytes)) !== item.after) throw stale()
+    if (item.rescue === undefined) item.rescue = await stage(id, journal.targetSeq, item, current)
+    item.status = 'writing'
+    await writeJournal(id, journal)
+    if (bytes === null) await io.remove(item.path, signal)
+    else await io.write(item.path, bytes, signal)
+  }
+
+  /** Clean only the confirmed records. A later turn may already have its own snapshots. */
+  async function finish(id, seq) {
+    const journal = await activeJournal(id, seq)
+    if (!journal || !['files-ready', 'committed'].includes(journal.status)) return
+    journal.status = 'committed'
+    await writeJournal(id, journal)
+    const dir = sessionDir(id)
+    for (const name of journal.names) {
+      if (isEntry(name)) await fs.rm(path.join(dir, name), { force: true })
+    }
+    if (journal.skips.length) {
+      const used = new Set(journal.skips.map(record => JSON.stringify(record)))
+      const keep = (await skipRecords(id)).map(record => JSON.stringify(record)).filter(line => !used.has(line))
+      await writeAtomic(fs, path.join(dir, SKIP_FILE), keep.length ? keep.join('\n') + '\n' : '', 0o600)
+    }
+    await fs.rm(rescueDir(id, seq), { recursive: true, force: true })
+    await fs.rm(journalPath(id, seq), { force: true })
+  }
+
+  /** The caller commits the chat marker before we can discard a single rescue copy. */
+  async function restore(sessionId, targetSeq, { workspaceRoot, io, signal, expected, resume, commit, identity } = {}) {
     const id = assertSessionId(sessionId)
-    if (io === undefined || typeof io.write !== 'function' || typeof io.remove !== 'function') {
-      throw new Error('宿主文件系统不可用，无法还原文件。')
+    if (typeof io?.write !== 'function' || typeof io?.remove !== 'function') throw conflict('宿主文件系统不可用，无法还原文件。')
+    let journal = await activeJournal(id, targetSeq)
+    if (resume && !journal) throw conflict('没有等待继续的还原记录。')
+    if (journal && (journal.version !== 2 || journal.identity !== identity || expected !== undefined)) {
+      throw conflict('存在未完成的还原，请先继续或回滚。', 'rewind-recovery')
     }
-    const all = await entries(id)
-    const { first } = firstAfter(all, targetSeq)
-    const items = []
-    const skipped = []
-    for (const [target, entry] of first) {
-      const checked = await inspect(target, workspaceRoot ?? entry.root)
-      if (!checked.ok) {
-        skipped.push({ path: target, reason: checked.reason })
-        continue
+    if (!journal) {
+      const plan = await prepare(id, targetSeq, workspaceRoot)
+      if (expected !== undefined && expected !== plan.revision) throw stale()
+      if (!plan.names.length && !plan.skips.length) {
+        await commit?.()
+        return { restored: 0, deleted: 0, skipped: [], failed: [], notes: [], journal: null }
       }
-      if (entry.existed && (entry.data === null || textOf(Buffer.from(entry.data, 'base64')) === null)) {
-        skipped.push({ path: target, reason: 'not-text' })
-        continue
-      }
-      items.push({ path: target, action: entry.existed ? 'write' : 'delete', root: path.resolve(workspaceRoot ?? entry.root) })
-    }
-    let journal = await readJournal(id, targetSeq)
-    if (journal === null && items.length === 0) {
-      // 没有要动的文件（这次会话根本没写过文件，或全都被跳过了）：不落 journal。
-      // 会话的快照目录只由捕获创建，这里凭空写一份会 ENOENT，把一次本来无事可做的
-      // 回撤变成 500。
-      return { restored: 0, deleted: 0, skipped, failed: [], notes: [], journal: null }
-    }
-    if (journal === null) {
-      journal = { version: 1, sessionId: id, targetSeq, startedAt: now(), status: 'running', items: items.map(pending) }
+      journal = { ...plan, version: 2, sessionId: id, targetSeq, identity, startedAt: now(), status: 'running' }
+      for (const item of journal.items) item.status = 'pending'
     } else {
-      journal.items = mergeItems(journal.items, items)
-      journal.status = 'running'
+      if (journal.status === 'committed') throw conflict('回撤已完成，请刷新会话。')
+      if (journal.items.some(item => workspaceRoot && item.root !== workspaceRoot)) throw stale()
+      // Never expand a retry to include files created after the failed transaction.
+      const names = new Set(journal.names)
+      if ((await namesOf(id)).some(name => isEntry(name) && anchorOf(name) > targetSeq && !names.has(name))) throw stale()
     }
     await writeJournal(id, journal)
     const failed = []
     for (const item of journal.items) {
-      if (item.status === 'done' || item.status === 'skipped') continue
       try {
-        if (typeof item.rescue !== 'string') {
-          item.rescue = await takeRescue(id, targetSeq, item)
-          await writeJournal(id, journal)
-        }
-        const entry = first.get(item.path)
-        if (item.action === 'write') {
-          const bytes = Buffer.from(entry.data, 'base64')
-          await io.write(item.path, bytes, signal)
-        } else {
-          await io.remove(item.path, signal)
-        }
+        await restoreItem(id, journal, item, io, signal)
         item.status = 'done'
         delete item.reason
       } catch (error) {
-        item.status = 'failed'
         item.reason = error instanceof Error ? error.message : String(error)
         failed.push({ path: item.path, reason: item.reason })
       }
       await writeJournal(id, journal)
     }
-    const done = journal.items.filter((item) => item.status === 'done')
-    const restored = done.filter((item) => item.action === 'write').length
-    const deleted = done.filter((item) => item.action === 'delete').length
-    if (failed.length > 0) {
-      // 失败时快照、救援副本与 journal 全留着，调用方可以继续或回滚。
-      journal.status = 'failed'
-      journal.updatedAt = now()
-      await writeJournal(id, journal)
-      return {
-        restored,
-        deleted,
-        skipped,
-        failed,
-        notes: failed.map((item) => `还原失败 ${item.path}：${item.reason}`),
-        journal: journalPath(id, targetSeq),
-      }
+    const done = journal.items.filter(item => item.status === 'done')
+    const restored = done.filter(item => item.action === 'write').length
+    const result = {
+      restored, deleted: done.length - restored, skipped: journal.skipped, failed,
+      notes: failed.map(item => `还原失败 ${item.path}：${item.reason}`), journal: journalPath(id, targetSeq),
     }
-    journal.status = 'complete'
-    journal.updatedAt = now()
+    journal.status = failed.length ? 'failed' : 'files-ready'
     await writeJournal(id, journal)
-    for (const entry of all) {
-      if (entry.anchorSeq > targetSeq) await fs.rm(entry.file, { force: true })
-    }
-    await fs.rm(rescueDir(id, targetSeq), { recursive: true, force: true })
-    await fs.rm(journalPath(id, targetSeq), { force: true })
-    return { restored, deleted, skipped, failed: [], notes: [], journal: null }
+    if (failed.length) return result
+    await commit?.()
+    await finish(id, targetSeq)
+    return { ...result, journal: null }
   }
 
-  /**
-   * 回滚一次失败的还原：把已经写下去的内容换回还原前的样子。
-   *
-   * 只动有救援副本或确实已完成的条目；失败的条目保持原样，因为它们可能根本没写进去。
-   * journal 与快照保留，方便事后核对。
-   * @returns `{ reverted, failed }`。
-   */
-  async function rollback(sessionId, targetSeq, { io, signal } = {}) {
+  async function rollback(sessionId, targetSeq, { workspaceRoot, io, signal } = {}) {
     const id = assertSessionId(sessionId)
-    if (io === undefined || typeof io.write !== 'function' || typeof io.remove !== 'function') {
-      throw new Error('宿主文件系统不可用，无法回滚。')
-    }
-    const journal = await readJournal(id, targetSeq)
-    if (journal === null) throw new Error('没有可回滚的还原记录。')
+    const journal = await activeJournal(id, targetSeq)
+    if (!journal || journal.status === 'committed') throw conflict('没有可回滚的还原记录。')
     const failed = []
     let reverted = 0
     for (const item of journal.items) {
-      if (item.status !== 'done' && item.status !== 'failed') continue
+      if (!['done', 'writing', 'failed'].includes(item.status)) continue
       try {
+        const root = workspaceRoot ?? item.root
+        const current = await currentFile(item.path, root)
+        if (!current.ok || item.root !== root || (item.real && item.real !== current.real)) throw stale()
+        if (journal.version === 2 && current.hash === item.before) {
+          item.status = 'rolled-back'
+          continue
+        }
+        if (journal.version === 2 && current.hash !== item.after) throw stale()
         if (typeof item.rescue === 'string') {
-          const file = path.join(rescueDir(id, targetSeq), item.rescue)
-          await io.write(item.path, await fs.readFile(file), signal)
-          reverted += 1
-        } else if (item.status === 'done' && item.action === 'write') {
-          // 还原前这里没有文件：撤掉刚刚写出来的那份。
+          if (item.rescue !== rescueName(item.path, root)) throw stale()
+          const bytes = await fs.readFile(path.join(rescueDir(id, targetSeq), item.rescue))
+          if (journal.version === 2 && hash(bytes) !== item.before) throw stale()
+          await io.write(item.path, bytes, signal)
+          reverted++
+        } else if (item.action === 'write' && (journal.version === 2 || item.status === 'done')) {
           await io.remove(item.path, signal)
-          reverted += 1
+          reverted++
         }
         item.status = 'rolled-back'
         delete item.reason
       } catch (error) {
-        item.status = 'failed'
         item.reason = error instanceof Error ? error.message : String(error)
         failed.push({ path: item.path, reason: item.reason })
       }
+      await writeJournal(id, journal)
     }
-    journal.status = failed.length === 0 ? 'rolled-back' : 'failed'
-    journal.updatedAt = now()
+    journal.status = failed.length ? 'rollback-failed' : 'rolled-back'
     await writeJournal(id, journal)
     return { reverted, failed }
   }
 
-  /** 按天数清理一个会话的快照，十分钟最多扫一次。 */
-  async function prune(sessionId) {
+  // A pending transaction owns its sources and rescue copies until the user resolves it.
+  async function recovery(id) {
+    for (const name of (await namesOf(id)).filter(isJournal)) {
+      const seq = Number(name.slice(8, -13))
+      const journal = await activeJournal(id, seq)
+      if (journal) return journal
+    }
+    return null
+  }
+
+  async function forget(id) {
+    const dir = sessionDir(id)
+    lastPrune.delete(id)
+    if (await recovery(id)) return false
+    await fs.rm(dir, { recursive: true, force: true })
+    return true
+  }
+
+  async function prune(id) {
     const stamp = now()
-    if (stamp - (lastPrune.get(sessionId) ?? 0) < PRUNE_INTERVAL_MS) return
-    lastPrune.set(sessionId, stamp)
-    const dir = sessionDir(sessionId)
-    let names = []
-    try {
-      names = await fs.readdir(dir)
-    } catch {
-      return
-    }
-    for (const name of names) {
+    if (lastPrune.has(id) && stamp - lastPrune.get(id) < PRUNE_INTERVAL_MS) return
+    lastPrune.set(id, stamp)
+    if (lastPrune.size > 1024) lastPrune.delete(lastPrune.keys().next().value)
+    const dir = sessionDir(id)
+    if (await recovery(id)) return
+    for (const name of await namesOf(id)) {
+      if (!isEntry(name) && !isJournal(name) && name !== SKIP_FILE) continue
       const file = path.join(dir, name)
-      try {
-        if (name === RESCUE_DIR) {
-          for (const group of await fs.readdir(file)) {
-            const groupFile = path.join(file, group)
-            const info = await fs.stat(groupFile)
-            if (stamp - info.mtimeMs > MAX_AGE_MS) await fs.rm(groupFile, { recursive: true, force: true })
-          }
-          continue
-        }
-        if (!name.endsWith('.json') && name !== SKIP_FILE) continue
-        const info = await fs.stat(file)
-        if (stamp - info.mtimeMs > MAX_AGE_MS) await fs.rm(file, { force: true })
-      } catch {
-        /* 已经在别处被删掉了 */
+      const info = await fs.lstat(file).catch(() => null)
+      if (!info?.isFile() || stamp - info.mtimeMs <= MAX_AGE_MS) continue
+      if (isJournal(name)) {
+        const seq = Number(name.slice(8, -13))
+        await fs.rm(rescueDir(id, seq), { recursive: true, force: true })
       }
+      await fs.rm(file, { force: true })
     }
+  }
+
+  let cursor = 0
+  async function sweep(limit = 20) {
+    const dirs = await fs.readdir(root, { withFileTypes: true }).catch(() => [])
+    const ids = dirs.filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
+    if (cursor >= ids.length) cursor = 0
+    for (const id of ids.slice(cursor, cursor + limit)) await prune(id).catch(() => {})
+    cursor += limit
   }
 
   /**
@@ -549,7 +570,7 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
       }
       sessions += 1
       for (const file of inner) {
-        if (!ENTRY_FILE.test(file)) continue
+        if (!isEntry(file)) continue
         files += 1
         try {
           bytes += (await fs.stat(path.join(dir, file))).size
@@ -561,25 +582,5 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
     return { sessions, entries: files, bytes }
   }
 
-  return { capture, confirm, entries, planRestore, restore, rollback, stats }
-}
-
-/** journal 里的新条目。 */
-function pending(item) {
-  return { path: item.path, action: item.action, root: item.root, rescue: null, status: 'pending' }
-}
-
-/**
- * 失败后继续时合并计划：已完成/已回滚的条目按路径沿用，新出现的路径追加为待办。
- * 已经写下的救援副本不能被新一轮覆盖，否则回滚会拿到还原后的内容。
- */
-function mergeItems(existing, planned) {
-  const byPath = new Map(existing.map((item) => [item.path, item]))
-  const merged = []
-  for (const item of planned) {
-    const previous = byPath.get(item.path)
-    merged.push(previous === undefined ? pending(item) : { ...previous, root: item.root, action: item.action })
-    byPath.delete(item.path)
-  }
-  return merged
+  return { capture, confirm, entries, planRestore, restore, rollback, stats, activeJournal, finish, recovery, sweep, forget }
 }

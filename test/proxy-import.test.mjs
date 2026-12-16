@@ -246,3 +246,13 @@ test('subscription links: fetch sends a Clash agent and refuses broken answers',
     /did not answer within 15s/,
   )
 })
+
+test('two panels can finish their previews independently and ids are consumed once', async (t) => {
+  const { controller } = await makeController(t)
+  const a = await controller.previewImport(SIP002)
+  const b = await controller.previewImport(LEGACY)
+  const one = [a.candidates[0].id]
+  assert.equal((await controller.importCandidates(one)).added, 1)
+  await assert.rejects(controller.importCandidates(one), (e) => e.appCode === 'proxy-candidates-stale')
+  assert.equal((await controller.importCandidates([b.candidates[0].id])).added, 1)
+})

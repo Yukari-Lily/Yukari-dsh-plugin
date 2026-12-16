@@ -20,9 +20,11 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 test('the real panel renders and keeps visited tabs alive', { timeout: 120_000 }, async () => {
   const { stdout } = await execFileAsync(process.execPath, [path.join(root, 'test', 'ui-dom-run.mjs')], {
     cwd: root,
-    timeout: 30_000,
+    timeout: 90_000,
     maxBuffer: 2 * 1024 * 1024,
   })
+  assert.match(stdout, /^ok summary-requests$/m)
+  assert.match(stdout, /^ok no-rewind-scans$/m)
   assert.match(stdout, /^ok failure-retry$/m)
   assert.match(stdout, /^ok failure-network$/m)
   assert.match(stdout, /^ok tabs$/m)

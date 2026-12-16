@@ -26,6 +26,8 @@ const hasGit = (() => {
 /** 凭据用例必须真跑 git；缺 git 时明确写出原因，并由下方用例直接失败。 */
 const needsGit = hasGit ? false : '未找到 git 命令：该用例需要真实 git 才能验证凭据助手。'
 
+const needsHelper = process.platform === 'win32' ? 'The managed Git helper and signing setup are POSIX-only.' : needsGit
+
 /** 签名用例要真生成密钥并真跑 git。 */
 const hasSshKeygen = spawnSync('ssh-keygen', ['-?'], { stdio: 'ignore' }).error === undefined
 const needsSshKeygen = hasSshKeygen ? false : '未找到 ssh-keygen：该用例需要真实密钥才能验证签名。'
@@ -42,6 +44,7 @@ async function fixture(t, { homeIsFile = false } = {}) {
   const env = {
     ...process.env,
     HOME: gitHome,
+    USERPROFILE: gitHome,
     XDG_CONFIG_HOME: path.join(root, 'xdg'),
     GIT_CONFIG_NOSYSTEM: '1',
   }
@@ -73,12 +76,12 @@ async function includes(env) {
 }
 
 /** A fake `/user` response. */
-function userFetch({ scopes = 'repo', login = 'octocat', expiresAt = null } = {}) {
+function userFetch({ id = 123, scopes = 'repo', login = 'octocat', expiresAt = null } = {}) {
   const headers = { 'content-type': 'application/json' }
   if (scopes !== null) headers['x-oauth-scopes'] = scopes
   if (expiresAt !== null) headers['github-authentication-token-expiration'] = expiresAt
   return async () =>
-    new Response(JSON.stringify({ login, name: 'The Octocat', avatar_url: 'https://example.test/a.png', html_url: 'https://github.com/octocat' }), {
+    new Response(JSON.stringify({ id, login, name: 'The Octocat', avatar_url: 'https://example.test/a.png', html_url: 'https://github.com/octocat' }), {
       status: 200,
       headers,
     })
@@ -142,16 +145,17 @@ test('an unreadable token file is an error, not an unconfigured state', { skip: 
   const first = new GitHubController({ home, env, fetchImpl: userFetch() })
   await first.init()
   await first.saveToken(TOKEN)
+  const previousIncludes = await includes(env)
   await rm(first.paths.tokenFile)
   await mkdir(first.paths.tokenFile)
 
   const second = new GitHubController({ home, env, fetchImpl: userFetch() })
   await second.init()
   await assert.rejects(() => second.state(), /无法读取令牌文件/)
-  assert.deepEqual(await includes(env), [first.paths.includeFile], '读取失败不得摘掉全机 include')
+  assert.deepEqual(await includes(env), previousIncludes, '读取失败不得摘掉全机 include')
 })
 
-test('saveToken persists a 0600 token and installs a scoped include', { skip: needsGit }, async (t) => {
+test('saveToken persists a 0600 token and installs a scoped include', { skip: needsHelper }, async (t) => {
   const { home, gitHome, env } = await fixture(t)
   const controller = new GitHubController({ home, env, fetchImpl: userFetch() })
   await controller.init()
@@ -176,7 +180,7 @@ test('saveToken persists a 0600 token and installs a scoped include', { skip: ne
   assert.deepEqual(await includes(env), [paths.includeFile])
 })
 
-test('git credential fill returns credentials only for github.com', { skip: needsGit }, async (t) => {
+test('git credential fill returns credentials only for github.com', { skip: needsHelper }, async (t) => {
   const { home, env } = await fixture(t)
   const controller = new GitHubController({ home, env, fetchImpl: userFetch() })
   await controller.init()
@@ -191,7 +195,7 @@ test('git credential fill returns credentials only for github.com', { skip: need
   assert.ok(!other.stdout.includes(TOKEN), 'the helper must not answer another host')
 })
 
-test('repeated saves are idempotent and a restart restores the helper', { skip: needsGit }, async (t) => {
+test('repeated saves are idempotent and a restart restores the helper', { skip: needsHelper }, async (t) => {
   const { home, env } = await fixture(t)
   const first = new GitHubController({ home, env, fetchImpl: userFetch() })
   await first.init()
@@ -288,7 +292,8 @@ test('a token is still stored when the git config cannot be written', { skip: ne
   const state = await controller.saveToken(TOKEN)
   assert.equal(state.configured, true)
   assert.equal(state.git.helperInstalled, false)
-  assert.equal(typeof state.git.error, 'string')
+  if (state.git.managed) assert.equal(typeof state.git.error, 'string')
+  else assert.equal(state.git.includePath, null)
   assert.equal(await readFile(controller.paths.tokenFile, 'utf8'), TOKEN)
 })
 
@@ -306,7 +311,7 @@ test('clear revokes the token and removes the include', { skip: needsGit }, asyn
   assert.ok(!attempt.stdout.includes(TOKEN))
 })
 
-test('init repairs an over-wide token mode', { skip: needsGit }, async (t) => {
+test('init repairs an over-wide token mode', { skip: needsHelper }, async (t) => {
   const { home, env } = await fixture(t)
   const first = new GitHubController({ home, env, fetchImpl: userFetch() })
   await first.init()
@@ -422,8 +427,11 @@ test('the token route reads the header and never echoes the token', { skip: need
   // 会话里的模型只能靠这段文本知道凭据已经就位。
   assert.equal(prompts.length, 1, '注入段只注册一次')
   assert.equal(prompts[0].name, PROMPT_CONTEXT)
-  assert.match(prompts[0].text(), /账号 octocat/)
-  assert.match(prompts[0].text(), /git ls-remote/)
+  if (process.platform === 'win32') assert.equal(prompts[0].text(), '')
+  else {
+    assert.match(prompts[0].text(), /账号 octocat/)
+    assert.match(prompts[0].text(), /git ls-remote/)
+  }
 
   const state = await call('GET', '/github/api/state')
   assert.equal(state.status, 200)
@@ -439,7 +447,7 @@ test('the token route reads the header and never echoes the token', { skip: need
   assert.equal(prompts[0].text(), '', '撤销凭据后不能再声称已就绪')
 })
 
-test('disposing one controller keeps the shared include for the other', { skip: needsGit }, async (t) => {
+test('disposing one controller keeps the shared include for the other', { skip: needsHelper }, async (t) => {
   const { home, env } = await fixture(t)
   const first = new GitHubController({ home, env, fetchImpl: userFetch() })
   await first.init()
@@ -459,7 +467,7 @@ test('disposing one controller keeps the shared include for the other', { skip: 
   assert.deepEqual(await includes(env), [], '最后一个持有者退出时才摘 include')
 })
 
-test('helper and include are replaced through an atomic rename', async (t) => {
+test('helper and include are replaced through an atomic rename', { skip: needsHelper }, async (t) => {
   const { home } = await fixture(t)
   const store = new GitHubStore({ home })
   const git = new GitCredential({ paths: store.paths, gitCommand: 'yukari-no-such-git' })
@@ -517,7 +525,7 @@ test('API failures never echo the token', async () => {
   )
 })
 
-test('git output is redacted before it reaches the state', { skip: needsGit }, async (t) => {
+test('git output is redacted before it reaches the state', { skip: needsHelper }, async (t) => {
   const { home } = await fixture(t)
   const directory = await mkdtemp(path.join(os.tmpdir(), 'yukari fake git '))
   t.after(() => rm(directory, { recursive: true, force: true }))
@@ -552,7 +560,7 @@ function signingFetch({ registered = [], refuse = null } = {}) {
     const target = String(url)
     const method = init.method ?? 'GET'
     calls.push({ target, method, body: typeof init.body === 'string' ? JSON.parse(init.body) : null })
-    if (target.endsWith('/user')) return jsonResponse({ login: 'octocat' })
+    if (target.endsWith('/user')) return jsonResponse({ id: 123, login: 'octocat' })
     if (target.includes('/user/ssh_signing_keys')) {
       if (refuse !== null) return jsonResponse({ message: refuse.message }, refuse.status)
       if (method === 'GET') return jsonResponse(registered)
@@ -584,7 +592,7 @@ test('the include signs commits only when a signing key exists', () => {
   assert.match(verifiable, /\[gpg "ssh"\]\n\tallowedSignersFile = "\/home\/u\/allowed_signers"/)
 })
 
-test('local verification works without extra git config', { skip: needsGit || needsSshKeygen }, async (t) => {
+test('local verification works without extra git config', { skip: needsHelper || needsSshKeygen }, async (t) => {
   const { root, home, env } = await fixture(t)
   const controller = new GitHubController({ home, env, fetchImpl: signingFetch().fetchImpl })
   await controller.init()
@@ -622,7 +630,7 @@ test('supportsSshSigning follows the 2.34 boundary', () => {
   assert.equal(supportsSshSigning(null), false)
 })
 
-test('the generated key signs a commit that git verifies', { skip: needsGit || needsSshKeygen }, async (t) => {
+test('the generated key signs a commit that git verifies', { skip: needsHelper || needsSshKeygen }, async (t) => {
   const { root, home, env } = await fixture(t)
   const key = new SigningKey({ paths: new GitHubStore({ home }).paths })
   const created = await key.generate()
@@ -656,7 +664,7 @@ test('the generated key signs a commit that git verifies', { skip: needsGit || n
   assert.match(verified.stderr, /Good "git" signature for tester@example.com/)
 })
 
-test('enableSigning registers the key and turns signing on', { skip: needsGit || needsSshKeygen }, async (t) => {
+test('enableSigning registers the key and turns signing on', { skip: needsHelper || needsSshKeygen }, async (t) => {
   const { home, env } = await fixture(t)
   const fake = signingFetch()
   const controller = new GitHubController({ home, env, fetchImpl: fake.fetchImpl })
@@ -689,7 +697,7 @@ test('enableSigning registers the key and turns signing on', { skip: needsGit ||
   assert.equal(second.signing.fingerprint, state.signing.fingerprint)
 })
 
-test('a refused registration still leaves local signing in place', { skip: needsGit || needsSshKeygen }, async (t) => {
+test('a refused registration still leaves local signing in place', { skip: needsHelper || needsSshKeygen }, async (t) => {
   const { home, env } = await fixture(t)
   const fake = signingFetch({ refuse: { status: 403, message: 'Resource not accessible by personal access token' } })
   const controller = new GitHubController({ home, env, fetchImpl: fake.fetchImpl })
@@ -710,7 +718,7 @@ test('a refused registration still leaves local signing in place', { skip: needs
   assert.equal(typeof marked.signing.registeredAt, 'string')
 })
 
-test('markSigningManual refuses before a key exists', { skip: needsGit || needsSshKeygen }, async (t) => {
+test('markSigningManual refuses before a key exists', { skip: needsHelper || needsSshKeygen }, async (t) => {
   const { home, env } = await fixture(t)
   const controller = new GitHubController({ home, env, fetchImpl: signingFetch().fetchImpl })
   await controller.init()
@@ -718,7 +726,7 @@ test('markSigningManual refuses before a key exists', { skip: needsGit || needsS
   await assert.rejects(() => controller.markSigningManual(), /尚未生成签名密钥/)
 })
 
-test('disableSigning unregisters the key and stops signing', { skip: needsGit || needsSshKeygen }, async (t) => {
+test('disableSigning unregisters the key and stops signing', { skip: needsHelper || needsSshKeygen }, async (t) => {
   const { home, env } = await fixture(t)
   const fake = signingFetch()
   const controller = new GitHubController({ home, env, fetchImpl: fake.fetchImpl })
@@ -735,7 +743,7 @@ test('disableSigning unregisters the key and stops signing', { skip: needsGit ||
   assert.equal((await readFile(controller.paths.includeFile, 'utf8')).includes('signingkey'), false)
 })
 
-test('enableSigning refuses an old git before touching anything', { skip: needsGit || needsSshKeygen }, async (t) => {
+test('enableSigning refuses an old git before touching anything', { skip: needsHelper || needsSshKeygen }, async (t) => {
   const { home, env } = await fixture(t)
   const oldGit = path.join(home, 'old-git')
   // 一个只会报 2.30 的假 git：其它子命令一律失败，正好验证"先查版本再动手"。
@@ -756,7 +764,7 @@ test('checkRepo reports the latest commit signature verdict', { skip: needsGit }
     env,
     fetchImpl: async (url) => {
       const target = String(url)
-      if (target.endsWith('/user')) return jsonResponse({ login: 'octocat' })
+      if (target.endsWith('/user')) return jsonResponse({ id: 123, login: 'octocat' })
       if (target.includes('/commits')) {
         return jsonResponse([{
           sha: 'abcdef1234567890',
@@ -788,7 +796,7 @@ test('checkRepo reports the latest commit signature verdict', { skip: needsGit }
   assert.equal(noCommits.latestCommitError, null)
 })
 
-test('enableSigning refuses to fight an existing signing setup', { skip: needsGit || needsSshKeygen }, async (t) => {
+test('enableSigning refuses to fight an existing signing setup', { skip: needsHelper || needsSshKeygen }, async (t) => {
   const { home, env } = await fixture(t)
   const setup = await run('git', ['config', '--global', 'gpg.format', 'openpgp'], { env })
   assert.equal(setup.error, null, setup.stderr)
@@ -800,7 +808,7 @@ test('enableSigning refuses to fight an existing signing setup', { skip: needsGi
   assert.equal(await readFile(controller.paths.signingPublicKeyFile, 'utf8').catch(() => null), null, '冲突没解决就不生成密钥')
 })
 
-test('an override after the include is reported, never hidden', { skip: needsGit || needsSshKeygen }, async (t) => {
+test('an override after the include is reported, never hidden', { skip: needsHelper || needsSshKeygen }, async (t) => {
   const { home, gitHome, env } = await fixture(t)
   const fake = signingFetch()
   const controller = new GitHubController({ home, env, fetchImpl: fake.fetchImpl })
@@ -817,7 +825,7 @@ test('an override after the include is reported, never hidden', { skip: needsGit
   assert.match(retried.signing.error, /未生效/, '必须说清配置没有生效')
 })
 
-test('init restores the allowed signers file for an existing key', { skip: needsGit || needsSshKeygen }, async (t) => {
+test('init restores the allowed signers file for an existing key', { skip: needsHelper || needsSshKeygen }, async (t) => {
   const { home, env } = await fixture(t)
   const first = new GitHubController({ home, env, fetchImpl: signingFetch().fetchImpl })
   await first.init()
@@ -898,4 +906,45 @@ test('installPrompt survives a host without the systemPrompt service', () => {
   assert.equal(typeof refresh, 'function')
   refresh({ configured: false })
   assert.deepEqual(warnings, [], '缺服务不算故障，不必报警')
+})
+
+test('registration follows an account id and fingerprint, never a renamed or reused login alone', async (t) => {
+  const { home, env } = await fixture(t)
+  let id = 101, login = 'first', fingerprint = 'SHA256:example'
+  t.mock.method(SigningKey.prototype, 'read', async () => ({ publicKey: 'test', fingerprint }))
+  const controller = new GitHubController({
+    home, env, platform: 'win32', fetchImpl: () => userFetch({ id, login })(),
+  })
+  const store = new GitHubStore({ home })
+  await controller.init()
+  await controller.saveToken(TOKEN)
+  const meta = await store.readMeta()
+  await store.writeMeta({ ...meta, signing: { accountId: id, fingerprint, keyId: 42 } })
+  login = 'renamed'
+  assert.equal((await controller.verify()).signing.registered, true)
+  fingerprint = 'SHA256:other'
+  assert.equal((await controller.state()).signing.registered, false)
+  fingerprint = 'SHA256:example'
+  id = 102
+  const after = await controller.saveToken('another-test-token')
+  assert.equal(after.account.login, 'renamed')
+  assert.equal(after.signing.registered, false)
+  assert.equal((await store.readMeta()).signing, undefined)
+  assert.equal(after.git.managed, false)
+  assert.equal(after.git.includePath, null)
+  assert.equal(after.signing.managed, false)
+  for (const method of ['install', 'enableSigning', 'disableSigning', 'markSigningManual']) {
+    await assert.rejects(controller[method](), { appCode: 'github-managed-unsupported' })
+  }
+  await assert.rejects(stat(controller.paths.helperFile), { code: 'ENOENT' })
+  await assert.rejects(stat(controller.paths.includeFile), { code: 'ENOENT' })
+})
+
+test('a metadata failure restores the working token', async (t) => {
+  const { home, env } = await fixture(t)
+  const controller = new GitHubController({ home, env, platform: 'win32', fetchImpl: userFetch() })
+  await controller.saveToken(TOKEN)
+  t.mock.method(GitHubStore.prototype, 'writeMeta', async () => { throw new Error('disk full') })
+  await assert.rejects(controller.saveToken('discarded'), /disk full/)
+  assert.equal(await readFile(controller.paths.tokenFile, 'utf8'), TOKEN)
 })

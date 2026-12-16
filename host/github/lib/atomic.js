@@ -12,6 +12,7 @@
 import { randomUUID } from 'node:crypto'
 import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 
 /** Turn any thrown value into a message. */
 const messageOf = (error) => (error instanceof Error ? error.message : String(error))
@@ -32,8 +33,16 @@ export async function writeFileAtomic(file, content, mode = 0o600) {
     await chmod(directory, 0o700)
     await writeFile(temporary, content, { mode })
     await chmod(temporary, mode)
-    await rename(temporary, file)
-    await chmod(file, mode)
+    // Windows may briefly deny replacement while a reader or another writer holds the old inode.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await rename(temporary, file)
+        break
+      } catch (error) {
+        if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code) || attempt >= 5) throw error
+        await delay(10 * 2 ** attempt)
+      }
+    }
   } catch (error) {
     throw new Error(`无法写入 ${file}：${messageOf(error)}`)
   } finally {

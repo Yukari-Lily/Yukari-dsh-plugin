@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 
-/** The client bundle as text: the panel has no build step to inspect. */
+/** The client bundle as text: DSH consumes the single generated script. */
 const source = () => readFile(new URL('../client.js', import.meta.url), 'utf8')
 
 /** Text of one inline dictionary. */
@@ -164,7 +164,7 @@ test('the workspace checkbox selects only the chats the filter shows', async () 
   const start = text.indexOf('const renderGroup = (group)')
   assert.notEqual(start, -1, 'renderGroup exists')
   const group = text.slice(start, text.indexOf('\n      return h(', start))
-  assert.ok(group.includes('const selectable = shown.map((row) => row.id)'), 'the selection scope is derived from the filtered rows')
+  assert.ok(group.includes('const selectable = shown.filter((row) => !row.deleteBlocked).map((row) => row.id)'), 'the selection scope is derived from the filtered rows')
   assert.ok(group.includes('!selectable.includes(id)'), 'deselecting uses the visible set')
   assert.ok(group.includes('[...new Set([...current, ...selectable])]'), 'selecting uses the visible set')
   assert.equal(group.includes('!ids.includes(id)'), false, 'the hidden rows are not part of the checkbox')

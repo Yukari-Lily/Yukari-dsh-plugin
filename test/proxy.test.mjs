@@ -462,7 +462,7 @@ test('controller: a running upstream failure closes the route and a stale error 
   assert.equal(controller.state().running, true)
 })
 
-test('controller: selecting an unusable node fails closed without changing activeId', async (t) => {
+test('controller: selecting an unusable node keeps the previous healthy route', async (t) => {
   const stateFile = await tempStateFile(t)
   const localPort = await unusedPort()
   const controller = new ProxyController({
@@ -477,10 +477,10 @@ test('controller: selecting an unusable node fails closed without changing activ
   const [active, other] = state.nodes.map((node) => node.id)
   await controller.enable()
   await assert.rejects(controller.select(other), /new node failed/)
-  assert.equal(controller.state().enabled, false)
-  assert.equal(controller.state().running, false)
+  assert.equal(controller.state().enabled, true)
+  assert.equal(controller.state().running, true)
   assert.equal(controller.state().activeId, active)
-  assert.equal(JSON.parse(await readFile(stateFile, 'utf8')).enabled, false)
+  assert.equal(JSON.parse(await readFile(stateFile, 'utf8')).enabled, true)
 })
 
 test('controller: the health watchdog closes a route whose node stops answering', async (t) => {
@@ -540,7 +540,7 @@ test('controller: a restart clears inherited proxy variables that point at the d
   await controller.init()
   assert.equal(process.env.HTTP_PROXY, undefined, 'the dead self-referential route is gone')
   assert.equal(process.env.http_proxy, undefined)
-  assert.equal(process.env.NODE_USE_ENV_PROXY, undefined)
+  assert.equal(process.env.NODE_USE_ENV_PROXY, '1', 'a remaining corporate route keeps its environment flag')
   assert.equal(process.env.HTTPS_PROXY, 'http://corp.example:3128', 'an unrelated proxy is left alone')
   assert.equal(process.env.NO_PROXY, 'localhost,127.0.0.1', 'the direct list is left alone')
 })
@@ -972,11 +972,22 @@ test('controller: a state file that cannot be written makes import and enable fa
   // Turning the directory into a regular file makes every later save fail.
   await rm(directory, { recursive: true, force: true })
   await writeFile(directory, 'not a directory')
-  t.after(() => rm(directory, { force: true }))
+  t.after(() => rm(directory, { recursive: true, force: true }))
 
   await assert.rejects(controller.importNodes(SIP002), /无法保存代理设置/)
   assert.match(controller.state().lastError, /无法保存代理设置/)
-  await assert.rejects(controller.enable(), /无法保存代理设置/)
+  assert.deepEqual(controller.state().nodes, [])
+  await assert.rejects(controller.enable(), (e) => e.appCode === 'proxy-no-nodes')
+  await assert.rejects(controller.configure({ server: 'unsaved.example', password: 'discard' }), /无法保存代理设置/)
+  await rm(directory)
+  await controller.configure({ bypass: 'example.org' })
+  assert.deepEqual(controller.state().nodes, [])
+  assert.deepEqual(JSON.parse(await readFile(stateFile, 'utf8')).nodes, [])
+  const reload = new ProxyController({ config: { stateFile } })
+  t.after(() => reload.dispose())
+  await reload.init()
+  assert.deepEqual(reload.state().nodes, [])
+  assert.equal(reload.state().bypass, 'example.org')
   assert.equal(controller.state().egress, null)
 })
 
@@ -1011,4 +1022,20 @@ test('controller: a failing health check never escapes as an unhandled rejection
   healthy = false
   await waitFor(() => logs.some((message) => message.includes('health check crashed')))
   assert.deepEqual(rejections, [])
+})
+
+test('a busy replacement port restores the active route and its persistent configuration', async (t) => {
+  const stateFile = await tempStateFile(t)
+  const localPort = await unusedPort()
+  const controller = new ProxyController({ config: { stateFile, localPort }, probeThrough: healthyProbe })
+  t.after(() => controller.dispose())
+  await controller.importNodes(SIP002)
+  await controller.enable()
+  const other = net.createServer()
+  await new Promise((resolve, reject) => other.listen(0, '127.0.0.1', resolve).once('error', reject))
+  t.after(() => other.close())
+  await assert.rejects(controller.configure({ localPort: other.address().port }), (e) => e.appCode === 'proxy-port-busy')
+  assert.equal(controller.listenerPort, localPort)
+  assert.equal(controller.state().running, true)
+  assert.equal(JSON.parse(await readFile(stateFile, 'utf8')).localPort, localPort)
 })

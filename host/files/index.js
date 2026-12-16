@@ -11,7 +11,7 @@ import { createReadStream } from 'node:fs'
 import { lstat, open, readdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { markMounted } from '../shared/mounted.js'
-import { writeZip } from '../shared/zip-writer.js'
+import { writeZip, MAX_ARCHIVE_FILES } from '../shared/zip-writer.js'
 import { appError, attachmentHeader, guardRoute, readJsonBody, sendJson, streamToResponse } from '../shared/http.js'
 
 /** JSON API prefix served to the panel. */
@@ -25,16 +25,6 @@ const MAX_ENTRIES = 5000
 
 /** How long a resolved root list stays fresh. */
 const ROOTS_TTL_MS = 30_000
-
-/**
- * Files one archive request may contain.
- *
- * The archive is streamed, so file size is never a memory problem; the count is:
- * every entry keeps its name and headers until the central directory is written,
- * so a selection of millions of files would cost more RAM than the answer is
- * worth. 20 万条大约 20 MB 头部，远高于任何正常目录，又能挡住误选整盘。
- */
-const MAX_ARCHIVE_FILES = 200_000
 
 /** 面板内预览最多读这么多字节；更大的文件只显示开头并标注截断。 */
 const MAX_PREVIEW_BYTES = 512 * 1024

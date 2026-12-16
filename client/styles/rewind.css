@@ -1,0 +1,20 @@
+.yk-rewind { display: inline-flex; align-items: center; }
+.yk-rewindBtn { appearance: none; width: calc(28px + var(--dsh-content-font-delta, 0px)); height: calc(28px + var(--dsh-content-font-delta, 0px)); border-radius: var(--dsw-radius-sm); color: var(--dsw-alias-label-tertiary); cursor: pointer; background: none; border: none; justify-content: center; align-items: center; padding: 6px; display: inline-flex; }
+.yk-rewindBtn svg { width: calc(15px + var(--dsh-content-font-delta, 0px)); height: calc(15px + var(--dsh-content-font-delta, 0px)); }
+@media (hover: hover) { .yk-rewindBtn:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); } }
+.yk-rewindBtn:focus-visible, .yk-rewindCancel:focus-visible, .yk-rewindGo:focus-visible { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+.yk-rewindPanel { position: fixed; z-index: 100; box-sizing: border-box; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; border: .5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-layer-3); box-shadow: var(--dsw-shadow-lv3); color: var(--dsw-alias-label-primary); font-family: var(--dsw-font-family); font-size: 13px; line-height: 1.5; text-align: left; }
+.yk-rewindPanel *, .yk-rewindPanel *::before, .yk-rewindPanel *::after { box-sizing: border-box; }
+.yk-rewindTitle { font-size: 14px; font-weight: 600; color: var(--dsw-alias-label-primary); }
+.yk-rewindHint { font-size: 12px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.yk-rewindError { color: var(--dsw-alias-state-error-primary); }
+.yk-rewindFiles { font-size: 12px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.yk-rewindFiles > summary { cursor: pointer; }
+.yk-rewindFiles > div { margin-top: 5px; }
+.yk-rewindActions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 4px; }
+.yk-rewindCancel, .yk-rewindGo { appearance: none; min-height: 28px; padding: 0 10px; border: .5px solid transparent; border-radius: var(--dsw-radius-md); background: transparent; font: inherit; font-size: 13px; color: var(--dsw-alias-label-secondary); cursor: pointer; transition: background var(--ds-transition-duration) var(--ds-ease-in-out), color var(--ds-transition-duration) var(--ds-ease-in-out); }
+.yk-rewindCancel:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+.yk-rewindGo { color: var(--dsw-alias-state-error-primary); font-weight: 600; background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); }
+.yk-rewindGo:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent); }
+.yk-rewindGo:disabled, .yk-rewindCancel:disabled { opacity: .45; cursor: default; }
+@media (prefers-reduced-motion: reduce) { .yk-rewindPanel * { transition: none !important; } }

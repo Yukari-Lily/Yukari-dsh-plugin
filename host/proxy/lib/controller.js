@@ -7,7 +7,7 @@
  * @module @local/ss-proxy/controller
  */
 import crypto from 'node:crypto'
-import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import { LocalProxy } from './local-proxy.js'
@@ -15,6 +15,7 @@ import { installEgress } from './egress.js'
 import { METHOD_NAMES, cipherFor, openTunnel } from './shadowsocks.js'
 import { parseNodeInput, parseNodesInput } from './ss-uri.js'
 import { fetchSubscription, isSubscriptionUrl, subscriptionUrl } from './subscriptions.js'
+import { releaseLocalEgress } from '../../shared/local-proxy.js'
 import { appError } from '../../shared/http.js'
 
 /** Default node fields. */
@@ -41,12 +42,6 @@ const RESTORE_RETRY_MS = [0, 2000, 8000, 20000]
 
 /** Failed checks in a row before an enabled route closes itself; one reset is not a verdict. */
 const WATCHDOG_FAILURES = 3
-
-/** Proxy variables a previous process may have left behind. */
-const EGRESS_NAMES = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']
-
-/** Loopback host names that mean "this process's own proxy". */
-const LOOPBACK_NAMES = new Set(['127.0.0.1', 'localhost', '::1'])
 
 /** Clamp a value into an integer range. */
 function integerInRange(value, min, max, fallback) {
@@ -93,7 +88,7 @@ export class ProxyController {
   #egress = null
   #lastTest = null
   #nodeTests = new Map()
-  /** Candidates the last preview offered; ids are only valid until the next preview. */
+  /** Bounded, short-lived selections shared by concurrently open panels. */
   #candidates = new Map()
   #lastError = null
   #startedAt = null
@@ -161,6 +156,10 @@ export class ProxyController {
       bypass: typeof config.bypass === 'string' && config.bypass.length > 0 ? config.bypass : DEFAULT_BYPASS,
       autoStart: config.autoStart === true,
     }
+  }
+
+  get listenerPort() {
+    return this.#proxy?.port ?? null
   }
 
   /**
@@ -431,24 +430,9 @@ export class ProxyController {
    * @returns the names that were cleared.
    */
   #clearInheritedEgress() {
-    const port = String(this.#state.localPort)
-    const cleared = []
-    for (const name of EGRESS_NAMES) {
-      const value = process.env[name]
-      if (typeof value !== 'string' || value.length === 0) continue
-      let url
-      try {
-        url = new URL(value)
-      } catch {
-        continue
-      }
-      if (!LOOPBACK_NAMES.has(url.hostname.replace(/^\[|\]$/g, '').toLowerCase())) continue
-      if (String(url.port) !== port) continue
-      Reflect.deleteProperty(process.env, name)
-      cleared.push(name)
-    }
-    if (cleared.length === 0) return cleared
-    Reflect.deleteProperty(process.env, 'NODE_USE_ENV_PROXY')
+    const port = this.#state.localPort
+    const cleared = releaseLocalEgress(port)
+    if (!cleared.length) return cleared
     this.#log(`cleared inherited proxy settings (${cleared.join(', ')}) pointing at 127.0.0.1:${port} while no proxy was running`)
     return cleared
   }
@@ -560,7 +544,7 @@ export class ProxyController {
 
   /** @see configure */
   async #configure(patch) {
-    const previousLocalPort = this.#state.localPort
+    const previous = this.#state
     const target = patch.id !== undefined && patch.id !== null && patch.id !== '' ? this.#find(patch.id) : this.#active()
     let next = null
     if (target !== null || patch.server !== undefined) {
@@ -586,29 +570,59 @@ export class ProxyController {
       localPort = integerInRange(patch.localPort, 1024, 65535, Number.NaN)
       if (Number.isNaN(localPort)) throw appError('local port must be 1024-65535', 'proxy-port-invalid')
     }
+    const nodes = [...previous.nodes]
     if (next !== null) {
-      if (target === null) {
-        this.#state.nodes.push(next)
-      } else {
-        if (!sameNode(target, next)) this.#nodeTests.delete(target.id)
-        this.#state.nodes[this.#state.nodes.indexOf(target)] = next
-      }
-      this.#ensureActive()
+      if (target === null) nodes.push(next)
+      else nodes[nodes.indexOf(target)] = next
     }
-    this.#state.localPort = localPort
-    if (typeof patch.bypass === 'string') this.#state.bypass = patch.bypass.trim()
-    this.#lastError = null
-    await this.#persist()
-    if (this.#state.enabled) {
-      try {
-        if (this.#state.localPort !== previousLocalPort) await this.#teardown()
-        await this.#enableRoute({ keepIntent: false })
-      } catch (error) {
-        await this.#failClosed(`configuration failed: ${messageOf(error)}`)
-        throw error
-      }
+    const activeId = previous.activeId ?? nodes[0]?.id ?? null
+    const bypass = typeof patch.bypass === 'string' ? patch.bypass.trim() : previous.bypass
+    await this.#applyConfig({ ...previous, nodes, activeId, localPort, bypass })
+    if (target && !sameNode(target, next)) {
+      this.#nodeTests.delete(target.id)
+      if (target.id === activeId) this.#lastTest = null
     }
     return this.state()
+  }
+
+  /** Validate a replacement without disturbing the running route. */
+  async #applyConfig(next) {
+    const previous = this.#state
+    const active = next.nodes.find((node) => node.id === next.activeId)
+    const portChanged = previous.localPort !== next.localPort
+    const rebind = portChanged || previous.bypass !== next.bypass || !this.#proxy
+    if (next.enabled && active && (!this.#active() || !sameNode(this.#active(), active))) {
+      if (!this.#nodeReady(active)) throw appError('fill in the server and password first', 'proxy-node-incomplete')
+      const probe = await this.#probeThrough(active, parseTestTarget(DEFAULT_TEST_TARGET))
+      if (probe?.ok !== true) throw new Error(`node probe returned HTTP ${probe?.status ?? 0}`)
+    }
+    await this.#commit(next)
+    if (!rebind) return
+    const listening = this.#proxy !== null
+    try {
+      if (portChanged && listening) await this.#teardown()
+      if (next.enabled) await this.#enableRoute({ keepIntent: true })
+      else if (portChanged && listening) {
+        this.#direct = true
+        await this.#ensureListener()
+      }
+    } catch (error) {
+      // A bind or route installation failed after persistence. Restore both halves.
+      if (!this.#closed) {
+        try {
+          await this.#teardown()
+          await this.#commit(previous)
+          if (previous.enabled) await this.#enableRoute({ keepIntent: true })
+          else if (listening) {
+            this.#direct = true
+            await this.#ensureListener()
+          }
+        } catch (restoreError) {
+          await this.#failClosed(`configuration recovery failed: ${messageOf(restoreError)}`)
+        }
+      }
+      throw error
+    }
   }
 
   /**
@@ -627,9 +641,7 @@ export class ProxyController {
   async #importNodes(text) {
     const input = String(text ?? '')
     const parsed = await this.#parseInput(input)
-    const { added, updated } = this.#insertNodes(parsed.nodes)
-    this.#lastError = null
-    await this.#persist()
+    const { added, updated } = await this.#insertNodes(parsed.nodes)
     // The tool's caller pasted a link and gets it back; the panel never stores it.
     const source = isSubscriptionUrl(input) ? { url: subscriptionUrl(input) } : {}
     return { added, updated, skipped: parsed.skipped, ...source, state: this.state() }
@@ -677,7 +689,6 @@ export class ProxyController {
       // "Nothing usable here" is a selection result, not a failed request: the
       // panel can say so and keep the pasted text in the box.
       if (error?.parseFailure !== true) throw error
-      this.#candidates = new Map()
       return { candidates: [], skipped: error.skipped ?? 0, truncated: 0, source }
     }
     this.#assertOpen()
@@ -705,12 +716,14 @@ export class ProxyController {
       byIdentity.set(identity, candidate)
     }
 
-    // The previous preview's ids die here: their cache is what kept the passwords.
-    this.#candidates = new Map()
+    const now = Date.now()
+    for (const [id, entry] of this.#candidates) {
+      if (entry.expires <= now || this.#candidates.size + offered.length > MAX_CANDIDATES * 2) this.#candidates.delete(id)
+      else break
+    }
     const candidates = offered.map((candidate) => {
-      let id = crypto.randomUUID().slice(0, 8)
-      while (this.#candidates.has(id)) id = crypto.randomUUID().slice(0, 8)
-      this.#candidates.set(id, candidate)
+      const id = crypto.randomUUID()
+      this.#candidates.set(id, { candidate, expires: now + 5 * 60_000 })
       return {
         id,
         name: candidate.name || `${candidate.server}:${candidate.port}`,
@@ -727,7 +740,8 @@ export class ProxyController {
    * Insert parsed nodes, refreshing the name of one already stored with the
    * same connection, and pick the first inserted node as active when none is.
    */
-  #insertNodes(entries) {
+  async #insertNodes(entries) {
+    const nodes = this.#state.nodes.map((node) => ({ ...node }))
     let added = 0
     let updated = 0
     let first = null
@@ -739,10 +753,10 @@ export class ProxyController {
         password: entry.password,
       }
       const name = typeof entry.name === 'string' ? entry.name.trim() : ''
-      let node = this.#state.nodes.find((existing) => sameNode(existing, candidate))
+      let node = nodes.find((existing) => sameNode(existing, candidate))
       if (node === undefined) {
-        node = { id: this.#newId(), name: name || `${candidate.server}:${candidate.port}`, ...candidate }
-        this.#state.nodes.push(node)
+        node = { id: this.#newId(nodes), name: name || `${candidate.server}:${candidate.port}`, ...candidate }
+        nodes.push(node)
         added += 1
       } else {
         if (name.length > 0) node.name = name
@@ -750,7 +764,7 @@ export class ProxyController {
       }
       first ??= node
     }
-    if (this.#active() === null && first !== null) this.#state.activeId = first.id
+    await this.#commit({ ...this.#state, nodes, activeId: this.#state.activeId ?? first?.id ?? null })
     return { added, updated }
   }
 
@@ -775,23 +789,19 @@ export class ProxyController {
     if (wanted.length === 0) throw appError('select the nodes to import first', 'proxy-no-selection')
     const picked = []
     for (const id of wanted) {
-      const candidate = this.#candidates.get(id)
-      if (candidate === undefined) {
+      const entry = this.#candidates.get(id)
+      if (!entry || entry.expires <= Date.now()) {
+        this.#candidates.delete(id)
         throw appError('the import list is out of date; paste the nodes again', 'proxy-candidates-stale')
       }
-      picked.push(candidate)
+      picked.push(entry.candidate)
     }
-    const { added, updated } = this.#insertNodes(picked)
-    this.#lastError = null
-    await this.#persist()
+    const { added, updated } = await this.#insertNodes(picked)
+    for (const id of wanted) this.#candidates.delete(id)
     return { added, updated, skipped: 0, state: this.state() }
   }
 
-  /**
-   * Make a node the active one. While the proxy is on, a real request probes
-   * the new node first; a failure restores direct egress instead of stranding
-   * the process on an enabled but unusable route.
-   */
+  /** Select a working replacement before retiring the previous route. */
   async select(id) {
     return this.#serialized(() => this.#select(id))
   }
@@ -800,28 +810,8 @@ export class ProxyController {
   async #select(id) {
     const node = this.#find(id)
     if (node === this.#active()) return this.state()
-    if (this.#state.enabled) {
-      try {
-        if (!this.#nodeReady(node)) throw new Error(`node "${node.name}" is missing its server or password`)
-        await this.#probeThrough(node, parseTestTarget(DEFAULT_TEST_TARGET))
-      } catch (error) {
-        await this.#failClosed(`node selection failed: ${messageOf(error)}`)
-        throw error
-      }
-    }
-    // New connections pick the node up through `resolveNode`; open ones finish on the old node.
-    this.#state.activeId = node.id
+    await this.#applyConfig({ ...this.#state, activeId: node.id })
     this.#lastTest = this.#nodeTests.get(node.id) ?? null
-    this.#lastError = null
-    await this.#persist()
-    if (this.#state.enabled && this.#proxy === null) {
-      try {
-        await this.#enableRoute({ keepIntent: false })
-      } catch (error) {
-        await this.#failClosed(`reconnect failed: ${messageOf(error)}`)
-        throw error
-      }
-    }
     return this.state()
   }
 
@@ -834,18 +824,14 @@ export class ProxyController {
   async #removeNode(id) {
     const node = this.#find(id)
     const wasActive = node === this.#active()
-    this.#state.nodes = this.#state.nodes.filter((entry) => entry !== node)
+    const nodes = this.#state.nodes.filter((entry) => entry !== node)
+    const activeId = wasActive ? (nodes[0]?.id ?? null) : this.#state.activeId
+    const enabled = this.#state.enabled && nodes.length > 0
+    const stop = this.#state.enabled && !enabled
+    await this.#applyConfig({ ...this.#state, nodes, activeId, enabled })
+    if (stop) await this.#goDirect()
     this.#nodeTests.delete(node.id)
-    if (wasActive) {
-      this.#state.activeId = null
-      this.#lastTest = null
-    }
-    this.#ensureActive()
-    if (this.#state.nodes.length === 0 && this.#state.enabled) {
-      await this.#teardown()
-      this.#state.enabled = false
-    }
-    await this.#persist()
+    if (wasActive) this.#lastTest = null
     return this.state()
   }
 
@@ -856,20 +842,18 @@ export class ProxyController {
 
   /** @see reset */
   async #reset() {
-    await this.#teardown()
-    this.#state = {
+    await this.#commit({
       enabled: false,
       activeId: null,
       nodes: [],
       localPort: this.#state.localPort,
       bypass: DEFAULT_BYPASS,
       autoStart: false,
-    }
-    this.#lastError = null
+    })
+    await this.#teardown()
     this.#lastTest = null
     this.#nodeTests.clear()
     this.#candidates.clear()
-    await this.#persist()
     return this.state()
   }
 
@@ -940,9 +924,8 @@ export class ProxyController {
 
   /** @see disable */
   async #disable() {
+    await this.#commit({ ...this.#state, enabled: false })
     await this.#goDirect()
-    this.#state.enabled = false
-    await this.#persist()
     return this.state()
   }
 
@@ -1101,27 +1084,29 @@ export class ProxyController {
     return failure
   }
 
-  /**
-   * Persist the state file atomically with owner-only permissions.
-   *
-   * @param {object|null} overrides 只对本次落盘生效的字段，用于「先写盘、再翻内存」。
-   * @throws when the file cannot be written: the change then exists only in
-   *   memory, and reporting success would let the panel claim it was saved.
-   */
+  async #commit(next) {
+    this.#assertOpen()
+    await this.#persist(next)
+    this.#state = next
+    this.#lastError = null
+  }
+
+  /** Publish only after the whole file, including its permissions, is ready. */
   async #persist(overrides = null) {
     // An unloaded component must not touch the state file any more.
     if (this.#closed) return
     if (this.#stateWriteBlocked !== null) throw this.#saveFailure(this.#stateWriteBlocked)
+    const state = { ...this.#state, ...overrides }
     const directory = path.dirname(this.#stateFile)
     // A random suffix keeps two saves from renaming over each other's temporary.
     const temporary = `${this.#stateFile}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`
     const payload = JSON.stringify(
       {
-        enabled: overrides?.enabled ?? this.#state.enabled,
-        activeId: this.#state.activeId,
+        enabled: state.enabled,
+        activeId: state.activeId,
         // Kept locally so a restart can resume the same route; the file is 0600
         // and passwords never leave the Host (the panel only sees a flag).
-        nodes: this.#state.nodes.map((node) => ({
+        nodes: state.nodes.map((node) => ({
           id: node.id,
           name: node.name,
           server: node.server,
@@ -1129,9 +1114,9 @@ export class ProxyController {
           method: node.method,
           password: node.password,
         })),
-        localPort: this.#state.localPort,
-        bypass: this.#state.bypass,
-        autoStart: this.#state.autoStart,
+        localPort: state.localPort,
+        bypass: state.bypass,
+        autoStart: state.autoStart,
         updatedAt: new Date().toISOString(),
       },
       null,
@@ -1140,9 +1125,10 @@ export class ProxyController {
     try {
       await mkdir(directory, { recursive: true })
       await writeFile(temporary, `${payload}\n`, { mode: 0o600 })
+      await chmod(temporary, 0o600)
       await rename(temporary, this.#stateFile)
-      await chmod(this.#stateFile, 0o600)
     } catch (error) {
+      await rm(temporary, { force: true }).catch(() => {})
       const failure = this.#saveFailure(`无法保存代理设置：${messageOf(error)}`, error)
       this.#lastError = failure.message
       this.#log(this.#lastError)

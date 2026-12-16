@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { BrowserManager, sandboxDecision } from '../host/browser/lib/browser.js'
 import { CdpClient, launchChromium } from '../host/browser/lib/cdp.js'
-import { cursorAt, pointer } from '../host/browser/lib/view.js'
+import { cursorAt, pointer, styleScrollbars } from '../host/browser/lib/view.js'
 import { resolveExpression, snapshotExpression, valueExpression } from '../host/browser/lib/page-scripts.js'
 import { apply } from '../host/browser/index.js'
 import {
@@ -90,7 +90,7 @@ test('cached installation avoids all downloads', async (t) => {
   await mkdir(path.dirname(executable), { recursive: true })
   await writeFile(executable, 'cached')
   await chmod(executable, 0o755)
-  const runtime = installer(t, { home })
+  const runtime = installer(t, { home, deps: { probe: async () => ({ ok: true }), fetch: () => assert.fail('cached browser must work offline') } })
   assert.equal(await runtime.ensureReady(), executable)
   assert.equal(runtime.state().source, 'cache')
 })
@@ -121,7 +121,7 @@ test('built-in ZIP extraction restores nested entries and refuses escapes', asyn
   const output = path.join(directory, 'out')
   await extractZip(archive, output)
   assert.deepEqual(await readFile(path.join(output, 'chrome-linux64', 'chrome')), payload)
-  assert.equal((await stat(path.join(output, 'chrome-linux64', 'chrome'))).mode & 0o111, 0o111)
+  if (process.platform !== 'win32') assert.equal((await stat(path.join(output, 'chrome-linux64', 'chrome'))).mode & 0o111, 0o111)
 
   const escaping = path.join(directory, 'escape.zip')
   await writeFile(escaping, zipBuffer([{ name: '../outside.txt', data: Buffer.from('x') }]))
@@ -269,6 +269,7 @@ test('launch probe names every missing library and builds the fix command', asyn
 
   // The loader reports one library; `ldd` lists the rest and must win.
   const broken = await probeLaunch('/usr/bin/chrome', {
+    platform: 'linux',
     execFile: async (command) => {
       if (command === 'ldd') {
         return { stdout: '\tlibglib-2.0.so.0 => not found\n\tlibnss3.so => not found\n', stderr: '' }
@@ -710,4 +711,55 @@ test('viewer keys carry text only when they are not shortcuts', async (t) => {
   assert.equal(shortcut.params.type, 'rawKeyDown')
   assert.equal(shortcut.params.text, undefined, 'Ctrl+A must not type an "a"')
   assert.equal(shortcut.params.modifiers, 2)
+})
+
+test('offline startup probes cached Chrome, skips broken versions and remembers the last good one', async (t) => {
+  const home = await temporary(t)
+  const versions = ['141.0.0.0', '142.0.0.0']
+  for (const version of versions) {
+    const file = executableIn(path.join(home, 'browser-runtime', 'chrome', version, 'win64'), 'win32')
+    await mkdir(path.dirname(file), { recursive: true })
+    await writeFile(file, 'test', { mode: 0o755 })
+  }
+  const probes = []
+  const runtime = () => new BrowserRuntime({}, {
+    home, platform: 'win32', arch: 'x64',
+    fetch: () => assert.fail('no network required'),
+    probe: async file => { probes.push(file); return { ok: file.includes(versions[0]) } },
+  })
+  const first = await runtime().ensureReady()
+  assert.ok(first.includes(versions[0]))
+  assert.equal(probes.length, 2)
+  assert.equal(await runtime().ensureReady(), first)
+  assert.equal(probes.length, 3)
+})
+
+test('scrollbar styles retry failures and do not acknowledge superseded document writes', async () => {
+  let writes = 0
+  let finish
+  const page = {
+    frameId: 'main',
+    async send(method) {
+      if (method === 'CSS.createStyleSheet') return { styleSheetId: 'sheet' }
+      if (method !== 'CSS.setStyleSheetText') return {}
+      if (++writes === 1) throw new Error('navigation')
+      if (writes === 3) await new Promise(resolve => { finish = resolve })
+    },
+  }
+  const attempt = styleScrollbars(page, 'dark')
+  assert.equal(styleScrollbars(page, 'dark'), attempt)
+  await attempt
+  assert.equal(page.scrollbarCSS, undefined)
+  await styleScrollbars(page, 'dark')
+  assert.equal(page.scrollbarCSS, 'dark')
+  assert.equal(writes, 2)
+  const late = styleScrollbars(page, 'light')
+  await new Promise(resolve => setImmediate(resolve))
+  page.scrollbarTask = undefined
+  finish()
+  await late
+  assert.equal(page.scrollbarCSS, undefined)
+  await styleScrollbars(page, 'light')
+  assert.equal(page.scrollbarCSS, 'light')
+  assert.equal(writes, 4)
 })

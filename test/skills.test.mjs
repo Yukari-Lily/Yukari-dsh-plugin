@@ -105,7 +105,7 @@ test('scan: directory bundles and flat files are listed, everything else is skip
     await writeFile(path.join(root, '.system', 'SKILL.md'), SKILL('hidden-system'))
     await mkdir(path.join(root, 'no-skill-md'), { recursive: true })
     await writeFile(path.join(root, 'no-skill-md', 'README.md'), 'nothing here\n')
-    await symlink(path.join(root, 'bundle-skill'), path.join(root, 'linked-skill'))
+    await symlink(path.join(root, 'bundle-skill'), path.join(root, 'linked-skill'), process.platform === 'win32' ? 'junction' : 'dir')
 
     const items = await scan()
     assert.deepEqual(items.map((item) => [item.key, item.form]), [
@@ -236,7 +236,8 @@ test('archive entries: a bundle keeps its tree, and symlinks are left out', asyn
     await mkdir(path.join(root, 'arch-skill', 'assets'), { recursive: true })
     await writeFile(path.join(root, 'arch-skill', 'SKILL.md'), SKILL('arch-skill'))
     await writeFile(path.join(root, 'arch-skill', 'assets', 'logo.png'), 'not really a png\n')
-    await symlink(path.join(root, 'arch-skill', 'SKILL.md'), path.join(root, 'arch-skill', 'assets', 'link.md'))
+    await mkdir(path.join(home, 'external'))
+    await symlink(path.join(home, 'external'), path.join(root, 'arch-skill', 'assets', 'link'), process.platform === 'win32' ? 'junction' : 'dir')
 
     const { entries } = await archiveEntries('arch-skill', 'bundle')
     const names = entries.map((entry) => entry.name).sort()
@@ -378,4 +379,34 @@ test('upload: the staging directory is removed even when installation fails', as
   const after = await readdir(os.tmpdir())
   const leftovers = after.filter((name) => name.startsWith('yukari-skill-') && !before.has(name))
   assert.deepEqual(leftovers, [], 'no temporary archive directory survives a failed upload')
+})
+
+test('a disabled name blocks uploads and existing twins are addressed by library', async () => {
+  await withHome(async home => {
+    const upload = () => installUpload({ bytes: Buffer.from(SKILL('twin', 'old')), filename: 'twin.md' })
+    await upload()
+    const off = await setEnabled('twin', 'file', false)
+    await assert.rejects(upload, { appCode: 'skill-exists' })
+    const file = path.join(home, 'skills', 'twin.md')
+    await writeFile(file, SKILL('twin', 'new'))
+    await assert.rejects(removeSkill('twin', 'file'), { appCode: 'skill-exists' })
+    assert.equal((await readSkill('twin', 'file', off)).item.description, 'old')
+    await removeSkill('twin', 'file', off)
+    assert.equal(await readFile(file, 'utf8'), SKILL('twin', 'new'))
+    await assert.rejects(removeSkill('twin', 'file', off), { appCode: 'skill-not-found' })
+  })
+})
+
+test('a truncated body and a stale revision cannot replace another edit', async () => {
+  await withHome(async home => {
+    const { item } = await installUpload({ bytes: Buffer.from(SKILL('draft')), filename: 'draft.md' })
+    const file = path.join(home, 'skills', 'draft.md')
+    await writeFile(file, SKILL('draft', 'new version'))
+    await assert.rejects(saveSkill('draft', 'file', SKILL('draft'), item), { appCode: 'skill-stale' })
+    const huge = SKILL('draft') + 'x'.repeat(MAX_TEXT_BYTES) + 'TAIL'
+    await writeFile(file, huge)
+    const preview = await readSkill('draft', 'file')
+    await assert.rejects(saveSkill('draft', 'file', preview.text, preview.item), { appCode: 'skill-readonly' })
+    assert.equal(await readFile(file, 'utf8'), huge)
+  })
 })

@@ -6,7 +6,7 @@
  * same-directory rename only after extraction and executable verification.
  */
 import { constants, createWriteStream } from 'node:fs'
-import { access, chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { access, chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { Readable, Transform } from 'node:stream'
@@ -22,6 +22,7 @@ export { installCommand, libraryEnvironment, missingLibraries, packagesFor }
 
 export const METADATA_URL = 'https://googlechromelabs.github.io/chrome-for-testing/known-good-versions-with-downloads.json'
 const MAX_METADATA_BYTES = 8 * 1024 * 1024
+const CHROME_VERSION = /^\d{1,8}(?:\.\d{1,8}){3}$/u
 const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 const execFileAsync = promisify(execFile)
 
@@ -66,12 +67,12 @@ export function selectChromeBuild(metadata, platform) {
   if (!metadata || !Array.isArray(metadata.versions)) throw new Error('Chrome for Testing metadata is malformed')
   const stable = typeof metadata.channels?.Stable === 'string' ? metadata.channels.Stable : undefined
   const usable = metadata.versions
-    .filter((entry) => Array.isArray(entry?.downloads?.chrome) && entry.version && (!stable || entry.version === stable))
+    .filter((entry) => Array.isArray(entry?.downloads?.chrome) && CHROME_VERSION.test(entry.version) && (!stable || entry.version === stable))
     .filter((entry) => entry.downloads.chrome.some((file) => file.platform === platform && /^https:\/\/storage\.googleapis\.com\//u.test(file.url)))
   if (usable.length === 0) throw new Error(`Chrome for Testing metadata has no ${platform} download`)
   usable.sort((a, b) => compareVersions(b.version, a.version))
   const build = usable[0]
-  const download = build.downloads.chrome.find((file) => file.platform === platform)
+  const download = build.downloads.chrome.find((file) => file.platform === platform && /^https:\/\/storage\.googleapis\.com\//u.test(file.url))
   return { version: String(build.version), url: download.url, revision: build.revision }
 }
 
@@ -115,7 +116,7 @@ export async function probeLaunch(executablePath, options = {}) {
     const detail = String(error?.stderr || error?.stdout || error?.message || error).trim()
     let missing = missingLibraries(detail)
     // The loader stops at the first missing library; `ldd` lists them all.
-    if (process.platform === 'linux') {
+    if ((options.platform ?? process.platform) === 'linux') {
       try {
         const { stdout } = await execute('ldd', [executablePath], { timeout: options.timeoutMs ?? 15000, env })
         const listed = missingLibraries(stdout)
@@ -226,7 +227,7 @@ export class BrowserRuntime {
 
   /** Run the launch probe through the injectable seam. */
   async #probe(executable) {
-    return (this.#deps.probe ?? probeLaunch)(executable, { env: await this.environment() })
+    return (this.#deps.probe ?? probeLaunch)(executable, { platform: this.#deps.platform, env: await this.environment() })
   }
 
   /**
@@ -238,7 +239,7 @@ export class BrowserRuntime {
     if (probe?.ok !== false || this.#config.autoLibraries === false) return probe
     if (!Array.isArray(probe.missing) || probe.missing.length === 0) return probe
     if (this.#arch() !== 'arm64' && this.#arch() !== 'x64') return probe
-    if (this.#deps.platform !== undefined && this.#deps.platform !== 'linux') return probe
+    if ((this.#deps.platform ?? process.platform) !== 'linux') return probe
     try {
       const result = await installRuntimeLibraries({
         home: this.#home(),
@@ -283,15 +284,54 @@ export class BrowserRuntime {
     return this.ensureReady()
   }
 
+  async #ready(executable, version, source, launch, marker) {
+    if (launch?.ok) await writeFile(marker, version, { mode: 0o600 }).catch(() => {})
+    const { environment, libraries } = this.#state
+    this.#state = { status: 'ready', executablePath: executable, version, source, launch, environment, libraries }
+    return executable
+  }
+
+  /** Upgrade old caches without a network request. A marker is a version hint, never a path. */
+  async #cached(root, platform, marker) {
+    const directory = path.join(root, 'chrome')
+    const entries = await readdir(directory, { withFileTypes: true }).catch(() => [])
+    const versions = entries.filter(item => item.isDirectory() && CHROME_VERSION.test(item.name))
+      .map(item => item.name).sort((a, b) => compareVersions(b, a))
+    if (!versions.length) return null
+    const preferred = await readFile(marker, 'utf8').catch(() => '')
+    if (versions.includes(preferred)) versions.unshift(...versions.splice(versions.indexOf(preferred), 1))
+    const base = await realpath(directory)
+    let repair
+    for (const version of versions) {
+      const folder = path.join(directory, version, platform)
+      const file = executableIn(folder, this.#deps.platform ?? process.platform, this.#arch())
+      try {
+        if (await realpath(file) !== path.join(base, path.relative(directory, file))) continue
+        await verifyExecutable(file)
+        const launch = await this.#probe(file)
+        if (launch?.ok) return this.#ready(file, version, 'cache', launch, marker)
+        if (launch?.missing?.length) repair ??= { file, version, launch }
+      } catch { /* try the next valid installation */ }
+    }
+    if (repair) {
+      const launch = await this.#ensureLibraries(repair.file, repair.launch)
+      return this.#ready(repair.file, repair.version, 'cache', launch, marker)
+    }
+    return null
+  }
+
   async #install() {
-    this.#state = { status: 'installing', progress: { stage: 'metadata' } }
+    this.#state = { status: 'installing', progress: { stage: 'cache' } }
     const progress = (value) => {
       this.#state = { ...this.#state, progress: { ...this.#state.progress, ...value } }
     }
     try {
       const platform = chromePlatform(this.#deps.platform ?? process.platform, this.#deps.arch ?? process.arch)
-      const home = this.#deps.home ?? process.env.DSH_HOME ?? path.join(homedir(), '.dsh')
-      const root = path.join(home, 'browser-runtime')
+      const root = path.join(this.#home(), 'browser-runtime')
+      const marker = path.join(root, `last-good-${platform}`)
+      const cached = await this.#cached(root, platform, marker)
+      if (cached) return cached
+      progress({ stage: 'metadata' })
       const metadataFile = path.join(root, `metadata-${process.pid}-${Date.now()}.json`)
       await mkdir(root, { recursive: true })
       try {
@@ -306,10 +346,8 @@ export class BrowserRuntime {
         const executable = executableIn(destination, this.#deps.platform ?? process.platform, this.#deps.arch ?? process.arch)
         try {
           await verifyExecutable(executable)
-          this.#state = { status: 'ready', executablePath: executable, version: build.version, source: 'cache' }
           const cachedLaunch = await this.#ensureLibraries(executable, await this.#probe(executable))
-          this.#state = { ...this.#state, launch: cachedLaunch }
-          return executable
+          return this.#ready(executable, build.version, 'cache', cachedLaunch, marker)
         } catch { /* install this version below */ }
         const staging = await mkdtemp(path.join(root, '.staging-'))
         try {
@@ -330,12 +368,10 @@ export class BrowserRuntime {
           } catch (error) {
             if (error?.code !== 'EEXIST' && error?.code !== 'ENOTEMPTY') throw error
           }
-          if (this.#deps.platform !== 'win32') await chmod(executable, 0o755).catch(() => {})
+          if ((this.#deps.platform ?? process.platform) !== 'win32') await chmod(executable, 0o755).catch(() => {})
           await verifyExecutable(executable)
-          this.#state = { status: 'ready', executablePath: executable, version: build.version, source: 'download' }
           const freshLaunch = await this.#ensureLibraries(executable, await this.#probe(executable))
-          this.#state = { ...this.#state, launch: freshLaunch }
-          return executable
+          return this.#ready(executable, build.version, 'download', freshLaunch, marker)
         } finally {
           await rm(staging, { recursive: true, force: true })
         }

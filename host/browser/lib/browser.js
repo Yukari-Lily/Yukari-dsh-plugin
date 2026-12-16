@@ -584,7 +584,8 @@ export class BrowserManager {
         for (const page of this.#pages.values()) {
           if (page.sessionId !== sessionId) continue
           page.frameId = params.frame.id
-          page.scrollbarCSS = undefined
+          page.scrollbarCSS = page.scrollbarTask = undefined
+          page.scrollbarRetryAt = 0
         }
       }
       this.#view.event(method, params, sessionId)
@@ -1076,9 +1077,9 @@ export class BrowserManager {
       this.#view.refuse()
       return { tabs, active: page.targetId, version: this.#view.version, refused }
     }
-    if (this.#scrollbarCSS && page.scrollbarCSS !== this.#scrollbarCSS) {
+    if (this.#scrollbarCSS && page.scrollbarCSS !== this.#scrollbarCSS && !(page.scrollbarRetryAt > Date.now())) {
       await styleScrollbars(page, this.#scrollbarCSS)
-      if (page.targetId !== this.#active || client !== this.#client || !page.scrollbarCSS) return { changed: true }
+      if (page.targetId !== this.#active || client !== this.#client) return { changed: true }
     }
     const size = page.viewport ?? this.#config
     const version = await this.#view.watch(page)

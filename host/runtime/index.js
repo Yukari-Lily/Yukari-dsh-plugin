@@ -147,6 +147,7 @@ export function apply(ctx, config = {}) {
   /** Windows clients have no npm and own their process lifecycle. */
   const updateSupported = supportsDshUpdate()
   const restartSupported = supportsDshRestart()
+  const missingCommand = restartMode === 'command' && !restartCommand.trim()
 
   /** Latest reading of the copy on disk; `null` until something asked for it. */
   let installed = { value: running?.version ?? null, at: 0, error: null }
@@ -158,11 +159,9 @@ export function apply(ctx, config = {}) {
   let busy = null
   /** 上一次安装留在这里；面板据此提示"没生效"并提供回撤。 */
   let lastUpdate = readLastUpdate(updateFile, running?.version)
-  /** Set while a restart is scheduled but has not fired yet. */
-  let restartPending = false
 
-/** What the lock holder is doing, in the panel's words. */
-const BUSY_LABELS = { check: '检查更新', update: '安装更新' }
+  /** What the lock holder is doing, in the panel's words. */
+  const BUSY_LABELS = { check: '检查更新', update: '安装更新' }
 
   /**
    * Run one operation under the single-operation lock.
@@ -206,7 +205,7 @@ const BUSY_LABELS = { check: '检查更新', update: '安装更新' }
   /** Everything the panel renders on load. */
   async function snapshot() {
     const disk = await installState()
-    const plan = restartPlan()
+    const plan = missingCommand ? { strategy: 'command' } : restartPlan()
     const current = running?.version ?? disk.value ?? null
     const latest = update.latest
     return {
@@ -231,7 +230,8 @@ const BUSY_LABELS = { check: '检查更新', update: '安装更新' }
           updateSupported && (latest !== null && current !== null ? compare(latest, current) > 0 : latest !== null && current === null),
       },
       restart: {
-        supported: restartSupported,
+        supported: restartSupported && !missingCommand,
+        missingCommand,
         mode: restartMode,
         strategy: plan.strategy,
         delayMs: restartDelayMs,
@@ -280,6 +280,7 @@ const BUSY_LABELS = { check: '检查更新', update: '安装更新' }
    */
   async function upgrade(request = {}) {
     if (!updateSupported) throw appError('Windows 客户端不提供 dsh 自更新，请使用客户端自身的更新入口', 'runtime-update-unsupported')
+    const restartAfter = request.restart === true ? restartPlan() : null
     return await exclusive('update', async () => {
       const at = new Date().toISOString()
       let target = typeof request.version === 'string' && request.version.trim() !== '' ? request.version.trim() : null
@@ -343,9 +344,8 @@ const BUSY_LABELS = { check: '检查更新', update: '安装更新' }
       const repair = await npm.repairNativeModules()
       await installState(true)
       let restarted = false
-      if (request.restart === true) {
-        scheduleRestart(restartPlan(), { delayMs: restartDelayMs, journalFile, reason: `update ${target}` })
-        restartPending = true
+      if (restartAfter) {
+        scheduleRestart(restartAfter, { delayMs: restartDelayMs, journalFile, reason: `update ${target}` })
         restarted = true
       }
       lastUpdate = { from: before ?? null, to: target, at, applied: false }
@@ -372,7 +372,6 @@ const BUSY_LABELS = { check: '检查更新', update: '安装更新' }
   async function restart(request = {}) {
     const plan = restartPlan()
     if (request.dryRun === true) return { scheduled: false, dryRun: true, strategy: plan.strategy, reason: plan.reason }
-    if (restartPending) throw appError('重启已经在队列里', 'restart-queued')
     // A restart during an install is the failure this lock exists to prevent.
     const holder = busyLabel()
     if (holder !== null) {
@@ -388,7 +387,6 @@ const BUSY_LABELS = { check: '检查更新', update: '安装更新' }
       journalFile,
       reason: typeof request.reason === 'string' ? request.reason : 'panel',
     })
-    restartPending = true
     lastAction = {
       kind: 'restart',
       at: new Date().toISOString(),
@@ -580,7 +578,7 @@ const BUSY_LABELS = { check: '检查更新', update: '安装更新' }
             return
           }
           if (action === 'restart') {
-            if (!restartSupported) throw appError('Windows 客户端不支持从面板重启 dsh', 'runtime-restart-unsupported')
+            if (!restartSupported && body.dryRun !== true) throw appError('Windows 客户端不支持从面板重启 dsh', 'runtime-restart-unsupported')
             const result = await restart({ dryRun: body.dryRun === true, delayMs: body.delayMs, reason: 'panel' })
             sendJson(res, 202, { ok: true, ...result })
             return

@@ -211,6 +211,14 @@ export async function removeCreatedFiles({ persistence, header, directory, roots
       continue // already gone
     }
     if (!info.isFile() && !info.isSymbolicLink()) continue
+    // An ancestor may have become a junction after the tool created the file.
+    const realBase = await fs.realpath(base).catch(() => null)
+    const realParent = await fs.realpath(path.dirname(file)).catch(() => null)
+    const actual = realParent && path.join(realParent, path.basename(file))
+    if (!isInside(realBase, actual) || isInside(home, actual)) {
+      notes.push(`跳过路径已变化的文件：${file}`)
+      continue
+    }
     // A file born before the chat existed was not created by it (rewritten at most).
     const born = Number(info.birthtimeMs) || 0
     if (born > 0 && createdAt > 0 && born < createdAt - 5000) {

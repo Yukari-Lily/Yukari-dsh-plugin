@@ -9,11 +9,11 @@ globalThis.document = bootstrap.window.document
 const { mountPanel } = await import('./ui-dom-harness.mjs')
 bootstrap.window.close()
 
-async function sidebar(t) {
+async function sidebar(t, routes = {}) {
   let socket, visible = true, drawn = 0, acknowledgements = 0
   const actions = []
   const registry = { register: () => () => {} }
-  const panel = mountPanel({}, { services: { sidebarRightTabs: registry } })
+  const panel = mountPanel(routes, { services: { sidebarRightTabs: registry } })
   const { window, container, waitFor, tick } = panel
   const set = (key, value) => {
     const original = Object.getOwnPropertyDescriptor(globalThis, key)
@@ -53,7 +53,7 @@ async function sidebar(t) {
   socket.receive({ view: null })
   assert.ok(await waitFor(() => container.textContent.includes('bStart')))
   assert.equal(actions.length, 0)
-  return { ...panel, socket, actions, render, hide: () => { visible = false },
+  return { ...panel, socket, currentSocket: () => socket, actions, render, hide: () => { visible = false },
     drawn: () => drawn, acknowledgements: () => acknowledgements }
 }
 
@@ -136,6 +136,11 @@ test('the real sidebar aligns its controls, composition, wheel and touch with th
   paste.clipboardData = { getData: () => '粘贴' }
   input.dispatchEvent(paste)
   assert.deepEqual(actions.filter(a => a.type === 'text').map(a => a.text), ['组合', '粘贴'])
+  const oversize = new window.Event('paste', { bubbles: true, cancelable: true })
+  oversize.clipboardData = { getData: () => '粘'.repeat(16385) }
+  input.dispatchEvent(oversize)
+  assert.ok(await waitFor(() => container.textContent.includes('bTextTooLong')))
+  assert.equal(actions.filter(a => a.type === 'text').length, 2, 'no partial paste')
   await tick()
   const wheel = deltaY => canvas.dispatchEvent(new window.WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true }))
   assert.equal(wheel(12), false, 'wheel scrolling never moves the chat')
@@ -157,4 +162,50 @@ test('the real sidebar aligns its controls, composition, wheel and touch with th
   hide()
   await render()
   assert.equal(socket.readyState, 3)
+})
+
+test('reconnect keeps HTTP input ordered until the first live frame and ignores the old channel', async t => {
+  const http = []
+  const state = { active: 'tab', version: 'v1', tabs: [{ id: 'tab', url: 'https://example.com', title: 'sample' }] }
+  let polling, complete, finish
+  const panel = await sidebar(t, {
+    '/browser/api/view': (_url, init) => {
+      polling = init.signal
+      return new Promise(resolve => { finish = resolve })
+    },
+    '/browser/api/control': (_url, init) => {
+      http.push(JSON.parse(init.body))
+      return new Promise(resolve => { complete = resolve })
+    },
+  })
+  const { window, container, socket, currentSocket, waitFor, actions, tick, drawn } = panel
+  socket.receive({ view: state })
+  socket.receive(new Blob())
+  assert.ok(await waitFor(() => actions.some(a => a.type === 'resize')))
+  const paste = text => {
+    const event = new window.Event('paste', { bubbles: true, cancelable: true })
+    event.clipboardData = { getData: () => text }
+    container.querySelector('textarea').dispatchEvent(event)
+  }
+  socket.close()
+  assert.ok(await waitFor(() => polling && currentSocket() !== socket))
+  const fresh = currentSocket()
+  fresh.receive({ view: state })
+  assert.equal(polling.aborted, false)
+  paste('first')
+  assert.equal(http[0].text, 'first')
+  fresh.receive(new Blob())
+  assert.ok(await waitFor(() => drawn() === 2))
+  assert.equal(polling.aborted, true)
+  paste('next')
+  await tick()
+  assert.deepEqual(actions.filter(a => a.type === 'text'), [])
+  complete({ ok: true })
+  assert.ok(await waitFor(() => actions.some(a => a.text === 'next')))
+  finish({ view: null })
+  socket.receive({ view: null })
+  await tick()
+  assert.equal(http.length, 1)
+  assert.deepEqual(actions.filter(a => a.type === 'text').map(a => a.text), ['next'])
+  assert.ok(container.querySelector('textarea'))
 })

@@ -376,3 +376,17 @@ test('gate: a compaction request for a marked session is never retried', async (
     assert.equal(handler({ ...gateRequest('session-gate'), purpose }, () => raw), raw, purpose)
   }
 })
+
+test('settings failures do not report a saved prompt or change live state', async t => {
+  const { home, routes } = await withPlugin(t)
+  const url = '/purge/api/config'
+  const before = (await call(routes[0], 'GET', url)).json
+  const { mkdir } = await import('node:fs/promises')
+  await mkdir(path.join(home, 'purge-settings.json'))
+  const result = await call(routes[0], 'POST', url, { prompt: 'draft', anchor: !before.settings.anchor })
+  assert.equal(result.status, 500)
+  const after = (await call(routes[0], 'GET', url)).json
+  assert.equal(after.prompt, before.prompt)
+  assert.deepEqual(after.settings, before.settings)
+  await assert.rejects(readFile(path.join(home, 'purge-prompt.md')), { code: 'ENOENT' })
+})

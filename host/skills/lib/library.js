@@ -14,8 +14,9 @@
  * also what tells the host to refresh, so neither direction needs a restart.
  * @module yukari-dsh-plugin/skills/lib/library
  */
+import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { copyFile, cp, lstat, mkdir, open, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { copyFile, cp, lstat, mkdir, open, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { appError, messageOf } from '../../shared/http.js'
 import { resolveDshHome } from '../../shared/home.js'
@@ -90,8 +91,14 @@ async function readHead(file, limit) {
     const info = await handle.stat()
     const length = Math.min(info.size, limit)
     const buffer = Buffer.alloc(length)
-    const { bytesRead } = await handle.read(buffer, 0, length, 0)
-    return { text: buffer.subarray(0, bytesRead).toString('utf8'), size: info.size, mtime: info.mtimeMs }
+    for (let pos = 0; pos < length;) {
+      const { bytesRead } = await handle.read(buffer, pos, length - pos, pos)
+      if (!bytesRead) throw new Error('读取时文件已改变')
+      pos += bytesRead
+    }
+    const revision = createHash('sha256').update(`${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`)
+      .update(buffer.subarray(0, HEAD_BYTES)).digest('hex')
+    return { text: buffer.toString('utf8'), size: info.size, mtime: info.mtimeMs, revision }
   } finally {
     await handle.close()
   }
@@ -113,7 +120,7 @@ export async function listEntries(base) {
     if (entry.name === '.system' || entry.isSymbolicLink()) continue
     if (entry.isDirectory()) {
       // 没有 SKILL.md 的目录不是技能包，宿主也不会加载它。
-      if ((await statOrNull(path.join(base, entry.name, 'SKILL.md'))) !== null) found.push({ key: entry.name, form: 'bundle' })
+      if ((await statOrNull(path.join(base, entry.name, 'SKILL.md')))?.isFile()) found.push({ key: entry.name, form: 'bundle' })
     } else if (entry.isFile() && entry.name.endsWith('.md')) {
       found.push({ key: entry.name.slice(0, -3), form: 'file' })
     }
@@ -164,6 +171,7 @@ async function describeEntry(base, state, key, form) {
     modelInvocable: parsed.modelInvocable,
     userInvocable: parsed.userInvocable,
     mtime: head.mtime,
+    revision: head.revision,
     problem: parsed.problem,
     detail: parsed.detail,
   }
@@ -187,16 +195,26 @@ export async function scan() {
   return items
 }
 
-/** Find one entry in either library; `null` when neither holds it. */
-async function locate(key, form) {
+/** Resolve old clients only when the key is unambiguous. Never switch libraries on a stale selection. */
+async function locate(key, form, selected = {}) {
+  assertKey(key)
+  assertForm(form)
   const { root, disabledRoot } = libraries()
-  for (const [base, state] of [
-    [root, 'enabled'],
-    [disabledRoot, 'disabled'],
-  ]) {
-    if ((await statOrNull(itemPath(base, key, form))) !== null) return { base, state }
+  let result
+  for (const [base, state] of [[root, 'enabled'], [disabledRoot, 'disabled']]) {
+    if (selected.state !== undefined && selected.state !== state) continue
+    const info = await statOrNull(itemPath(base, key, form))
+    if (!(form === 'file' ? info?.isFile() : info?.isDirectory())) continue
+    if (form === 'bundle' && !(await statOrNull(skillFile(base, key, form)))?.isFile()) continue
+    if (result) throw appError('有多个同名技能，请刷新列表再选择。', 'skill-exists', undefined, 409)
+    result = { base, state }
   }
-  return null
+  if (!result) throw appError('找不到这个技能。', 'skill-not-found', undefined, 404)
+  if (selected.revision !== undefined) {
+    const head = await readHead(skillFile(result.base, key, form), HEAD_BYTES)
+    if (head.revision !== selected.revision) throw appError('技能已变化，请刷新后重试。', 'skill-stale', undefined, 409)
+  }
+  return result
 }
 
 /**
@@ -204,13 +222,11 @@ async function locate(key, form) {
  * @param key - entry name.
  * @param form - `bundle` or `file`.
  */
-export async function readSkill(key, form) {
-  const found = await locate(key, form)
-  if (found === null) throw appError('找不到这个技能。', 'skill-not-found', undefined, 404)
+export async function readSkill(key, form, selected) {
+  const found = await locate(key, form, selected)
   const head = await readHead(skillFile(found.base, key, form), MAX_TEXT_BYTES)
-  const full = await stat(skillFile(found.base, key, form))
   const item = await describeEntry(found.base, found.state, key, form)
-  return { item, text: head.text, truncated: full.size > MAX_TEXT_BYTES }
+  return { item: { ...item, revision: head.revision }, text: head.text, truncated: head.size > MAX_TEXT_BYTES }
 }
 
 /** Write a file atomically: the visible path is either old or new, never half. */
@@ -230,7 +246,7 @@ async function writeAtomic(file, text) {
  * @param text - candidate file body.
  * @returns the parsed fields.
  */
-function validate(text) {
+export function validate(text) {
   if (Buffer.byteLength(String(text ?? ''), 'utf8') > MAX_TEXT_BYTES) {
     throw appError(`技能正文超过 ${Math.round(MAX_TEXT_BYTES / 1024)} KB，请精简后再保存。`, 'skill-text-too-large')
   }
@@ -245,17 +261,18 @@ function validate(text) {
  * @param form - `bundle` or `file`.
  * @param text - new file body.
  */
-export async function saveSkill(key, form, text) {
-  const found = await locate(key, form)
-  if (found === null) throw appError('找不到这个技能。', 'skill-not-found', undefined, 404)
+export async function saveSkill(key, form, text, selected) {
+  const found = await locate(key, form, selected)
   const parsed = validate(text)
+  const original = await lstat(skillFile(found.base, key, form))
+  if (original.size > MAX_TEXT_BYTES) throw appError('原文超过编辑上限，仅可预览。', 'skill-readonly', undefined, 409)
   await writeAtomic(skillFile(found.base, key, form), text)
   const item = await describeEntry(found.base, found.state, key, form)
   return { item, notes: parsed.name !== key ? ['name-differs'] : [] }
 }
 
 /** Refuse a move whose destination is already taken, in either shape. */
-async function assertFree(base, key, form) {
+async function assertFree(base, key) {
   for (const other of FORMS) {
     if (await statOrNull(itemPath(base, key, other)) !== null) {
       throw appError(`「${key}」在目标目录里已经存在，请先处理同名条目。`, 'skill-exists')
@@ -297,15 +314,14 @@ async function moveEntry(from, to, key, form) {
  * @param form - `bundle` or `file`.
  * @param enabled - target state.
  */
-export async function setEnabled(key, form, enabled) {
+export async function setEnabled(key, form, enabled, selected) {
   const { root, disabledRoot } = libraries()
-  const found = await locate(key, form)
-  if (found === null) throw appError('找不到这个技能。', 'skill-not-found', undefined, 404)
+  const found = await locate(key, form, selected)
   const wanted = enabled === true ? 'enabled' : 'disabled'
   if (found.state === wanted) return describeEntry(found.base, found.state, key, form)
   const destination = wanted === 'enabled' ? root : disabledRoot
   await mkdir(destination, { recursive: true })
-  await assertFree(destination, key, form)
+  await assertFree(destination, key)
   await moveEntry(found.base, destination, key, form)
   return describeEntry(destination, wanted, key, form)
 }
@@ -315,9 +331,8 @@ export async function setEnabled(key, form, enabled) {
  * @param key - entry name.
  * @param form - `bundle` or `file`.
  */
-export async function removeSkill(key, form) {
-  const found = await locate(key, form)
-  if (found === null) throw appError('找不到这个技能。', 'skill-not-found', undefined, 404)
+export async function removeSkill(key, form, selected) {
+  const found = await locate(key, form, selected)
   const target = itemPath(found.base, key, form)
   if (form === 'bundle') await rm(target, { recursive: true, force: false })
   else await unlink(target)
@@ -332,9 +347,8 @@ export async function removeSkill(key, form) {
  * @param key - entry name.
  * @param form - `bundle` or `file`.
  */
-export async function archiveEntries(key, form) {
-  const found = await locate(key, form)
-  if (found === null) throw appError('找不到这个技能。', 'skill-not-found', undefined, 404)
+export async function archiveEntries(key, form, selected) {
+  const found = await locate(key, form, selected)
   const item = await describeEntry(found.base, found.state, key, form)
   const prefix = item.name === '' ? key : item.name
   if (form === 'file') return { entries: [{ name: `${prefix}.md`, path: skillFile(found.base, key, form) }], item }
@@ -356,20 +370,21 @@ export async function archiveEntries(key, form) {
   return { entries, item }
 }
 
+async function installRoot(key) {
+  const { root, disabledRoot } = libraries()
+  await assertFree(root, key)
+  await assertFree(disabledRoot, key)
+  await mkdir(root, { recursive: true })
+  return root
+}
+
 /**
  * Install a flat skill file.
  * @param text - file body.
- * @param filename - name the upload arrived with, for the error message only.
  */
-export async function installFlat(text, filename) {
+export async function installFlat(text) {
   const parsed = validate(text)
-  const { root } = libraries()
-  await mkdir(root, { recursive: true })
-  for (const other of FORMS) {
-    if ((await statOrNull(itemPath(root, parsed.name, other))) !== null) {
-      throw appError(`已经有一个叫「${parsed.name}」的技能了，请先删除或改名（上传的文件是「${filename}」）。`, 'skill-exists')
-    }
-  }
+  const root = await installRoot(parsed.name)
   await writeAtomic(path.join(root, `${parsed.name}.md`), text)
   const item = await describeEntry(root, 'enabled', parsed.name, 'file')
   return { item, notes: [] }
@@ -381,13 +396,7 @@ export async function installFlat(text, filename) {
  * @param parsed - validated frontmatter.
  */
 export async function installBundle(source, parsed) {
-  const { root } = libraries()
-  await mkdir(root, { recursive: true })
-  for (const other of FORMS) {
-    if ((await statOrNull(itemPath(root, parsed.name, other))) !== null) {
-      throw appError(`已经有一个叫「${parsed.name}」的技能了，请先删除。`, 'skill-exists')
-    }
-  }
+  const root = await installRoot(parsed.name)
   const target = itemPath(root, parsed.name, 'bundle')
   try {
     await cp(source, target, { recursive: true, errorOnExist: true, force: false })

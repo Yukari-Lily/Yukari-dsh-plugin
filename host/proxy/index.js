@@ -58,7 +58,6 @@ function requireNodeId(nodes, args) {
  * @param config - plugin row config used as first-run defaults.
  */
 export function apply(ctx, config = {}) {
-  markMounted(ctx, 'proxy')
   const log = (message) => {
     try {
       ctx.logger?.('ss-proxy')?.warn?.(message)
@@ -67,6 +66,7 @@ export function apply(ctx, config = {}) {
     }
   }
   const controller = new ProxyController({ config, log })
+  markMounted(ctx, 'proxy', () => ({ localPort: controller.listenerPort }))
 
   ctx.effect(async () => {
     await controller.init()

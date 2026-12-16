@@ -6,32 +6,15 @@
  * @module @local/chat-manager/preview
  */
 
+import { surfaceNodes } from '../../shared/surface.js'
+
 /** 一张卡片最多携带的对话条数。 */
 const DEFAULT_MESSAGES = 6
 
 /** 单条正文上限；界面另有行数截断。 */
 const MAX_TEXT_CHARS = 2000
 
-/** 参与 surface 替换计算的事件。 */
-const SURFACE_TYPES = new Set(['system/message', 'developer/message', 'user/message', 'assistant/message', 'tool/result'])
-
-/** 当前对话面上的事件序号。 */
-function activeSeqs(events) {
-  const nodes = []
-  for (const event of events) {
-    if (!SURFACE_TYPES.has(event?.type)) continue
-    if (event.surfaceOp === 'append') {
-      nodes.push(event.seq)
-      continue
-    }
-    if (event.surfaceOp === undefined) continue
-    const start = nodes.indexOf(event.surfaceOp.startSeq)
-    const end = nodes.indexOf(event.surfaceOp.endSeq)
-    if (start === -1 || end === -1 || start > end) continue
-    nodes.splice(start, end - start + 1, event.seq)
-  }
-  return new Set(nodes)
-}
+const activeSeqs = events => new Set(surfaceNodes(events))
 
 /** 一条用户或助手消息的纯文本。 */
 function messageOf(event) {

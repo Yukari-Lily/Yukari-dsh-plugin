@@ -44,6 +44,14 @@ function publicAccount(raw) {
   }
 }
 
+/** A registration belongs to one account and one concrete key. Legacy entries need verification. */
+function registration(meta, key) {
+  const accountId = meta.account?.id
+  const stored = meta.signing
+  return Number.isSafeInteger(accountId) && accountId > 0 && stored?.accountId === accountId &&
+    key?.fingerprint && stored.fingerprint === key.fingerprint ? stored : {}
+}
+
 /** Validate and normalize the pasted token. */
 function normalizeToken(raw) {
   const token = String(raw ?? '').trim()
@@ -117,6 +125,7 @@ export class GitHubController {
     try {
       const permissionErrors = await this.#store.normalizePermissions()
       for (const error of permissionErrors) this.#log(`could not repair permissions: ${messageOf(error)}`)
+      if (!this.#git.managed) return
       if (token === null) {
         // 没有令牌时也走释放路径：还有别的实例在用时保留它安装的 include。
         await this.#git.release()
@@ -156,26 +165,23 @@ export class GitHubController {
     const meta = await this.#store.readMeta()
     const git = await this.#git.inspect()
     const key = await this.#signing.read()
-    const stored = meta.signing !== null && typeof meta.signing === 'object' ? meta.signing : {}
+    const stored = token ? registration(meta, key) : {}
     const storedKeyId = Number.isInteger(stored.keyId) ? stored.keyId : null
     const manualAt = typeof stored.manualAt === 'string' ? stored.manualAt : null
-    // 指纹对得上才算登记过：密钥重新生成过，旧的登记 id 就不能再用。手动添加没有
-    // 密钥 id（令牌读不到列表），用 manualAt 记下"用户说已经加过了"。
-    const registered =
-      key !== null &&
-      key.fingerprint !== null &&
-      stored.fingerprint === key.fingerprint &&
-      (storedKeyId !== null || manualAt !== null)
+    const registered = storedKeyId !== null || manualAt !== null
     return {
       configured: token !== null,
       host: 'github.com',
-      account: publicAccount(meta.account),
+      account: token ? publicAccount(meta.account) : null,
       git: {
         ...git,
+        managed: this.#git.managed,
+        includePath: this.#git.managed ? git.includePath : null,
         tokenFile: this.#store.paths.tokenFile,
         error: redact(git.error ?? (git.helperInstalled ? null : this.#gitError), token),
       },
       signing: {
+        managed: this.#git.managed,
         enabled: git.signingEnabled,
         keyFile: this.#store.paths.signingKeyFile,
         publicKey: key?.publicKey ?? null,
@@ -189,49 +195,63 @@ export class GitHubController {
     }
   }
 
-  /** Validate a token, persist it, and install the helper. */
+  #requireManaged() {
+    if (!this.#git.managed) throw appError('当前平台不支持自动配置 Git 凭据和提交签名', 'github-managed-unsupported')
+  }
+
+  /** Persist the two files as one change. A login rename keeps a verified numeric identity. */
+  async #updateAccount(token, replace) {
+    const previous = await this.#store.readToken()
+    const meta = await this.#store.readMeta()
+    try {
+      const account = await getUser(token, { fetchImpl: this.#fetchImpl })
+      const now = new Date().toISOString()
+      const same = account.id !== null && account.id === meta.account?.id && previous !== null
+      const next = { ...meta, version: 1, account: { ...account, verifiedAt: now }, updatedAt: now }
+      if (!same) delete next.signing
+      if (replace) await this.#store.writeToken(token)
+      try {
+        await this.#store.writeMeta(next)
+      } catch (error) {
+        if (replace) {
+          if (previous === null) await this.#store.removeToken()
+          else await this.#store.writeToken(previous)
+        }
+        throw error
+      }
+      if (!same) this.#signingError = null
+      return next
+    } catch (error) {
+      throw new Error(redact(redact(messageOf(error), token), previous))
+    }
+  }
+
+  async #signingMeta(token) {
+    let meta = await this.#store.readMeta()
+    if (!meta.account?.id) meta = await this.#updateAccount(token, false)
+    if (!meta.account?.id) throw appError('请先验证当前 GitHub 账号', 'github-account-unverified')
+    return meta
+  }
+
+  /** Validate a token, persist it, and install the helper where available. */
   async saveToken(raw) {
     return this.#serial(async () => {
       const token = normalizeToken(raw)
-      let account
-      try {
-        account = await getUser(token, { fetchImpl: this.#fetchImpl })
-      } catch (error) {
-        throw new Error(redact(messageOf(error), token))
-      }
-      const now = new Date().toISOString()
-      try {
-        await this.#store.writeToken(token)
-        const meta = await this.#store.readMeta()
-        await this.#store
-          .writeMeta({ ...meta, version: 1, account: { ...account, verifiedAt: now }, updatedAt: now })
-          .catch((error) => this.#log(`could not save GitHub metadata: ${messageOf(error)}`))
+      await this.#updateAccount(token, true)
+      if (this.#git.managed) {
         const result = await this.#git.install()
         this.#gitError = result.ok ? null : redact(result.error, token)
         if (!result.ok) this.#log(`could not install git credentials: ${this.#gitError}`)
-      } catch (error) {
-        throw new Error(redact(messageOf(error), token))
       }
       return this.state()
     })
   }
 
-  /** Re-read the GitHub account with the stored token. */
   async verify() {
     return this.#serial(async () => {
       const token = await this.#store.readToken()
       if (token === null) throw appError('尚未配置 GitHub 令牌', 'github-token-missing')
-      let account
-      try {
-        account = await getUser(token, { fetchImpl: this.#fetchImpl })
-      } catch (error) {
-        throw new Error(redact(messageOf(error), token))
-      }
-      const now = new Date().toISOString()
-      const meta = await this.#store.readMeta()
-      await this.#store
-        .writeMeta({ ...meta, version: 1, account: { ...account, verifiedAt: now }, updatedAt: now })
-        .catch((error) => this.#log(`could not save GitHub metadata: ${messageOf(error)}`))
+      await this.#updateAccount(token, false)
       return this.state()
     })
   }
@@ -259,6 +279,7 @@ export class GitHubController {
 
   /** Reinstall the helper and include after a manual edit or a bad restore. */
   async install() {
+    this.#requireManaged()
     return this.#serial(async () => {
       const token = await this.#store.readToken()
       if (token === null) throw appError('尚未配置 GitHub 令牌', 'github-token-missing')
@@ -276,6 +297,7 @@ export class GitHubController {
    * 生成、本机照样能签，面板给出公钥和手动添加的入口。真失败只报真正失败的那一步。
    */
   async enableSigning() {
+    this.#requireManaged()
     return this.#serial(async () => {
       const token = await this.#store.readToken()
       if (token === null) throw appError('尚未配置 GitHub 令牌', 'github-token-missing')
@@ -292,6 +314,7 @@ export class GitHubController {
       if (current.signingKey !== '' && current.signingKey !== this.#store.paths.signingPublicKeyFile) {
         throw appError(`全局 git 已配置 user.signingkey = ${current.signingKey}，请先取消原有签名配置再启用提交签名。`, 'github-signing-conflict')
       }
+      const meta = await this.#signingMeta(token)
       const key = await this.#signing.generate()
       if (key === null) throw new Error('生成签名密钥失败：没有读到公钥')
       await this.#signing.writeAllowedSigners(key.publicKey)
@@ -302,11 +325,11 @@ export class GitHubController {
       } catch (failure) {
         problems.push(redact(messageOf(failure), token))
       }
-      const meta = await this.#store.readMeta()
       await this.#store.writeMeta({
         ...meta,
         version: 1,
         signing: {
+          accountId: meta.account.id,
           fingerprint: key.fingerprint,
           keyId,
           registeredAt: keyId === null ? null : new Date().toISOString(),
@@ -315,7 +338,7 @@ export class GitHubController {
       })
       const result = await this.#git.install()
       this.#gitError = result.ok ? null : redact(result.error, token)
-      if (!result.ok) this.#log(`could not install git credentials: ${this.#gitError}`)
+      if (!result.ok) problems.push(this.#gitError)
       if (result.ok && !(await this.#git.inspect()).signingEnabled) {
         problems.push('提交签名配置被全局 git 配置覆盖，未生效；请检查 ~/.gitconfig 中的 gpg.format、commit.gpgsign 与 user.signingkey。')
       }
@@ -332,10 +355,12 @@ export class GitHubController {
    * 的私钥，面板把原因报出来，让人能去 GitHub 上手动删。
    */
   async disableSigning() {
+    this.#requireManaged()
     return this.#serial(async () => {
       const token = await this.#store.readToken().catch(() => null)
       const meta = await this.#store.readMeta()
-      const keyId = Number.isInteger(meta.signing?.keyId) ? meta.signing.keyId : null
+      const stored = registration(meta, await this.#signing.read())
+      const keyId = Number.isInteger(stored.keyId) ? stored.keyId : null
       let error = null
       if (keyId !== null) {
         if (token === null) {
@@ -367,15 +392,19 @@ export class GitHubController {
    * `verification` 为准，这里只是不让面板说反话。
    */
   async markSigningManual() {
+    this.#requireManaged()
     return this.#serial(async () => {
       const key = await this.#signing.read()
       if (key === null) throw appError('尚未生成签名密钥，无法登记', 'github-signing-missing')
-      const meta = await this.#store.readMeta()
-      const stored = meta.signing !== null && typeof meta.signing === 'object' ? meta.signing : {}
+      const token = await this.#store.readToken()
+      if (!token) throw appError('尚未配置 GitHub 令牌', 'github-token-missing')
+      const meta = await this.#signingMeta(token)
+      const stored = registration(meta, key)
       await this.#store.writeMeta({
         ...meta,
         version: 1,
         signing: {
+          accountId: meta.account.id,
           fingerprint: key.fingerprint,
           keyId: Number.isInteger(stored.keyId) ? stored.keyId : null,
           registeredAt: typeof stored.registeredAt === 'string' ? stored.registeredAt : null,
@@ -392,7 +421,8 @@ export class GitHubController {
     return this.#serial(async () => {
       const token = await this.#store.readToken().catch(() => null)
       const meta = await this.#store.readMeta()
-      const keyId = Number.isInteger(meta.signing?.keyId) ? meta.signing.keyId : null
+      const stored = registration(meta, await this.#signing.read())
+      const keyId = Number.isInteger(stored.keyId) ? stored.keyId : null
       if (keyId !== null && token !== null) {
         try {
           await removeSigningKey(token, keyId, { fetchImpl: this.#fetchImpl })
@@ -403,7 +433,7 @@ export class GitHubController {
       }
       await this.#store.clear()
       try {
-        await this.#git.uninstall()
+        if (this.#git.managed) await this.#git.uninstall()
         this.#gitError = null
       } catch (error) {
         this.#gitError = redact(messageOf(error), token)
@@ -420,6 +450,7 @@ export class GitHubController {
    * (or another process on the same DSH_HOME) may still be pushing with it.
    */
   async dispose() {
+    if (!this.#git.managed) return
     try {
       await this.#git.release()
     } catch (error) {

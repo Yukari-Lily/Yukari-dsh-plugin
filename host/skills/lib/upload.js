@@ -17,8 +17,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { appError, messageOf } from '../../shared/http.js'
 import { extractZipArchive } from '../../shared/zip.js'
-import { readSkillText } from './frontmatter.js'
-import { exists, installBundle, installFlat } from './library.js'
+import { exists, installBundle, installFlat, validate } from './library.js'
 
 /** One upload may not carry more than this. */
 export const MAX_UPLOAD_BYTES = 16 * 1024 * 1024
@@ -89,8 +88,7 @@ async function installArchive(bytes) {
     if (source === null) {
       throw appError('压缩包里没有找到 SKILL.md。请把含 SKILL.md 的技能目录整体打包，或直接上传单个 .md 文件。', 'skill-upload-no-skill-md')
     }
-    const parsed = readSkillText(await readFile(path.join(source, 'SKILL.md'), 'utf8'))
-    if (parsed.problem !== null) throw appError(parsed.detail, 'skill-invalid', { problem: parsed.problem })
+    const parsed = validate(await readFile(path.join(source, 'SKILL.md'), 'utf8'))
     return await installBundle(source, parsed)
   } finally {
     await rm(staging, { recursive: true, force: true }).catch(() => {})
@@ -108,7 +106,7 @@ export async function installUpload({ bytes, filename }) {
   if (extension === '.md') {
     const text = bytes.toString('utf8')
     if (text.includes('\0')) throw appError('上传的文件含 NUL 字节，不是文本文件。', 'skill-invalid')
-    return await installFlat(text, name)
+    return await installFlat(text)
   }
   if (extension === '.zip') return await installArchive(bytes)
   throw appError('只能上传 .md 文件或 .zip 压缩包。', 'skill-kind-unknown')

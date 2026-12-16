@@ -36,6 +36,17 @@ export function apply(ctx) {
   const rewind = createRewind({ ctx, store })
   markMounted(ctx, 'rewind', { storage: root })
 
+  ctx.effect(() => {
+    const clean = () => store.sweep().catch(error => warn(ctx, '快照清理失败', error))
+    const timer = setInterval(clean, 15 * 60 * 1000)
+    timer.unref?.()
+    void clean()
+    const off = ctx.on('api-session/removed', id => {
+      void store.forget(id).catch(error => warn(ctx, '会话快照清理失败', error))
+    })
+    return () => { clearInterval(timer); off?.() }
+  }, 'yukari-rewind: retention')
+
   // 快照挂在 tools/execute 上，包住工具本体：宿主先跑 tools/pre-execute 的审批与
   // 守卫，被拒的调用根本到不了这里，所以被策略拒绝的路径不会进快照。写前抓、
   // 写后确认，压着工具本体执行。
@@ -89,7 +100,11 @@ export function apply(ctx) {
               seq: Number.isSafeInteger(body.seq) ? body.seq : NaN,
               restoreFiles: body.restoreFiles === true,
               planToken: typeof body.planToken === 'string' ? body.planToken : undefined,
-              mode: body.mode === 'rollback' ? 'rollback' : 'continue',
+              mode: body.mode,
+            }
+            if (action === 'apply' && request.restoreFiles && !request.planToken) {
+              sendJson(res, 409, { ok: false, error: '请先预览文件变化。', code: 'rewind-stale' })
+              return
             }
             const payload =
               action === 'plan' ? await rewind.plan(request) : action === 'apply' ? await rewind.apply(request) : await rewind.resume(request)
