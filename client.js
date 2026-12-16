@@ -72,7 +72,8 @@ window.__ModuleLoader__.load({
       bBack: '后退',
       bForward: '前进',
       bReload: '刷新页面',
-      bAddress: '输入网址',
+      bAddress: '搜索 Google 或输入网址',
+      bSearch: '用 Google 搜索',
       bGo: '前往',
       bInput: '向当前网页输入文字',
       bGuide: '在对话右侧栏新建标签，选择「Agent 浏览器」即可查看和操作当前页面。',
@@ -723,7 +724,8 @@ window.__ModuleLoader__.load({
       bBack: 'Back',
       bForward: 'Forward',
       bReload: 'Reload page',
-      bAddress: 'Enter a URL',
+      bAddress: 'Search Google or enter a URL',
+      bSearch: 'Search Google',
       bGo: 'Go',
       bInput: 'Type on the current page',
       bGuide: 'Open a new tab in the right sidebar of a chat and choose Agent Browser to see and control the page.',
@@ -2919,65 +2921,67 @@ window.__ModuleLoader__.load({
 
     const castFlags = e => ({ alt: e.altKey, control: e.ctrlKey, meta: e.metaKey, shift: e.shiftKey })
 
+    // Leading events go out immediately. Keep at most two requests in
+    // flight, accumulating wheel distance and replacing obsolete positions.
+    function castMotion(send, onHover) {
+      let pending, latest, inFlight = 0
+      const flush = () => {
+        if (!pending) return
+        const event = latest = pending
+        pending = undefined
+        inFlight++
+        send(event.type, event.args).then(reply => {
+          if (reply && event === latest && event.type === 'hover') onHover(reply.cursor)
+        }).finally(() => {
+          inFlight--
+          if (inFlight < 2) flush()
+        })
+      }
+      return {
+        push(type, args) {
+          if (type === 'wheel' && pending) {
+            args.deltaX += pending.args.deltaX
+            args.deltaY += pending.args.deltaY
+          }
+          pending = { type, args }
+          if (inFlight < 2) flush()
+        },
+        flush,
+        clear() { pending = latest = undefined },
+      }
+    }
+
     /** Translate local mouse, touch and keyboard gestures into page events. */
     function useCastInput({ stage, screen, input, address, send, version, zoomBy }) {
       const drag = React.useRef(null)
       const last = React.useRef(null)
-      const move = React.useRef(null)
+      const wheel = React.useMemo(() => castMotion(send), [version])
+      const move = React.useMemo(() => castMotion(send, cursor => {
+        if (screen.current && !drag.current) screen.current.style.cursor = cursor || 'default'
+      }), [version])
       const point = e => {
         const box = screen.current.getBoundingClientRect()
         const unit = value => Math.max(0, Math.min(1, value))
         return { x: unit((e.clientX - box.left) / box.width), y: unit((e.clientY - box.top) / box.height) }
       }
-      const flush = () => {
-        const item = move.current
-        if (!item) return
-        cancelAnimationFrame(item.raf)
-        move.current = null
-        send(item.type, item.args).then(reply => {
-          if (item.type === 'hover' && reply && screen.current && !drag.current) {
-            screen.current.style.cursor = reply.cursor || 'default'
-          }
-        })
-      }
-      const schedule = (type, args) => {
-        const previous = move.current
-        if (previous?.type === 'wheel' && type === 'wheel') {
-          args.deltaX += previous.args.deltaX
-          args.deltaY += previous.args.deltaY
-        }
-        move.current = { type, args, raf: previous?.raf ?? requestAnimationFrame(flush) }
-      }
       React.useEffect(() => {
         const el = stage.current
         if (!el || !version) return
-        let wheel, sending = false
-        const drain = async () => {
-          if (!wheel || sending) return
-          sending = true
-          const batch = wheel
-          wheel = null
-          await send('wheel', batch)
-          sending = false
-          if (wheel) drain()
-        }
-        // React delegates wheel passively. Send the first tick immediately and
-        // fold later trackpad ticks while the previous event is in flight.
+        // React delegates wheel passively. Listen directly so only the
+        // controlled page scrolls, even under a fast trackpad gesture.
         const scroll = e => {
           if (e.target !== screen.current) return
           e.preventDefault()
           if (e.ctrlKey) return zoomBy(e.deltaY < 0 ? 1 : -1)
           const by = e.deltaMode === 1 ? 30 : e.deltaMode === 2 ? el.clientHeight : 1
-          wheel = { ...point(e), ...castFlags(e), deltaX: (wheel?.deltaX || 0) + e.deltaX * by,
-            deltaY: (wheel?.deltaY || 0) + e.deltaY * by }
-          drain()
+          wheel.push('wheel', { ...point(e), ...castFlags(e), deltaX: e.deltaX * by, deltaY: e.deltaY * by })
         }
         el.addEventListener('wheel', scroll, { passive: false })
         return () => {
           el.removeEventListener('wheel', scroll)
-          wheel = null
-          if (move.current) cancelAnimationFrame(move.current.raf)
-          move.current = drag.current = null
+          wheel.clear()
+          move.clear()
+          drag.current = null
         }
       }, [version])
 
@@ -2994,8 +2998,9 @@ window.__ModuleLoader__.load({
         const down = drag.current
         if (!down || down.id !== e.pointerId) return
         drag.current = null
-        flush()
         if (down.version !== version) return
+        if (down.touch) wheel.flush()
+        else move.flush()
         if (down.touch) {
           if (!cancel && !down.scroll) {
             focusAt(e)
@@ -3011,8 +3016,8 @@ window.__ModuleLoader__.load({
           if (!version || !e.isPrimary || e.button < 0 || e.button > 2) return
           e.preventDefault()
           e.currentTarget.setPointerCapture(e.pointerId)
-          if (move.current) cancelAnimationFrame(move.current.raf)
-          move.current = null
+          move.clear()
+          wheel.flush()
           const prev = last.current
           const repeat = prev?.version === version && Date.now() - prev.time < 400 &&
             Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 5 && prev.button === e.button
@@ -3031,12 +3036,12 @@ window.__ModuleLoader__.load({
           if (down?.touch) {
             const deltaX = down.x - e.clientX, deltaY = down.y - e.clientY
             if (down.scroll || Math.hypot(deltaX, deltaY) > 4) {
-              schedule('wheel', { ...point(e), deltaX, deltaY })
+              wheel.push('wheel', { ...point(e), deltaX, deltaY })
               Object.assign(down, { x: e.clientX, y: e.clientY, scroll: true })
             }
           } else if (down) {
-            schedule('move', { ...point(e), ...castFlags(e), button: down.button, buttons: e.buttons })
-          } else if (e.pointerType !== 'touch') schedule('hover', { ...point(e), ...castFlags(e) })
+            move.push('move', { ...point(e), ...castFlags(e), button: down.button, buttons: e.buttons })
+          } else if (e.pointerType !== 'touch') move.push('hover', { ...point(e), ...castFlags(e) })
         },
         onPointerUp: e => release(e),
         onPointerCancel: e => release(e, true),
@@ -3102,11 +3107,12 @@ window.__ModuleLoader__.load({
           const width = Math.min(2560, Math.max(200, Math.round(rect.width * 100 / zoom)))
           const height = Math.min(2400, Math.max(120, Math.round(rect.height * 100 / zoom)))
           const fit = desktop ? Math.max(1, 1280 / rect.width, 900 / rect.height) : 100 / zoom
-          const key = [active, desktop, width, height, dpr, zoom].join('/')
+          const dark = document.body.hasAttribute('data-ds-dark-theme')
+          const key = [active, desktop, width, height, dpr, zoom, dark].join('/')
           if (last.current === key) return
           timer = setTimeout(async () => {
             last.current = key
-            const reply = await send('resize', { width, height, dpr, zoom: fit, desktop })
+            const reply = await send('resize', { width, height, dpr, zoom: fit, desktop, dark })
             if (!reply && last.current === key) last.current = ''
           }, last.current ? 75 : 0)
         }
@@ -3118,13 +3124,37 @@ window.__ModuleLoader__.load({
         }
         const observer = new ResizeObserver(measure)
         observer.observe(node)
+        const theme = new MutationObserver(measure)
+        theme.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
         track()
         return () => {
           clearTimeout(timer)
           observer.disconnect()
+          theme.disconnect()
           dpi?.removeEventListener('change', track)
         }
       }, [active, version, refused, desktop, zoom])
+    }
+
+    // Only the human address bar can turn text into a search. Explicit URLs
+    // still go through the host's navigation policy, including local schemes.
+    function castAddress(value) {
+      if (/^(?:[a-z][a-z\d+.-]*:\/\/|(?:https?|about|file|data|blob|javascript|vbscript|mailto|tel):|[a-z]:[\\/])/i.test(value)) return value
+      if (value.startsWith('//')) return 'https:' + value
+      if (!value || /[\s\\]/.test(value) || value.startsWith('/')) return null
+      // Choose the scheme before parsing so localhost:443 keeps its port.
+      const local = /^(?:localhost\.?|127\.0\.0\.1|\[::1\])(?=[:/?#]|$)/i.test(value)
+      try {
+        const url = new URL((local ? 'http://' : 'https://') + value)
+        if (url.username || url.password) return null
+        const host = url.hostname.replace(/\.$/, '')
+        if (local || host.startsWith('[')) return url.href
+        if (/^[\d.]+$/.test(host)) {
+          // URL also accepts strings like "123" and "1.5" as IPv4.
+          if (!/^(?:\d{1,3}\.){3}\d{1,3}(?=[:/?#]|$)/.test(value)) return null
+        } else if (!/^(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+(?:[a-z]{2,63}|xn--[a-z\d-]+)$/.test(host)) return null
+        return url.href
+      } catch { return null }
     }
 
     function AgentBrowser({ t, useTabInfo }) {
@@ -3211,12 +3241,14 @@ window.__ModuleLoader__.load({
       const button = (label, icon, onClick, disabled = false, extra = {}) =>
         h('button', { type: 'button', title: t(label), 'aria-label': t(label), onClick, disabled, ...extra }, castIcon(icon))
       const menuItem = (label, icon, onClick) => h('button', { type: 'button', onClick: () => { setMenu(false); onClick() } }, castIcon(icon), t(label))
+      const searching = !!draft?.trim() && !castAddress(draft.trim())
       const submit = e => {
         e.preventDefault()
         const value = address.current.value.trim()
         if (!value || busy) return
         address.current.blur()
-        send(active ? 'open' : 'start', { url: value })
+        const target = castAddress(value) ?? 'https://www.google.com/search?' + new URLSearchParams({ q: value })
+        send(active ? 'open' : 'start', { url: target })
       }
 
       return h('section', { className: 'yk-cast', 'aria-label': t('bAgent'), onKeyDown: e => {
@@ -3234,14 +3266,16 @@ window.__ModuleLoader__.load({
           button('bForward', 'forward', () => send('forward'), busy || !active || view.canForward === false),
           button('bReload', 'reload', () => send('reload'), busy || !active),
           h('div', { className: 'yk-castUrl' },
-            h(GlobeIcon, { width: 15, height: 15 }),
-            h('input', { ref: address, name: 'address', type: 'text', inputMode: 'url', autoComplete: 'off', spellCheck: false,
+            h(searching ? SearchIcon : GlobeIcon, { width: 15, height: 15 }),
+            h('input', { ref: address, name: 'address', type: 'text', inputMode: 'search', enterKeyHint: searching ? 'search' : 'go',
+              autoComplete: 'off', autoCapitalize: 'off', spellCheck: false,
               placeholder: t('bAddress'), 'aria-label': t('bAddress'), title: url, value: draft ?? url, onChange: e => setDraft(e.target.value),
               onFocus: e => e.target.select(), onKeyDown: e => {
                 e.stopPropagation()
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
                 if (e.key === 'Escape') { setDraft(null); e.target.blur(); input.current?.focus({ preventScroll: true }) }
               } }),
-            h('button', { type: 'submit', disabled: busy, title: t('bGo'), 'aria-label': t('bGo') }, castIcon('forward'))),
+            h('button', { type: 'submit', disabled: busy, title: t(searching ? 'bSearch' : 'bGo'), 'aria-label': t(searching ? 'bSearch' : 'bGo') }, castIcon('forward'))),
           button('bNew', 'plus', () => send(active ? 'new' : 'start'), busy),
           h('div', { ref: more, className: 'yk-castMore' },
             button('bMore', 'more', () => setMenu(!menu), false, { 'aria-expanded': menu }),

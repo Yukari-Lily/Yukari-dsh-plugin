@@ -492,7 +492,7 @@ function fakeCdpClient(calls, bounds = { found: true, x: 10, y: 20, width: 140, 
 
 /** A manager whose launch and connection are stubbed; no Chromium is started. */
 async function fakeBrowser(t, options = {}) {
-  const { bounds, ...config } = options
+  const { bounds, onConnect, ...config } = options
   const directory = await temporary(t)
   const executable = path.join(directory, 'chrome')
   await writeFile(executable, '#!/bin/sh\nexit 0\n')
@@ -512,7 +512,11 @@ async function fakeBrowser(t, options = {}) {
       launched.push(handle)
       return handle
     },
-    connect: async () => fakeCdpClient(calls, bounds),
+    connect: async () => {
+      const client = fakeCdpClient(calls, bounds)
+      onConnect?.(client)
+      return client
+    },
   })
   return { manager, directory, launched, calls }
 }
@@ -649,6 +653,47 @@ test('the page is presented as an ordinary desktop browser', async (t) => {
   assert.match(override.params.userAgent, /Chrome\/\d+\.0\.0\.0/)
   assert.doesNotMatch(override.params.userAgent, /Headless/i)
   assert.equal(override.params.platform, process.platform === 'darwin' ? 'MacIntel' : process.platform === 'win32' ? 'Win32' : 'Linux x86_64')
+})
+
+test('live input pipelines wheel events and waits for both replies before a multi-step edit', async t => {
+  let client
+  const { manager, calls } = await fakeBrowser(t, { onConnect: value => { client = value } })
+  t.after(() => manager.dispose())
+  await manager.tabs('list')
+  const signal = AbortSignal.timeout(3000)
+  const { version } = await manager.view(undefined, signal)
+  await manager.view(undefined, signal)
+  const targets = () => calls.filter(c => c.method === 'Target.getTargets').length
+  const count = targets()
+  for (let i = 0; i < 6; i++) await manager.view(undefined, signal)
+  assert.equal(targets(), count, 'no per-frame tab lookup')
+  client.handlers.event('Target.targetInfoChanged', { targetInfo: { targetId: 'page-1' } })
+  await manager.view(undefined, signal)
+  assert.equal(targets(), count + 1, 'a target update invalidates the cached list')
+
+  const send = client.send.bind(client)
+  const pending = []
+  const events = []
+  client.send = (method, params) => {
+    if (params?.type === 'mouseWheel') {
+      events.push(params.deltaY)
+      return new Promise(resolve => pending.push(resolve))
+    }
+    if (method === 'Input.dispatchKeyEvent') events.push(params.type)
+    return send(method, params)
+  }
+  const wheel = deltaY => manager.control({ type: 'wheel', version, x: 0.5, y: 0.5, deltaX: 0, deltaY })
+  const first = wheel(11), second = wheel(22)
+  const edit = manager.control({ type: 'selectAll', version })
+  const key = manager.control({ type: 'key', version, key: 'a', phase: 'down', text: 'a' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(events, [11, 22])
+  pending[1]()
+  await second
+  assert.deepEqual(events, [11, 22], 'out-of-order replies cannot release the edit early')
+  pending[0]()
+  await Promise.all([first, edit, key])
+  assert.deepEqual(events, [11, 22, 'rawKeyDown', 'keyUp', 'keyDown'])
 })
 
 test('viewer keys carry text only when they are not shortcuts', async (t) => {

@@ -1,6 +1,61 @@
 import { randomUUID } from 'node:crypto'
 import { appError } from '../../shared/http.js'
 
+// Only inspect the header, not a multi-megabyte image on every resize check.
+// Chromium encodes JPEG dimensions in the first start-of-frame segment.
+function matchesSurface(data, jpeg, { width, height }) {
+  const header = Buffer.from(data.slice(0, jpeg ? 1368 : 32), 'base64')
+  if (!jpeg) return header.length >= 24 && header.readUInt32BE(16) === width && header.readUInt32BE(20) === height
+  for (let i = 2; i + 8 < header.length && header[i] === 0xff;) {
+    const marker = header[i + 1]
+    if (marker >= 0xc0 && marker <= 0xc2) {
+      return header.readUInt16BE(i + 5) === height && header.readUInt16BE(i + 7) === width
+    }
+    i += 2 + header.readUInt16BE(i + 2)
+  }
+  return false
+}
+
+// Match the sidebar's 5px L2 thumbs. Size in layout pixels so desktop-fit
+// and browser zoom keep the same draggable width in the viewer.
+export function scrollbarStyle(dark, zoom) {
+  const width = Math.round(5 * (Number.isFinite(zoom) ? Math.min(8, Math.max(0.5, zoom)) : 1) * 10) / 10
+  return `
+    ::-webkit-scrollbar { width:${width}px; height:${width}px; background:transparent }
+    ::-webkit-scrollbar-button { display:none }
+    ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background:transparent }
+    ::-webkit-scrollbar-thumb { border:0; border-radius:999px; background:${dark ? '#545557' : '#e5e5e5'} }
+    ::-webkit-scrollbar-thumb:vertical { min-height:24px }
+    ::-webkit-scrollbar-thumb:horizontal { min-width:24px }
+    ::-webkit-scrollbar-thumb:hover { background-color:${dark ? '#65676b' : '#d4d4d4'} }
+  `
+}
+
+// An inspector sheet changes the actual Chromium scrollbars without page
+// scripts, DOM nodes or a second, simulated scroll position. The CSS domain
+// can be expensive on complex pages, so subscribe only while installing it.
+export function styleScrollbars(page, css) {
+  if (!css || page.scrollbarCSS === css) return page.styling
+  page.scrollbarCSS = css
+  const install = async () => {
+    const frameId = page.frameId ?? (await page.send('Page.getFrameTree')).frameTree?.frame?.id
+    if (!frameId) return
+    await page.send('DOM.enable')
+    try {
+      await page.send('CSS.enable')
+      const { styleSheetId } = await page.send('CSS.createStyleSheet', { frameId })
+      await page.send('CSS.setStyleSheetText', { styleSheetId, text: css })
+    } finally {
+      await page.send('CSS.disable').catch(() => {})
+      await page.send('DOM.disable').catch(() => {})
+    }
+  }
+  // A navigation can interrupt installation. Keep the browser usable if
+  // the runtime lacks CSS support and try again on the next document.
+  page.styling = (page.styling ?? Promise.resolve()).then(install).catch(() => {})
+  return page.styling
+}
+
 // One compositor stream per active tab. A slow viewer reads only the newest
 // frame. Waiting and encoding never use the tool or input queues.
 export class BrowserView {
@@ -11,7 +66,14 @@ export class BrowserView {
   #fallback = false
   #version = randomUUID()
   #beforeResize
+  #thumb
   #mismatches = 0
+  #idle
+  #stream
+  #timestamp
+  #pngOnly = false
+  #lastChange = 0
+  #changes = 0
 
   get version() { return this.#version }
 
@@ -25,6 +87,9 @@ export class BrowserView {
 
   reset() {
     clearTimeout(this.#timer)
+    clearTimeout(this.#idle)
+    this.#idle = this.#stream = undefined
+    this.#pngOnly = false
     if (this.#page && !this.#fallback) this.#page.send('Page.stopScreencast').catch(() => {})
     this.#page = undefined
     this.invalidate()
@@ -34,6 +99,8 @@ export class BrowserView {
   invalidate() {
     this.#beforeResize = this.#page ? this.#version : undefined
     this.#mismatches = 0
+    this.#thumb = undefined
+    this.#timestamp = undefined
     this.#frame = undefined
     this.#version = randomUUID()
     this.touch()
@@ -48,6 +115,74 @@ export class BrowserView {
     for (const done of this.#waiters) done()
   }
 
+  // Intercept only confirmed root thumbs on scaled surfaces. Sending a
+  // second, native press would make Chromium pull the thumb back mid-drag.
+  async pointer(page, action, view) {
+    if (action.type === 'down') {
+      this.#thumb = undefined
+      if (edgePress(action) && page.surfaceScale > 1 && page.scrollbarCSS && (!action.button || action.button === 'left')) {
+        const layout = await page.send('Page.getLayoutMetrics').catch(() => null)
+        if (!this.accepts(page, action.version)) throw appError('Page changed', 'browser-stale', null, 409)
+        this.#thumb = layout && rootThumb(layout, pointOf(action, view))
+        if (this.#thumb) return
+      }
+    }
+    const thumb = this.#thumb
+    if (thumb && (action.type === 'move' || action.type === 'up')) {
+      if (action.type === 'up') this.#thumb = undefined
+      const at = pointOf(action, view)
+      const target = Math.round(thumb.offset + (at[thumb.axis] - thumb.start) * thumb.ratio)
+      if (target === thumb.last) return
+      thumb.last = target
+      const axis = thumb.axis === 'y' ? 'top' : 'left'
+      return page.send('Runtime.evaluate', {
+        expression: `window.scrollTo({ ${axis}: ${target}, behavior: "instant" })`,
+      })
+    }
+    return pointer(page, action, view)
+  }
+
+  // Keep the same viewport and device pixels throughout a gesture. Large
+  // lossless frames can take several refresh intervals to encode on busy pages.
+  motion(continuous = true) {
+    const page = this.#page
+    if (!page || page.resizing || this.#fallback || this.#pngOnly || !this.#frame) return
+    if (this.#idle) return this.#idle.refresh()
+    const large = page.surface && page.surface.width * page.surface.height >= 2_500_000
+    // Most text pages stay lossless. A PNG above ~96 KB (128K base64 chars)
+    // can cost a full refresh interval even on a single click or keystroke.
+    if (this.#frame.data.length < 128_000 && !(continuous && large)) return
+    this.#start(page, true)
+    this.#idle = setTimeout(() => {
+      this.#idle = undefined
+      this.#start(page, false)
+    }, 160)
+    this.#idle.unref()
+  }
+
+  async #start(page, jpeg) {
+    // Stop and start in order without waiting a network round trip. Chrome
+    // emits a fresh still on start even when the page has stopped painting.
+    if (this.#stream) page.send('Page.stopScreencast').catch(() => {})
+    const stream = this.#stream = { jpeg }
+    this.#lastChange = 0
+    this.#changes = 0
+    try {
+      const format = jpeg ? { format: 'jpeg', quality: 93 } : { format: 'png' }
+      await page.send('Page.startScreencast', { ...format, maxWidth: 4096, maxHeight: 4096 })
+    } catch {
+      if (stream !== this.#stream) return
+      if (jpeg) {
+        clearTimeout(this.#idle)
+        this.#idle = undefined
+        this.#pngOnly = true
+        return this.#start(page, false)
+      }
+      this.#fallback = true
+      this.touch()
+    }
+  }
+
   event(method, params, sessionId) {
     const page = this.#page
     if (!page || page.sessionId !== sessionId) return
@@ -59,13 +194,15 @@ export class BrowserView {
       page.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {})
       if (this.#fallback || page.resizing) return
       // An already-encoded frame may arrive after a resize or a tool screenshot.
+      const jpeg = params.data.startsWith('/9j/')
+      if (jpeg !== this.#stream?.jpeg) return
       if (page.surface) {
-        const header = Buffer.from(params.data.slice(0, 32), 'base64')
-        if (header.length < 24 || header.readUInt32BE(16) !== page.surface.width ||
-          header.readUInt32BE(20) !== page.surface.height) {
+        if (!matchesSurface(params.data, jpeg, page.surface)) {
           // Some runtimes ignore visible-size overrides. Do not leave the
           // sidebar frozen on a single still when the stream never matches.
           if (++this.#mismatches >= 4) {
+            clearTimeout(this.#idle)
+            this.#idle = this.#stream = undefined
             this.#fallback = true
             page.send('Page.stopScreencast').catch(() => {})
             this.touch()
@@ -74,7 +211,19 @@ export class BrowserView {
         }
         this.#mismatches = 0
       }
-      this.#publish(params.data)
+      // Parallel encodes can finish out of order. Compare capture times, not
+      // scroll direction. A large wall-clock adjustment starts a fresh timeline.
+      const timestamp = params.metadata?.timestamp
+      if (Number.isFinite(timestamp)) {
+        if (timestamp < this.#timestamp && this.#timestamp - timestamp < 2) return
+        this.#timestamp = timestamp
+      }
+      if (!this.#publish(params.data)) return
+      // Follow smooth scrolling, animation and agent-driven changes too.
+      const now = Date.now()
+      this.#changes = now - this.#lastChange < 120 ? this.#changes + 1 : 1
+      this.#lastChange = now
+      if (jpeg || this.#changes >= 3) this.motion()
     }
   }
 
@@ -82,6 +231,7 @@ export class BrowserView {
     if (!data || this.#frame?.data === data) return
     this.#frame = { id: randomUUID(), data }
     this.touch()
+    return true
   }
 
   async #capture() {
@@ -98,13 +248,7 @@ export class BrowserView {
       this.reset()
       this.#page = page
       this.#fallback = !!page.legacySurface
-      if (!this.#fallback) {
-        try {
-          await page.send('Page.startScreencast', { format: 'png', maxWidth: 4096, maxHeight: 4096 })
-        } catch {
-          if (this.#page === page) this.#fallback = true
-        }
-      }
+      if (!this.#fallback) await this.#start(page, false)
     }
     if (this.#page !== page) return null
     clearTimeout(this.#timer)
@@ -172,6 +316,32 @@ function pointOf(action, view) {
     x: coordinate(action.x, view.viewportWidth),
     y: coordinate(action.y, view.viewportHeight),
   }
+}
+
+// Only a press near the viewport edge can start a root scrollbar drag.
+// Other presses, including normal text selection, need no layout round trip.
+export function edgePress(action) {
+  return action.type === 'down' && (action.x >= 0.95 || action.y >= 0.95)
+}
+
+// With an emulated surface Chromium multiplies a native thumb's travel by
+// the backing scale again. Anchor a confirmed drag to the initial CSS scroll
+// offset. Absolute targets also tolerate coalesced or skipped pointer moves.
+function rootThumb({ cssLayoutViewport: box, cssContentSize: size }, at) {
+  if (!box || !size) return
+  const vertical = at.x >= box.clientWidth && at.y < box.clientHeight
+  if (!vertical && !(at.y >= box.clientHeight && at.x < box.clientWidth)) return
+  const axis = vertical ? 'y' : 'x'
+  const length = vertical ? box.clientHeight : box.clientWidth
+  const content = vertical ? size.height : size.width
+  const offset = vertical ? box.pageY : box.pageX
+  if (content <= length) return
+  const thumb = Math.max(24, length * length / content)
+  const ratio = (content - length) / (length - thumb)
+  const start = at[axis]
+  const grab = start - offset / ratio
+  if (grab < -1 || grab > thumb + 1) return
+  return { axis, start, offset, ratio, last: offset }
 }
 
 /**

@@ -9,7 +9,7 @@ globalThis.document = bootstrap.window.document
 const { mountPanel } = await import('./ui-dom-harness.mjs')
 bootstrap.window.close()
 
-test('the real sidebar aligns its controls, composition, wheel and touch with the displayed frame', async t => {
+async function sidebar(t) {
   let socket, visible = true, drawn = 0, acknowledgements = 0
   const actions = []
   const registry = { register: () => () => {} }
@@ -53,13 +53,63 @@ test('the real sidebar aligns its controls, composition, wheel and touch with th
   socket.receive({ view: null })
   assert.ok(await waitFor(() => container.textContent.includes('bStart')))
   assert.equal(actions.length, 0)
+  return { ...panel, socket, actions, render, hide: () => { visible = false },
+    drawn: () => drawn, acknowledgements: () => acknowledgements }
+}
+
+test('address bar only sends a Google query on submit and preserves navigation targets', async t => {
+  const { socket, actions, window, container, tick, waitFor } = await sidebar(t)
+  const field = container.querySelector('input[name=address]')
+  const submit = async (text, type = 'open') => {
+    const count = actions.length
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(field, text)
+    field.dispatchEvent(new window.InputEvent('input', { bubbles: true }))
+    await tick()
+    assert.equal(actions.length, count, 'editing does not send a URL or a search')
+    field.form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+    await tick()
+    if (!text.trim()) return assert.equal(actions.length, count)
+    assert.equal(actions.length, count + 1)
+    assert.equal(actions.at(-1).type, type)
+    return actions.at(-1).url
+  }
+  const search = async (text, type) => {
+    const url = new URL(await submit(text, type))
+    assert.equal(url.origin + url.pathname, 'https://www.google.com/search')
+    assert.deepEqual([...url.searchParams], [['q', text.trim()]])
+    assert.equal(url.hash, '')
+  }
+  await submit('   ')
+  await search('  中文 C++ & # ?  ', 'start')
+  socket.receive({ view: { active: 'a', version: 'v1', tabs: [{ id: 'a', url: 'about:blank' }] } })
+  socket.receive(new Blob())
+  assert.ok(await waitFor(() => actions.some(a => a.type === 'resize')))
+  for (const text of ['google', '北京天气', '123', '1.2', 'v0.9.7', 'site:example.com', 'hello world.com', 'a@b.com']) await search(text)
+  for (const [value, url] of [
+    ['example.com', 'https://example.com/'],
+    ['example.net:8443/a?b=1#top', 'https://example.net:8443/a?b=1#top'],
+    ['例子.测试/首页', new URL('https://例子.测试/首页').href],
+    ['//example.com/a', 'https://example.com/a'],
+    ['localhost:443', 'http://localhost:443/'],
+    ['localhost:31783', 'http://localhost:31783/'],
+    ['127.0.0.1/test', 'http://127.0.0.1/test'],
+    ['[::1]:3000/foo', 'http://[::1]:3000/foo'],
+    ['8.8.8.8', 'https://8.8.8.8/'],
+  ]) assert.equal(await submit(value), url)
+  for (const url of ['https://example.com/a?q=a+b', 'http://internal', 'about:blank', 'file:///test', 'data:text/plain,hi', 'javascript:void(0)']) {
+    assert.equal(await submit(url), url, 'explicit protocols stay subject to host checks')
+  }
+})
+
+test('the real sidebar aligns its controls, composition, wheel and touch with the displayed frame', async t => {
+  const { socket, actions, window, container, waitFor, tick, render, hide, drawn, acknowledgements } = await sidebar(t)
   const state = { active: 'tab', version: 'v1', tabs: [{ id: 'tab', url: 'https://example.com', title: 'sample' }] }
   socket.receive({ view: state })
   socket.receive(new Blob())
   const has = type => actions.some(a => a.type === type)
   assert.ok(await waitFor(() => has('resize')))
-  assert.deepEqual(actions[0], { type: 'resize', version: 'v1', width: 343, height: 412, dpr: 1.8, zoom: 1, desktop: false })
-  assert.equal(acknowledgements, 1)
+  assert.deepEqual(actions[0], { type: 'resize', version: 'v1', width: 343, height: 412, dpr: 1.8, zoom: 1, desktop: false, dark: false })
+  assert.equal(acknowledgements(), 1)
   const canvas = container.querySelector('canvas')
   const input = container.querySelector('textarea')
   assert.deepEqual([canvas.width, canvas.height], [617, 742])
@@ -86,19 +136,25 @@ test('the real sidebar aligns its controls, composition, wheel and touch with th
   paste.clipboardData = { getData: () => '粘贴' }
   input.dispatchEvent(paste)
   assert.deepEqual(actions.filter(a => a.type === 'text').map(a => a.text), ['组合', '粘贴'])
+  await tick()
   const wheel = deltaY => canvas.dispatchEvent(new window.WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true }))
   assert.equal(wheel(12), false, 'wheel scrolling never moves the chat')
   wheel(14)
   wheel(19)
+  wheel(21)
+  assert.deepEqual(actions.filter(a => a.type === 'wheel').map(a => a.deltaY), [50, 12, 14], 'two requests can be pending')
   await tick()
-  assert.deepEqual(actions.filter(a => a.type === 'wheel').map(a => a.deltaY), [50, 12, 33])
+  assert.deepEqual(actions.filter(a => a.type === 'wheel').map(a => a.deltaY), [50, 12, 14, 40])
   socket.receive({ view: { ...state, version: 'v2' } })
   socket.receive(new Blob())
-  assert.ok(await waitFor(() => drawn === 2))
+  assert.ok(await waitFor(() => drawn() === 2))
   await tick()
   assert.equal(input === container.querySelector('textarea'), true, 'resize keeps the IME target mounted')
   assert.equal(actions.filter(a => a.type === 'resize').length, 1)
-  visible = false
+  window.document.body.setAttribute('data-ds-dark-theme', '')
+  assert.ok(await waitFor(() => actions.at(-1).type === 'resize' && actions.at(-1).dark === true),
+    'a host theme change reaches the current document without a sidebar resize')
+  hide()
   await render()
   assert.equal(socket.readyState, 3)
 })

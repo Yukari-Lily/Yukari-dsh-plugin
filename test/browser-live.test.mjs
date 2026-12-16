@@ -102,9 +102,125 @@ test('a resized view rejects late compositor frames and preserves same-document 
   assert.notEqual(cast.current(old), cast.version, 'the old shortcut must never cross navigation')
 })
 
-test('real Chromium keeps fractional-density frames, page coordinates and agent actions aligned', {
-  skip: !process.env.YUKARI_TEST_CHROME, timeout: 30000,
-}, async t => {
+test('late frames cannot move the page backwards but a fresh reverse scroll still paints', async t => {
+  const cast = new BrowserView()
+  t.after(() => cast.reset())
+  let acks = 0
+  const page = { sessionId: 's', async send(method) { if (method === 'Page.screencastFrameAck') acks++ } }
+  const version = await cast.watch(page)
+  const emit = (timestamp, y) => cast.event('Page.screencastFrame', {
+    sessionId: 1, data: String(y), metadata: { timestamp, scrollOffsetY: y },
+  }, 's')
+  const signal = new AbortController().signal
+  emit(300.040, 90)
+  emit(300.024, 45)
+  assert.equal((await cast.next(version, undefined, signal)).frame.data, '90')
+  emit(300.056, 30)
+  assert.equal((await cast.next(version, undefined, signal)).frame.data, '30')
+  assert.equal(acks, 3)
+})
+
+test('motion preserves device pixels, ignores late frames and restores a lossless still', async t => {
+  const cast = new BrowserView()
+  t.after(() => cast.reset())
+  const calls = []
+  const page = { sessionId: 's', surface: { width: 1200, height: 800 },
+    async send(method, params) { calls.push({ method, params }) } }
+  const signal = AbortSignal.timeout(2000)
+  const version = await cast.watch(page)
+  const emit = data => cast.event('Page.screencastFrame', { sessionId: 1, data: data.toString('base64') }, 's')
+  const formats = () => calls.filter(c => c.method === 'Page.startScreencast').map(c => c.params.format)
+  const png = Buffer.alloc(24)
+  png.writeUInt32BE(1200, 16)
+  png.writeUInt32BE(800, 20)
+  emit(png)
+  cast.motion()
+  assert.deepEqual(formats(), ['png'], 'a small text frame remains lossless')
+  const busy = Buffer.concat([png, Buffer.alloc(100000)])
+  emit(busy)
+  cast.motion()
+  cast.motion()
+  assert.deepEqual(formats(), ['png', 'jpeg'])
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 2, 0xff, 0xc0, 0, 17, 8, 3, 32, 4, 176])
+  emit(jpeg)
+  const wrongSize = Buffer.from(jpeg)
+  wrongSize.writeUInt16BE(480, 15)
+  emit(wrongSize)
+  emit(png)
+  const read = () => cast.next(version, undefined, signal)
+  assert.equal((await read()).frame.data, jpeg.toString('base64'))
+  await delay(240)
+  assert.deepEqual(formats(), ['png', 'jpeg', 'png'])
+  emit(png)
+  emit(jpeg)
+  assert.equal((await read()).frame.data, png.toString('base64'))
+  assert.ok(cast.accepts(page, version), 'a format change is not a new input target')
+  assert.equal(calls.filter(c => c.method === 'Page.screencastFrameAck').length, 7)
+  assert.equal(calls.some(c => c.method === 'Page.captureScreenshot'), false)
+  emit(busy)
+  cast.motion()
+  cast.reset()
+  await delay(200)
+  assert.equal(formats().at(-1), 'jpeg', 'an idle timer never restarts the previous page')
+})
+
+test('scaled thumb dragging has a single scroll owner and leaves edge clicks alone', async t => {
+  const cast = new BrowserView()
+  t.after(() => cast.reset())
+  const calls = []
+  const page = {
+    sessionId: 's', surfaceScale: 2, scrollbarCSS: 'active',
+    async send(method, params) {
+      calls.push({ method, params })
+      if (method === 'Page.getLayoutMetrics') return {
+        cssLayoutViewport: { clientWidth: 395, clientHeight: 500, pageX: 0, pageY: 120 },
+        cssContentSize: { width: 395, height: 2500 },
+      }
+    },
+  }
+  const version = await cast.watch(page)
+  const view = { viewportWidth: 400, viewportHeight: 500 }
+  const point = (type, x, y) => cast.pointer(page, { type, version, x: x / 400, y: y / 500 }, view)
+  const types = () => calls.filter(c => c.method === 'Input.dispatchMouseEvent').map(c => c.params.type)
+  await point('down', 398, 40)
+  await point('move', 398, 68)
+  await point('move', 396, 97)
+  await point('up', 395, 97)
+  assert.deepEqual(types(), [], 'a simultaneous native drag would fight the absolute scroll position')
+  const targets = calls.filter(c => c.method === 'Runtime.evaluate').map(c => Number(/top: (\d+)/.exec(c.params.expression)[1]))
+  assert.deepEqual(targets, [260, 405])
+  await point('down', 389, 70)
+  await point('up', 389, 70)
+  await point('down', 399, 420)
+  await point('up', 399, 420)
+  assert.deepEqual(types(), ['mouseMoved', 'mousePressed', 'mouseReleased', 'mouseMoved', 'mousePressed', 'mouseReleased'])
+})
+
+test('runtimes without JPEG support continue streaming in PNG', async t => {
+  const cast = new BrowserView()
+  t.after(() => cast.reset())
+  const formats = []
+  const page = { sessionId: 's', async send(method, params) {
+    if (method !== 'Page.startScreencast') return
+    formats.push(params.format)
+    if (params.format === 'jpeg') throw new Error('unsupported')
+  } }
+  const version = await cast.watch(page)
+  const send = data => cast.event('Page.screencastFrame', { sessionId: 2, data }, 's')
+  send('A'.repeat(145000))
+  cast.motion(false)
+  await delay(5)
+  send('B'.repeat(145000))
+  cast.motion()
+  assert.deepEqual(formats, ['png', 'jpeg', 'png'])
+  const state = await cast.next(version, undefined, new AbortController().signal)
+  assert.equal(state.fallback, false)
+  assert.ok(state.frame.data.startsWith('B'))
+})
+
+const real = { skip: !process.env.YUKARI_TEST_CHROME, timeout: 30000 }
+
+function liveBrowser(t) {
   const browser = new BrowserManager({
     executablePath: process.env.YUKARI_TEST_CHROME, viewportWidth: 1280, viewportHeight: 900,
     startTimeoutMs: 10000, navigationTimeoutMs: 5000, allowLocalUrls: true, settleMs: 0,
@@ -115,10 +231,16 @@ test('real Chromium keeps fractional-density frames, page coordinates and agent 
     while (!signal.aborted) {
       const view = await browser.view(after, signal)
       if (view?.frame && predicate(view)) return view
+      await delay(10)
     }
     assert.fail('timed out waiting for a matching frame')
   }
-  assert.equal(await browser.view(undefined, signal), null, 'opening a viewer alone never starts a browser')
+  return { browser, read }
+}
+
+test('real Chromium keeps fractional-density frames, page coordinates and agent actions aligned', real, async t => {
+  const { browser, read } = liveBrowser(t)
+  assert.equal(await browser.view(undefined, new AbortController().signal), null, 'opening a viewer alone never starts a browser')
   const html = '<!doctype html><meta charset="utf-8"><style>body{height:3000px}#q{position:fixed;top:300px;left:250px;width:55px;height:38px}</style>' +
     '<input id=q><button onclick="q.value+=1">add</button><script>window.onpointerdown=e=>window.last=[e.clientX,e.clientY]</script>'
   await browser.control({ type: 'start', url: 'data:text/html,' + encodeURIComponent(html) })
@@ -166,4 +288,58 @@ test('real Chromium keeps fractional-density frames, page coordinates and agent 
   assert.equal(popup.tabs.length, 2, 'opening a new window from a page follows the new target')
   await browser.control({ type: 'close', version: popup.version })
   await read(undefined, v => v.active === state.active)
+})
+
+test('Chromium draws draggable sidebar scrollbars on both axes and restores them after navigation', real, async t => {
+  const { browser, read } = liveBrowser(t)
+  const html = '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'">' +
+    '<textarea rows="5" cols="20">' + 'hello world\n'.repeat(24) + '</textarea>' +
+    '<table width="1150" height="1500" bgcolor="orange"><tr><td>scroll</td></tr></table>'
+  const url = 'data:text/html,' + encodeURIComponent(html)
+  await browser.open(url)
+  const first = await read()
+  const size = { width: 343, height: 481, dpr: 1.8, zoom: 1 }
+  await browser.control({ type: 'resize', version: first.version, ...size, dark: true })
+  const { version } = await read(first.frame.id, v => v.version !== first.version)
+  const send = (type, args) => browser.control({ type, version, ...args })
+  const bars = () => browser.evaluate(`[
+    innerWidth - document.documentElement.clientWidth,
+    innerHeight - document.documentElement.clientHeight,
+    getComputedStyle(document.querySelector('textarea'), '::-webkit-scrollbar-thumb').backgroundColor,
+    getComputedStyle(document.querySelector('textarea'), '::-webkit-scrollbar').width,
+    document.querySelectorAll('style').length
+  ]`)
+  const check = async color => {
+    for (let i = 0; i < 40; i++) {
+      const result = await bars()
+      if (result[0] === 5 && result[1] === 5 && result[2] === color) break
+      await delay(20)
+    }
+    assert.deepEqual(await bars(), [5, 5, color, '5px', 0])
+  }
+  await check('rgb(84, 85, 87)')
+  await send('wheel', { x: 85 / 343, y: 35 / 481, deltaX: 0, deltaY: 51 })
+  const scroll = () => browser.evaluate('[scrollX, scrollY, document.querySelector("textarea").scrollTop]')
+  for (let i = 0; i < 40 && (await scroll())[2] === 0; i++) await delay(20)
+  assert.deepEqual(await scroll(), [0, 0, 51])
+  const drag = (x, y, dx, dy) => {
+    const at = i => ({ x: (x + dx * i) / 343, y: (y + dy * i) / 481 })
+    return Promise.all([send('down', at(0)), send('move', at(1)), send('move', at(2)), send('up', at(2))])
+  }
+  await drag(340, 42, 0, 44)
+  await drag(40, 478, 44, 0)
+  // The compositor applies thumb movement after CDP acknowledges mouseUp.
+  for (let i = 0; i < 40 && (await scroll()).slice(0, 2).some(p => p === 0); i++) await delay(20)
+  const [x, y] = await scroll()
+  const target = await browser.evaluate(`[Math.round(88 * document.documentElement.scrollWidth / document.documentElement.clientWidth),
+    Math.round(88 * document.documentElement.scrollHeight / document.documentElement.clientHeight)]`)
+  assert.deepEqual([x, y], target, 'drag distance follows CSS pixels even when messages are coalesced')
+  await send('hover', { x: 0.5, y: 0.5 })
+  await send('resize', { ...size, dark: false })
+  await check('rgb(229, 229, 229)')
+  assert.deepEqual(await scroll(), [x, y, 51], 'changing the host theme preserves scroll offsets')
+  await browser.open(url + '2')
+  await read(undefined, v => v.version !== version)
+  await check('rgb(229, 229, 229)')
+  await assert.rejects(send('wheel', { x: 0.5, y: 0.5, deltaX: 0, deltaY: 10 }), { status: 409 })
 })

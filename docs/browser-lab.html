@@ -38,6 +38,9 @@
   #sample { height: 6px; border-radius: 4px; background: hsl(162 55% 44%); width: 45% }
   nav { margin: 16px 0; flex-wrap: wrap }
   a { text-underline-offset: 3px }
+  .hscroll { overflow-x: auto; margin: 16px 0; border: 1px solid var(--line); border-radius: 10px }
+  .hscroll div { display: flex; width: max-content; align-items: center; gap: 24px; padding: 12px 16px; color: var(--muted); font-size: 13px }
+  .hscroll span:first-child, .hscroll span:last-child { color: var(--accent); font-weight: 600 }
   #rows { border: 1px solid var(--line); border-radius: 10px; overflow: hidden }
   .row { padding: 12px 14px; gap: 12px }
   .row:nth-child(odd) { background: var(--tint) }
@@ -47,7 +50,7 @@
 </head>
 <body>
 <main id="top">
-  <header><b>YUKARI · 0.9.6</b><span id="size"></span></header>
+  <header><b>YUKARI · 0.9.7</b><span id="size"></span></header>
   <h1>浏览器试用</h1>
   <p>拖宽右栏，看看下面三行字。选中一句复制，再粘贴到输入框。</p>
   <div class="size"><small>12 px</small><span style="--size:12px">微风穿过树梢，水面泛起涟漪。Aa 0123</span></div>
@@ -64,6 +67,9 @@
     <h2>滚动与标签</h2>
     <p>在列表中快速向下滚动，再反向滚回。跳到页尾后，也可以用工具栏的后退按钮返回。</p>
     <nav><a href="#end">跳到页尾 ↓</a><a href="?tab=2" target="_blank" rel="noopener">新标签打开本页 ↗</a></nav>
+    <div class="hscroll" tabindex="0" aria-label="横向滚动练习">
+      <div><span>横向拖动下方滑块 →</span><span>01　山间微光</span><span>02　午后溪流</span><span>03　傍晚云影</span><span>04　夜色渐深</span><span>到达右侧</span></div>
+    </div>
     <div id="rows"></div>
     <nav id="end"><strong>已到页尾</strong><a href="#top">返回开头 ↑</a></nav>
     <p>练习页仅在本页显示输入内容，刷新后清空。</p>

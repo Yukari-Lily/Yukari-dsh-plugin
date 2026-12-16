@@ -7,7 +7,7 @@
  * @module @local/browser-control/browser
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { BrowserView, cursorAt, modifiers, pointer } from './view.js'
+import { BrowserView, cursorAt, edgePress, modifiers, pointer, scrollbarStyle, styleScrollbars } from './view.js'
 import { appError } from '../../shared/http.js'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -277,7 +277,10 @@ export class BrowserManager {
   #view = new BrowserView()
   #queue = Promise.resolve()
   #inputTail = Promise.resolve()
+  #inputPending = new Set()
   #viewRead
+  #viewTargets
+  #scrollbarCSS
   #starting
   #runtime
   #launchBrowser
@@ -351,18 +354,19 @@ export class BrowserManager {
     })
   }
 
-  /**
-   * Run one viewer input action in its own lane.
-   *
-   * Input must never wait behind a tool call: a snapshot or a navigation can
-   * hold the tool queue for seconds, and a click that lands after that is not a
-   * browser any more. Ordering among input actions is preserved here; ordering
-   * against tools is not promised, exactly like a second mouse on the same page.
-   * @param operation - work to run.
-   * @returns the operation's result.
-   */
-  #queueInput(operation) {
-    const run = this.#inputTail.then(operation, operation)
+  // Single CDP input commands are posted in order on one socket. Chrome can
+  // take a full frame to acknowledge a wheel event. Do not hold the next one
+  // for that acknowledgement. Resizes and multi-step edits still run alone.
+  #queueInput(operation, stream = false) {
+    if (stream) {
+      const run = this.#inputTail.then(operation)
+      this.#inputPending.add(run)
+      const done = () => this.#inputPending.delete(run)
+      run.then(done, done)
+      return run
+    }
+    const ready = this.#inputPending.size ? Promise.allSettled([this.#inputTail, ...this.#inputPending]) : this.#inputTail
+    const run = ready.then(operation)
     this.#inputTail = run.then(() => undefined, () => undefined)
     return run
   }
@@ -471,6 +475,7 @@ export class BrowserManager {
     // Page sessions belong to the socket that created them; a relaunch must
     // never hand an old sessionId to the new connection.
     this.#pages.clear()
+    this.#viewTargets = undefined
     this.#activate(undefined)
     // A browser started earlier can outlive its DevTools socket. Reconnecting to
     // it keeps the profile and its tabs; spawning a second one on the same
@@ -531,6 +536,9 @@ export class BrowserManager {
       // A known backing scale lets each tab set its own output size exactly.
       '--force-device-scale-factor=1',
       '--disable-gpu',
+      // With custom scrollbar thumbs asynchronous compositing can paint the
+      // thumb a frame ahead of the document. Submit them in one compositor pass.
+      '--run-all-compositor-stages-before-draw',
       '--enable-features=FluentOverlayScrollbar,OverlayScrollbar',
       sandbox.flag,
       '--disable-dev-shm-usage',
@@ -569,6 +577,16 @@ export class BrowserManager {
   #track(client) {
     client.onEvent((method, params, sessionId) => {
       if (this.#client !== client) return
+      if (method.startsWith('Target.') || method === 'Page.frameNavigated' || method === 'Page.navigatedWithinDocument') {
+        this.#viewTargets = undefined
+      }
+      if (method === 'Page.frameNavigated' && !params.frame.parentId) {
+        for (const page of this.#pages.values()) {
+          if (page.sessionId !== sessionId) continue
+          page.frameId = params.frame.id
+          page.scrollbarCSS = undefined
+        }
+      }
       this.#view.event(method, params, sessionId)
       const page = this.#pages.get(this.#active)
       if (page && page.sessionId === sessionId && ((method === 'Page.frameNavigated' && !params.frame.parentId) ||
@@ -1037,19 +1055,30 @@ export class BrowserManager {
   async #inspect() {
     const client = this.#client
     const previous = this.#active
-    const { targetInfos } = await client.send('Target.getTargets')
-    if (client !== this.#client || previous !== this.#active) return { changed: true }
-    const pages = targetInfos.filter(info => info.type === 'page')
+    // Target discovery invalidates this snapshot on navigation and tab changes.
+    // Bound its lifetime as a fallback for browsers that omit discovery events.
+    let list = this.#viewTargets
+    if (!list?.pages || list.expires <= Date.now()) {
+      list = this.#viewTargets = { expires: Date.now() + 1000 }
+      const { targetInfos } = await client.send('Target.getTargets')
+      list.pages = targetInfos.filter(info => info.type === 'page')
+    }
+    if (list !== this.#viewTargets || client !== this.#client || previous !== this.#active) return { changed: true }
+    const pages = list.pages
     if (!pages.length) return null
     const active = pages.find(info => info.targetId === previous) ?? pages[0]
     const page = this.#pages.get(active.targetId) ?? await this.#attach(active.targetId)
-    if (client !== this.#client || previous !== this.#active) return { changed: true }
+    if (list !== this.#viewTargets || client !== this.#client || previous !== this.#active) return { changed: true }
     this.#activate(page.targetId)
     const tabs = pages.map(({ targetId, title, url }) => ({ id: targetId, title, url }))
     const refused = blockedNavigationReason(active.url, this.#config)
     if (refused) {
       this.#view.refuse()
       return { tabs, active: page.targetId, version: this.#view.version, refused }
+    }
+    if (this.#scrollbarCSS && page.scrollbarCSS !== this.#scrollbarCSS) {
+      await styleScrollbars(page, this.#scrollbarCSS)
+      if (page.targetId !== this.#active || client !== this.#client || !page.scrollbarCSS) return { changed: true }
     }
     const size = page.viewport ?? this.#config
     const version = await this.#view.watch(page)
@@ -1060,7 +1089,10 @@ export class BrowserManager {
   }
 
   #activate(id) {
-    if (this.#active !== id) this.#view.reset()
+    if (this.#active !== id) {
+      this.#viewTargets = undefined
+      this.#view.reset()
+    }
     this.#active = id
   }
 
@@ -1096,6 +1128,8 @@ export class BrowserManager {
       if (!this.#view.accepts(page, version)) throw appError('No active view', 'browser-stale', null, 409)
       const view = page.viewport ?? this.#config
       if (page.legacySurface) this.#view.touch()
+      if (action.type === 'wheel' || action.type === 'move') this.#view.motion()
+      else if (['down', 'click', 'key', 'text'].includes(action.type)) this.#view.motion(false)
       if (['down', 'up', 'click'].includes(action.type)) {
         page.backgroundUntil = action.control || action.meta || action.button === 'middle' ? Date.now() + 750 : 0
       }
@@ -1111,7 +1145,7 @@ export class BrowserManager {
         case 'up':
         case 'click':
         case 'wheel':
-          return pointer(page, action, view)
+          return this.#view.pointer(page, action, view)
         case 'cursor':
           return cursorAt(page, action, view)
         case 'copy': {
@@ -1142,7 +1176,7 @@ export class BrowserManager {
         }
         default: throw new Error('Unknown browser action')
       }
-    })
+    }, !edgePress(action) && ['hover', 'move', 'down', 'up', 'wheel', 'key'].includes(action.type))
   }
 
   /**
@@ -1214,13 +1248,16 @@ export class BrowserManager {
         const pixels = Math.min(4096 / size.viewportWidth, 4096 / size.viewportHeight,
           Math.sqrt(8388608 / (size.viewportWidth * size.viewportHeight)))
         const scale = viewerScale({ dpr, zoom }, Math.min(this.#config.viewScale ?? 3, pixels))
+        this.#scrollbarCSS = scrollbarStyle(action.dark === true, zoom)
         if (page.scale === scale && !!page.viewport === !action.desktop &&
-          (action.desktop || (page.viewport.viewportWidth === width && page.viewport.viewportHeight === height))) return
+          (action.desktop || (page.viewport.viewportWidth === width && page.viewport.viewportHeight === height))) {
+          return styleScrollbars(page, this.#scrollbarCSS)
+        }
         return this.#queueInput(async () => {
           this.#viewedPage(version)
           page.resizing = true
           try {
-            await this.#deviceScale(page, scale, size)
+            await Promise.all([this.#deviceScale(page, scale, size), styleScrollbars(page, this.#scrollbarCSS)])
             page.viewport = action.desktop ? undefined : size
             page.scale = scale
             page.surface = {
@@ -1261,6 +1298,7 @@ export class BrowserManager {
     }
     if (action === 'close') {
       await client.send('Target.closeTarget', { targetId: target.targetId })
+      this.#viewTargets = undefined
       this.#pages.delete(target.targetId)
       if (this.#active === target.targetId) this.#activate(undefined)
       return { closed: position, ...(await this.tabs('list')) }
