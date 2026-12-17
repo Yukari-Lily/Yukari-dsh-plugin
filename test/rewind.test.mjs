@@ -533,6 +533,11 @@ test('P1-34: edit and apply_patch are captured like write', async () => {
     [edited, added, moved, removed],
   )
   assert.ok(patchReceipts.every((receipt) => receipt.stored === true))
+  assert.equal(patchReceipts[0].reused, true)
+  const retry = exec('write', { file_path: added, content: 'retry' })
+  const reused = await rewind.capture(retry)
+  assert.equal(reused[0].reused, true)
+  assert.deepEqual(await rewind.confirm(retry, reused, { isError: true }), { dropped: 0 })
 
   // 现在把文件改成"工具写过之后"的样子，回撤必须能把四种改动都退回去。
   await fs.writeFile(edited, 'after')

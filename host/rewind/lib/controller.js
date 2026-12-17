@@ -420,7 +420,7 @@ export function createRewind({ ctx, store }) {
     const anchorSeq = receipts?.find(item => item.stored)?.anchorSeq
     if (typeof sessionId !== 'string' || !Number.isSafeInteger(anchorSeq)) return { dropped: 0 }
     const targets = (Array.isArray(receipts) ? receipts : [])
-      .filter((receipt) => receipt.stored === true && receipt.existed === false)
+      .filter((receipt) => receipt.stored === true && !receipt.reused && receipt.existed === false)
       .map((receipt) => receipt.target)
     return store.confirm({ sessionId, anchorSeq, targets, failed: result?.isError === true })
   }

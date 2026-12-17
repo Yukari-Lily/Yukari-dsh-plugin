@@ -192,7 +192,9 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
     const snapshot = path.join(sessionDir(id), entryName(anchorSeq, target))
     try {
       await fs.lstat(snapshot)
-      return { skipped: 'duplicate' }
+      const original = await readEntry(snapshot)
+      if (original?.path !== target || original.anchorSeq !== anchorSeq) throw conflict('已有快照不完整，不能覆盖。')
+      return { stored: true, existed: original.existed, reused: true }
     } catch (error) { if (error.code !== 'ENOENT') throw error }
     const checked = await inspect(target, workspaceRoot)
     if (!checked.ok) return recordSkip(id, anchorSeq, target, checked.reason)
