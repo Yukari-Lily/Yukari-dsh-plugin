@@ -377,6 +377,61 @@ async function caseFilesMarkdown() {
   await panel.close()
 }
 
+async function caseFileLineLimit() {
+  const text = Array.from({ length: 3100 }, (_, i) => 'line ' + (i + 1)).join('\n')
+  const entries = [{ name: 'long.txt', path: 'long.txt', type: 'file', size: text.length }]
+  const panel = mountPanel({
+    ...routes,
+    '/files/api/list': { ok: true, path: '', entries },
+    '/files/api/preview': { ok: true, kind: 'text', text, truncated: false },
+  }, { seed: window => window.localStorage.setItem('yukari-dsh-plugin:tab', 'files') })
+  let copied
+  const old = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => { copied = value } } })
+  try {
+    await panel.renderMain()
+    const find = selector => panelOf(panel.window, 'files')?.querySelector(selector)
+    assert.ok(await panel.waitFor(() => find('.yk-itemTitle')?.textContent === 'long.txt'))
+    find('.yk-itemTitle').click()
+    assert.ok(await panel.waitFor(() => find('.yk-previewNote')?.textContent === 'fLineCap', { timeout: 8000 }))
+    const lines = panelOf(panel.window, 'files').querySelectorAll('.yk-previewLineText')
+    assert.equal(lines.length, 3000)
+    assert.equal(lines[2999].textContent, 'line 3000')
+    find('[aria-label="fCopyAll"]').click()
+    assert.equal(copied, text)
+  } finally {
+    if (old) Object.defineProperty(navigator, 'clipboard', old)
+    else delete navigator.clipboard
+    await panel.close()
+  }
+}
+
+async function caseDisabledAnchor() {
+  const probe = { ok: true, sessionId: 'session-ab1234567890', hasHead: true, hasInject: true, hasAnchor: false }
+  const panel = mountPanel({
+    ...routes,
+    '/rules/api/config': { ok: true, settings: { tailAnchor: false }, workspaces: [] },
+    '/rules/api/doc': { ok: true, doc: { text: '', exists: true } },
+    '/rules/api/probe': { ok: true, probe },
+    '/purge/api/config': { ok: true, settings: { anchor: false }, prompt: '', defaultPrompt: '', presetRegistered: true },
+    '/purge/api/probe': { ok: true, probe },
+  })
+  try {
+    await panel.renderMain()
+    for (const [name, label] of [['rules', 'kProbe'], ['purge', 'gProbe']]) {
+      tabOf(panel.window, name).click()
+      const tab = () => panelOf(panel.window, name)
+      const trigger = () => [...tab().querySelectorAll('button')].find(button => button.textContent === label && !button.disabled)
+      assert.ok(await panel.waitFor(() => tab() && trigger()), name)
+      trigger().click()
+      assert.ok(await panel.waitFor(() => tab().textContent.includes('kProbeOk · probeAnchorOff')), name)
+      assert.equal(tab().textContent.includes('probeAnchorMissing'), false)
+    }
+  } finally {
+    await panel.close()
+  }
+}
+
 async function caseProbeNote() {
   // 自检接口的答案是一层信封里的 `probe`：`ok: false` 在里面表示"没有可自检的
   // 会话"，是查询成功的答案。接口要是把 `ok: false` 当信封直接发出来，面板会把
@@ -1399,7 +1454,7 @@ async function caseNoRewindScans() {
   await panel.close()
 }
 
-const cases = [['summary-requests', caseOneRequestPerSource], ['no-rewind-scans', caseNoRewindScans], ['failure-retry', caseFailureRetry], ['failure-network', caseFailureNetwork], ['tabs', caseTabs], ['keep-alive', caseKeepAlive], ['confirm-focus', caseConfirmFocus], ['chat-counts', caseChatCounts], ['chat-preview', caseChatPreview], ['chat-preview-below', caseChatPreviewBelow], ['chat-preview-tap', caseChatPreviewTap], ['chat-preview-gone', caseChatPreviewGone], ['files-markdown', caseFilesMarkdown], ['probe-note', caseProbeNote], ['restart-watch', caseRestartWatch], ['update-applies', caseUpdateApplies], ['update-unknown-version', caseUpdateUnknownVersion], ['update-restarts', caseUpdateRestarts], ['update-windows', caseUpdateWindows], ['update-error', caseUpdateError], ['update-manual', caseUpdateManual], ['restart-resume', caseRestartResume], ['restart-already-done', caseRestartAlreadyDone], ['runtime-rollback', caseRuntimeRollback], ['rewind-hiding', caseRewindHiding], ['github-signing', caseGithubSigning], ['skills', caseSkills], ['picker-memory', casePickerMemory], ['picker-memory-seeded', casePickerMemorySeeded], ['picker-memory-stale', casePickerMemoryStale], ['import-preview', caseImportPreview], ['sites-links', caseSitesLinks], ['proxy-bypass', caseProxyBypass]]
+const cases = [['summary-requests', caseOneRequestPerSource], ['no-rewind-scans', caseNoRewindScans], ['failure-retry', caseFailureRetry], ['failure-network', caseFailureNetwork], ['tabs', caseTabs], ['keep-alive', caseKeepAlive], ['confirm-focus', caseConfirmFocus], ['chat-counts', caseChatCounts], ['chat-preview', caseChatPreview], ['chat-preview-below', caseChatPreviewBelow], ['chat-preview-tap', caseChatPreviewTap], ['chat-preview-gone', caseChatPreviewGone], ['files-markdown', caseFilesMarkdown], ['file-line-limit', caseFileLineLimit], ['disabled-anchor', caseDisabledAnchor], ['probe-note', caseProbeNote], ['restart-watch', caseRestartWatch], ['update-applies', caseUpdateApplies], ['update-unknown-version', caseUpdateUnknownVersion], ['update-restarts', caseUpdateRestarts], ['update-windows', caseUpdateWindows], ['update-error', caseUpdateError], ['update-manual', caseUpdateManual], ['restart-resume', caseRestartResume], ['restart-already-done', caseRestartAlreadyDone], ['runtime-rollback', caseRuntimeRollback], ['rewind-hiding', caseRewindHiding], ['github-signing', caseGithubSigning], ['skills', caseSkills], ['picker-memory', casePickerMemory], ['picker-memory-seeded', casePickerMemorySeeded], ['picker-memory-stale', casePickerMemoryStale], ['import-preview', caseImportPreview], ['sites-links', caseSitesLinks], ['proxy-bypass', caseProxyBypass]]
 for (const [name, run] of cases) {
   await run()
   process.stdout.write(`ok ${name}\n`)

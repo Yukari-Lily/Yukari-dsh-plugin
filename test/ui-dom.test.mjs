@@ -36,6 +36,8 @@ test('the real panel renders and keeps visited tabs alive', { timeout: 120_000 }
   assert.match(stdout, /^ok chat-preview-tap$/m)
   assert.match(stdout, /^ok chat-preview-gone$/m)
   assert.match(stdout, /^ok files-markdown$/m)
+  assert.match(stdout, /^ok file-line-limit$/m)
+  assert.match(stdout, /^ok disabled-anchor$/m)
   assert.match(stdout, /^ok probe-note$/m)
   assert.match(stdout, /^ok restart-watch$/m)
   assert.match(stdout, /^ok update-applies$/m)
