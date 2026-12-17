@@ -1,9 +1,9 @@
-function BrowserTab({ t, active }) {
+function BrowserTab({ t, sources, active }) {
   const [state, setState] = React.useState(null)
   const [failure, setFailure] = React.useState(null)
   const { signal, alive } = useAbortOnUnmount()
   const load = React.useCallback(async (quiet = false) => {
-    try { const payload = await getJson(`${API.browser}/state`, signal); if (alive.current) { setState(payload.state); setFailure(null) } }
+    try { const payload = await sources.read('browser', signal); if (alive.current) { setState(payload.state); setFailure(null) } }
     catch (error) { if (!quiet && alive.current && error?.name !== 'AbortError') setFailure(failureOf(error)) }
   }, [])
   React.useEffect(() => { load() }, [load])

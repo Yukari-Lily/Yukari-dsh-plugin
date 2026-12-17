@@ -1,6 +1,6 @@
 /* --------------------------------------------------------------- runtime */
 
-function RuntimeTab({ t, onRestart }) {
+function RuntimeTab({ t, sources, onRestart }) {
   const [snap, setSnap] = React.useState(null)
   const [failure, setFailure] = React.useState(null)
   const [flash, show] = useFlash()
@@ -12,7 +12,7 @@ function RuntimeTab({ t, onRestart }) {
 
   const load = React.useCallback(async () => {
     try {
-      const payload = await getJson(`${API.runtime}/state`, signal)
+      const payload = await sources.read('runtime', signal)
       if (!alive.current) return
       setSnap(payload.state)
       setFailure(null)

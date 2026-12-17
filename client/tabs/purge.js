@@ -1,6 +1,6 @@
 /* ---------------------------------------------------------------- purge */
 
-function PurgeTab({ t }) {
+function PurgeTab({ t, sources }) {
   const [config, setConfig] = React.useState(null)
   const [prompt, setPrompt] = React.useState('')
   const [busy, setBusy] = React.useState('')
@@ -13,7 +13,7 @@ function PurgeTab({ t }) {
   const load = React.useCallback(async () => {
     setBusy('load')
     try {
-      const payload = await getJson(`${API.purge}/config`, signal)
+      const payload = await sources.read('purge', signal)
       if (!alive.current) return
       setConfig(payload)
       setPrompt(payload.prompt ?? '')

@@ -611,6 +611,8 @@ const zh = {
   'host_rules-workspace-unknown': '未知工作区。',
   'host_rules-too-large': '约束为 {size} 字节，超过 {limit} 字节上限。',
   'host_files-selection-empty': '请至少选择一个文件或文件夹。',
+  'host_files-archive-expired': '下载已失效，请重新选择并下载。',
+  'host_files-archive-changed': '所选内容已变化，请重新下载。',
   'host_files-archive-empty': '所选项目没有可打包的内容。',
   'host_preset-store-broken': '预设存档损坏，修好前不会写入。',
   'host_preset-limit': '预设数量已达上限 {limit} 个，请先删除不用的。',

@@ -23,7 +23,7 @@ const skillDownload = item => `${API.skills}/download?${skillQuery(item)}`
  * 技能本身由宿主发现：`$DSH_HOME/skills` 是 user-dsh 根，改动由监听器送进
  * 下一次模型步，所以这里没有「重启后生效」这一步，页面也只说文件写了什么。
  */
-function SkillsTab({ t }) {
+function SkillsTab({ t, sources }) {
   const [payload, setPayload] = React.useState(null)
   const [failure, setFailure] = React.useState(null)
   const [busy, setBusy] = React.useState('')
@@ -39,7 +39,7 @@ function SkillsTab({ t }) {
   const load = React.useCallback(async (quiet = false) => {
     if (!quiet) setBusy('load')
     try {
-      const next = await getJson(`${API.skills}/state`, signal)
+      const next = await sources.read('skills', signal)
       if (!alive.current) return
       setPayload(next)
       setFailure(null)

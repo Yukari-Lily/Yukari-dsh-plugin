@@ -38,7 +38,7 @@ function importableRows(plugins) {
   return (plugins ?? []).filter((row) => row !== null && typeof row === 'object' && typeof row.name === 'string')
 }
 
-function PresetsTab({ t }) {
+function PresetsTab({ t, sources }) {
   const [state, setState] = React.useState(null)
   const [failure, setFailure] = React.useState(null)
   const [busy, setBusy] = React.useState('')
@@ -58,7 +58,7 @@ function PresetsTab({ t }) {
   const load = React.useCallback(async () => {
     setBusy('load')
     try {
-      const payload = await getJson(`${API.presets}/state`, signal)
+      const payload = await sources.read('presets', signal)
       if (!alive.current) return
       setState(payload)
       setFailure(null)

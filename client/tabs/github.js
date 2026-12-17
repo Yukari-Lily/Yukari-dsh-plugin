@@ -1,6 +1,6 @@
 /* ---------------------------------------------------------------- github */
 
-function GithubTab({ t }) {
+function GithubTab({ t, sources }) {
   const [state, setState] = React.useState(null)
   const [failure, setFailure] = React.useState(null)
   const [busy, setBusy] = React.useState('')
@@ -17,7 +17,7 @@ function GithubTab({ t }) {
   const load = React.useCallback(async () => {
     setBusy('load')
     try {
-      const payload = await getJson(`${API.github}/state`, signal)
+      const payload = await sources.read('github', signal)
       if (!alive.current) return
       setState(payload.state)
       setFailure(null)

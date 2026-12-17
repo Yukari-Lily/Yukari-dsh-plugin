@@ -3,8 +3,17 @@
 /** 面板预览最多画这么多行；再多的部分直接省略，文件本身仍可完整下载。 */
 const MAX_PREVIEW_LINES = 3000
 
+// Use the same browser download manager for files and streamed ZIPs. Its
+// download directory, prompt preference and progress display stay in charge.
+function browserDownload(url, name) {
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = name
+  anchor.click()
+}
+
 /** Breadcrumb + listing of one workspace, with download and an in-panel preview. */
-function FilesTab({ t, active }) {
+function FilesTab({ t, sources, active }) {
   const [roots, setRoots] = React.useState(null)
   const [rootId, setRootId] = React.useState('')
   const [path, setPath] = React.useState('')
@@ -12,7 +21,7 @@ function FilesTab({ t, active }) {
   // 一次列目录最多 5000 条：被截断时要说出来，否则看到的就是「半个目录」。
   const [listing, setListing] = React.useState({ truncated: false, limit: 0 })
   const [selected, setSelected] = React.useState([])
-  const [busy, setBusy] = React.useState('')
+  const [busy, setBusy] = React.useState('load')
   const [failure, setFailure] = React.useState(null)
   const [previewTarget, setPreviewTarget] = React.useState(null)
   const [previewData, setPreviewData] = React.useState(null)
@@ -66,14 +75,19 @@ function FilesTab({ t, active }) {
   }, [])
 
   const loadRoots = React.useCallback(async () => {
+    setBusy('load')
     try {
-      const payload = await getJson(`${API.files}/roots`, signal)
+      const payload = await sources.read('files', signal)
       if (!alive.current) return
       setRoots(payload.roots ?? [])
+      if (!payload.roots?.length) setBusy('')
       setFailure(null)
       setRootId((current) => (current !== '' ? current : payload.roots?.[0]?.id ?? ''))
     } catch (error) {
-      if (alive.current && error?.name !== 'AbortError') setFailure(failureOf(error))
+      if (alive.current && error?.name !== 'AbortError') {
+        setFailure(failureOf(error))
+        setBusy('')
+      }
     }
   }, [])
 
@@ -104,13 +118,25 @@ function FilesTab({ t, active }) {
 
   const crumbs = path === '' ? [] : path.split('/')
   const closePreview = () => {
+    previewSeq.current++
     setPreviewTarget(null)
     setPreviewData(null)
     setPreviewFailure('')
     setPreviewLoading(false)
   }
   // 换目录时收起预览：右栏留着上一个目录的文件会让人看错。
-  const go = (next) => { setPath(next); setSelected([]); closePreview() }
+  const go = (next, nextRoot = rootId) => {
+    if (nextRoot === rootId && next === path) return
+    listSeq.current++
+    setRootId(nextRoot)
+    setPath(next)
+    setEntries([])
+    setSelected([])
+    setListing({ truncated: false, limit: 0 })
+    setBusy('load')
+    setFailure(null)
+    closePreview()
+  }
   const toggle = (entry) => setSelected((current) =>
     current.includes(entry.path) ? current.filter((item) => item !== entry.path) : [...current, entry.path])
 
@@ -159,10 +185,7 @@ function FilesTab({ t, active }) {
   const downloadOne = (entry) => {
     if (root === null) return
     const query = `?root=${encodeURIComponent(root.id)}&path=${encodeURIComponent(entry.path)}`
-    const anchor = document.createElement('a')
-    anchor.href = `${API.files}/download${query}`
-    anchor.download = entry.name
-    anchor.click()
+    browserDownload(`${API.files}/download${query}`, entry.name)
   }
 
   /** 在左侧列表里定位当前预览的文件：切到它所在目录，滚到那一行。 */
@@ -339,39 +362,16 @@ function FilesTab({ t, active }) {
       }
       return
     }
+    const listingId = listSeq.current
     setBusy('archive')
     setFailure(null)
     try {
-      const filename = `${root.title || 'workspace'}.zip`.replace(/[\\/:*?"<>|]/g, '_')
-      const handle = typeof window.showSaveFilePicker === 'function' &&
-        (hasDirectory || selected.reduce((sum, key) => sum + (entryOf(key)?.size ?? 0), 0) >= 64 * 1024 * 1024)
-        ? await window.showSaveFilePicker({ suggestedName: filename })
-        : null
-      const response = await fetch(`${API.files}/archive`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ root: root.id, paths: selected }),
-      })
-      if (!response.ok) {
-        const type = response.headers.get('content-type') ?? ''
-        const payload = type.includes('json') ? await response.json() : null
-        throw new Error(payload?.error ?? `HTTP ${response.status}`)
-      }
-      if (handle && response.body) {
-        await response.body.pipeTo(await handle.createWritable())
-        return
-      }
-      const blob = await response.blob()
-      const url = URL.createObjectURL(blob)
-      const anchor = document.createElement('a')
-      anchor.href = url
-      anchor.download = filename
-      anchor.click()
-      setTimeout(() => URL.revokeObjectURL(url), 10000)
+      const { ticket, name } = await postJson(`${API.files}/archive/prepare`, { root: root.id, paths: selected }, signal)
+      if (alive.current) browserDownload(`${API.files}/archive?ticket=${encodeURIComponent(ticket)}`, name)
     } catch (error) {
-      if (alive.current && error?.name !== 'AbortError') setFailure(failureOf(error, 'archive'))
+      if (alive.current && listingId === listSeq.current && error?.name !== 'AbortError') setFailure(failureOf(error, 'archive'))
     } finally {
-      if (alive.current) setBusy('')
+      if (alive.current && listingId === listSeq.current) setBusy('')
     }
   }
 
@@ -395,7 +395,7 @@ function FilesTab({ t, active }) {
               className: 'yk-input yk-select',
               value: rootId,
               'aria-label': t('fWorkspace'),
-              onChange: (event) => { setRootId(event.target.value); setPath(''); setSelected([]) },
+              onChange: event => go('', event.target.value),
             },
             roots.map((item) => h('option', { key: item.id, value: item.id }, item.title)),
           ),

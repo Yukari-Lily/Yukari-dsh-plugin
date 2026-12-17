@@ -376,3 +376,65 @@ test('the archive route honours the configured byte limit', async (t) => {
   assert.equal(res.statusCode, 400)
   assert.match(res.json().error, /上限/u)
 })
+
+test('a prepared ZIP streams as an owner-only browser attachment and the ticket is single-use', async (t) => {
+  const root = await workspace(t)
+  await writeFile(path.join(root, 'src', '中文.txt'), '工作区')
+  const call = await mount(root)
+  const prep = await call('/files/api/archive/prepare', { method: 'POST', body: { root, paths: ['src', 'readme.md'] } })
+  assert.equal(prep.statusCode, 200)
+  const { ticket, name } = prep.json()
+  assert.match(ticket, /^[a-f0-9-]{36}$/u)
+  assert.match(name, /\.zip$/u)
+  const url = '/files/api/archive?ticket=' + encodeURIComponent(ticket)
+  const blocked = response()
+  await call.route.handler(request(url), blocked, { principal: { kind: 'guest' } })
+  assert.equal(blocked.statusCode, 403)
+
+  const result = await call(url)
+  assert.equal(result.statusCode, 200)
+  assert.equal(result.headers['cache-control'], 'no-store')
+  assert.equal(result.headers['content-type'], 'application/zip')
+  assert.ok(result.headers['content-disposition'].includes(name))
+  const archive = path.join(root, 'download.zip')
+  await writeFile(archive, result.body())
+  const unpacked = path.join(root, 'unpacked')
+  await extractZipArchive(archive, unpacked)
+  assert.equal(await readFile(path.join(unpacked, 'src', '中文.txt'), 'utf8'), '工作区')
+  assert.equal(await readFile(path.join(unpacked, 'readme.md'), 'utf8'), '# readme\n')
+  assert.equal((await call(url)).statusCode, 410)
+  assert.equal((await call('/files/api/archive?ticket=unknown')).statusCode, 410)
+})
+
+test('archive preparation rejects invalid selections and oversized files before giving out a URL', async (t) => {
+  const root = await workspace(t)
+  await writeFile(path.join(root, 'big.bin'), Buffer.alloc(1048577))
+  const call = await mount(root, { config: { maxMb: 1 } })
+  for (const paths of [[], ['../outside'], ['big.bin']]) {
+    const res = await call('/files/api/archive/prepare', { method: 'POST', body: { root, paths } })
+    assert.equal(res.statusCode, 400)
+    assert.equal(res.json().ticket, undefined)
+    assert.equal(res.headers['content-disposition'], undefined)
+  }
+})
+
+test('download tickets expire and never silently include files added after preparation', async (t) => {
+  const root = await workspace(t)
+  const call = await mount(root)
+  const prepare = async () => {
+    const res = await call('/files/api/archive/prepare', { method: 'POST', body: { root, paths: ['src'] } })
+    assert.equal(res.statusCode, 200)
+    return '/files/api/archive?ticket=' + res.json().ticket
+  }
+  const url = await prepare()
+  await writeFile(path.join(root, 'src', 'late.txt'), 'late')
+  const changed = await call(url)
+  assert.equal(changed.statusCode, 409)
+  assert.equal(changed.json().code, 'files-archive-changed')
+  assert.equal(changed.headers['content-disposition'], undefined)
+
+  const expired = await prepare()
+  const later = Date.now() + 61_000
+  t.mock.method(Date, 'now', () => later)
+  assert.equal((await call(expired)).statusCode, 410)
+})

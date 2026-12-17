@@ -10,7 +10,35 @@ const summarySources = {
   presets: ['state', 'items'], skills: ['state', 'items'],
 }
 
-function OverviewTab({ t, components, onGo, ready }) {
+// A panel may reuse its own overview requests on first visit only. Manual
+// refreshes, writes, retries and newly mounted panels always read the host.
+function createPanelSources() {
+  const pending = new Map()
+  const opened = new Set()
+  const fetchSource = (name, signal) => getJson(`${API[name]}/${summarySources[name][0]}`, signal)
+  return {
+    overview(name, signal) {
+      const promise = fetchSource(name, signal)
+      if (!opened.has(name)) {
+        const entry = { promise, expires: Infinity }
+        pending.set(name, entry)
+        promise.then(
+          () => { entry.expires = Date.now() + 5000 },
+          () => { if (pending.get(name) === entry) pending.delete(name) },
+        )
+      }
+      return promise
+    },
+    read(name, signal) {
+      opened.add(name)
+      const entry = pending.get(name)
+      pending.delete(name)
+      return entry && Date.now() < entry.expires ? entry.promise : fetchSource(name, signal)
+    },
+  }
+}
+
+function OverviewTab({ t, sources, components, onGo, ready }) {
   const [state, setState] = React.useState(null)
   const [failure, setFailure] = React.useState(null)
   const [busy, setBusy] = React.useState(false)
@@ -22,28 +50,27 @@ function OverviewTab({ t, components, onGo, ready }) {
     const id = ++latest.current
     setBusy(true)
     const entries = Object.entries(summarySources).filter(([name]) => on(name))
-    const settled = await Promise.allSettled(entries.map(async ([name, [route, key]]) => {
-      const result = await getJson(`${API[name]}/${route}`, signal)
-      return [name, key ? result[key] : result]
+    const settled = await Promise.allSettled(entries.map(async ([name, [, key]]) => {
+      const result = await sources.overview(name, signal)
+      if (!alive.current || id !== latest.current) return
+      setState(current => ({ ...current, [name]: key ? result[key] : result }))
     }))
     if (!alive.current || id !== latest.current) return
     const broken = settled.find(item => item.status === 'rejected' && item.reason?.name !== 'AbortError')
-    setState(Object.fromEntries(settled.filter(item => item.status === 'fulfilled').map(item => item.value)))
     setFailure(broken === undefined ? null : failureOf(broken.reason))
     setBusy(false)
-  }, [ready, components])
+  }, [ready, components, sources])
 
   React.useEffect(() => { load() }, [load])
 
   const { chats, runtime, sites, proxy, browser, files, purge, rules, github, presets, skills } = state ?? {}
   const activeNode = proxy?.nodes?.find((node) => node.active)
   const browserBusy = browser?.status === 'installing' || browser?.status === 'checking'
-  const pending = busy ? t('loading') : ''
 
   const detail = {
-    chats: [chats ? fill(t('cTotal'), { n: chats.totals.all }) : '—', chats ? `${chats.totals.archived} ${t('ovArchived')} · ${formatBytes(chats.totals.bytes)}` : pending],
-    files: [files?.roots ? fill(t('ovFiles'), { n: files.roots.length }) : '—', files?.roots?.[0]?.title ?? pending],
-    sites: [sites ? counted(t, 'sCountOne', 'sCount', sites.sites.length) : '—', sites?.sites?.[0]?.title ?? t('sEmpty')],
+    chats: [chats?.totals ? fill(t('cTotal'), { n: chats.totals.all }) : '—', chats?.totals ? `${chats.totals.archived} ${t('ovArchived')} · ${formatBytes(chats.totals.bytes)}` : ''],
+    files: [files?.roots ? fill(t('ovFiles'), { n: files.roots.length }) : '—', files?.roots?.[0]?.title ?? ''],
+    sites: [sites?.sites ? counted(t, 'sCountOne', 'sCount', sites.sites.length) : '—', sites?.sites?.[0]?.title ?? t('sEmpty')],
     proxy: [proxy ? (proxy.enabled ? t('pEnabled') : t('pDisabled')) : '—', activeNode?.name ?? t('pNoNodes')],
     github: [
       github ? (github.configured ? t('ghConnected') : t('ghDisconnected')) : '—',
@@ -90,29 +117,27 @@ function OverviewTab({ t, components, onGo, ready }) {
       h(RefreshButton, { t, onClick: load, spinning: busy }),
     ),
     h(Failure, { t, name: 'overview', error: failure, onRetry: load }),
-    state === null && busy
-      ? h(Loading, { text: t('loading') })
-      : h(
-          'div',
-          { className: 'yk-serviceGrid' },
-          OVERVIEW_ORDER.map((key) => {
-            const [value, hint] = detail[key]
-            const Icon = icons[key]
-            return on(key)
-              ? h(
-                  'button',
-                  { type: 'button', className: 'yk-service', key, onClick: () => onGo(key) },
-                  h('div', { className: 'yk-serviceHead' }, h(Icon, { width: 16, height: 16 }), h('span', { className: 'yk-serviceTitle' }, t(COMPONENT_LABEL[key])), h('span', { className: 'yk-serviceArrow' }, '→')),
-                  h('div', { className: 'yk-serviceValue' }, value),
-                  h('div', { className: 'yk-serviceHint' }, hint),
-                )
-              : h(
-                  'div',
-                  { className: 'yk-service yk-service-off', key, 'aria-disabled': 'true' },
-                  h('div', { className: 'yk-serviceHead' }, h(Icon, { width: 16, height: 16 }), h('span', { className: 'yk-serviceTitle' }, t(COMPONENT_LABEL[key]))),
-                  h('div', { className: 'yk-serviceHint' }, t('ovOff')),
-                )
-          }),
-        ),
+    h(
+      'div',
+      { className: 'yk-serviceGrid', 'aria-busy': !ready || busy },
+      OVERVIEW_ORDER.map((key) => {
+        const [value, hint] = state?.[key] == null ? ['—', ''] : detail[key]
+        const Icon = icons[key]
+        return on(key)
+          ? h(
+              'button',
+              { type: 'button', className: 'yk-service', key, onClick: () => onGo(key) },
+              h('div', { className: 'yk-serviceHead' }, h(Icon, { width: 16, height: 16 }), h('span', { className: 'yk-serviceTitle' }, t(COMPONENT_LABEL[key])), h('span', { className: 'yk-serviceArrow' }, '→')),
+              h('div', { className: 'yk-serviceValue' }, value),
+              h('div', { className: 'yk-serviceHint' }, hint),
+            )
+          : h(
+              'div',
+              { className: 'yk-service yk-service-off', key, 'aria-disabled': 'true' },
+              h('div', { className: 'yk-serviceHead' }, h(Icon, { width: 16, height: 16 }), h('span', { className: 'yk-serviceTitle' }, t(COMPONENT_LABEL[key]))),
+              h('div', { className: 'yk-serviceHint' }, t('ovOff')),
+            )
+      }),
+    ),
   )
 }

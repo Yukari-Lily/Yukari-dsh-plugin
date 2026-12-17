@@ -1425,6 +1425,88 @@ async function caseOneRequestPerSource() {
   }
 }
 
+async function caseProgressiveTabs() {
+  let chatCalls = 0
+  let rootCalls = 0
+  let releaseRoots
+  const gate = new Promise(resolve => { releaseRoots = resolve })
+  const panel = mountPanel({
+    ...routes,
+    '/chat-manager/api/state': () => { chatCalls++; return routes['/chat-manager/api/state'] },
+    '/files/api/roots': async () => { rootCalls++; await gate; return routes['/files/api/roots'] },
+  })
+  await panel.renderMain()
+  const find = (key, selector) => panelOf(panel.window, key)?.querySelector(selector)
+  assert.ok(await panel.waitFor(() => rootCalls > 0 && find('overview', '.yk-serviceValue')?.textContent === 'cTotal'),
+    'the chat count is visible while file roots are still loading')
+  const flashes = []
+  const observer = new panel.window.MutationObserver(() => {
+    if (find('chats', '[role="status"]')?.textContent === 'loading') flashes.push('chats')
+  })
+  observer.observe(panel.container, { childList: true, subtree: true })
+  tabOf(panel.window, 'chats').click()
+  assert.ok(await panel.waitFor(() => find('chats', '.yk-wsHeader')))
+  observer.disconnect()
+  assert.deepEqual(flashes, [])
+  assert.equal(chatCalls, 1, 'first visit consumes the completed overview response')
+  find('chats', '[aria-label="refresh"]').click()
+  assert.ok(await panel.waitFor(() => chatCalls === 2), 'manual refresh still calls the host')
+  tabOf(panel.window, 'files').click()
+  assert.ok(await panel.waitFor(() => find('files', '[role="status"]')?.textContent === 'loading'),
+    'a slow request still shows its progress')
+  assert.equal(rootCalls, 1, 'the pending request is shared')
+  releaseRoots()
+  assert.ok(await panel.waitFor(() => find('files', 'select')?.value === 'w' && !find('files', '[role="status"]')))
+  await panel.close()
+}
+
+async function caseDisabledStoredTab() {
+  const panel = mountPanel({
+    ...routes,
+    '/yukari/api/overview': { ok: true, overview: { version: '1.0.0', components: { chats: {} } } },
+  }, { seed: w => w.localStorage.setItem('yukari-dsh-plugin:tab', 'files') })
+  await panel.renderMain()
+  assert.ok(await panel.waitFor(() => !tabOf(panel.window, 'files') && panelOf(panel.window, 'overview')?.hidden === false))
+  assert.equal(tabOf(panel.window, 'overview').getAttribute('aria-controls'), 'yukari-panel-overview')
+  await panel.close()
+}
+
+async function caseBrowserDownloads() {
+  const downloads = []
+  const requests = []
+  let pickers = 0
+  const panel = mountPanel({
+    ...routes,
+    '/files/api/list': { ok: true, entries: [
+      { type: 'file', name: '中文.txt', path: '中文.txt', size: 4 },
+      { type: 'dir', name: 'src', path: 'src' },
+    ] },
+    '/files/api/archive/prepare': (_url, init) => {
+      requests.push([init.method, JSON.parse(init.body)])
+      return { ok: true, ticket: 'token', name: 'w.zip' }
+    },
+  }, { seed: w => w.localStorage.setItem('yukari-dsh-plugin:tab', 'files') })
+  panel.window.showSaveFilePicker = () => { pickers++; throw new Error('unexpected picker') }
+  panel.window.HTMLAnchorElement.prototype.click = function () {
+    downloads.push([this.getAttribute('href'), this.download])
+  }
+  await panel.renderMain()
+  const find = selector => panelOf(panel.window, 'files')?.querySelector(selector)
+  assert.ok(await panel.waitFor(() => find('[aria-label="fDownload"]')))
+  find('[aria-label="fDownload"]').click()
+  find('[role="checkbox"][aria-label="src"]').click()
+  assert.ok(await panel.waitFor(() => find('.yk-toolbar .yk-btn-solid')?.disabled === false))
+  find('.yk-toolbar .yk-btn-solid').click()
+  assert.ok(await panel.waitFor(() => downloads.length === 2))
+  assert.equal(pickers, 0)
+  assert.deepEqual(requests, [['POST', { root: 'w', paths: ['src'] }]])
+  assert.deepEqual(downloads, [
+    ['/files/api/download?root=w&path=' + encodeURIComponent('中文.txt'), '中文.txt'],
+    ['/files/api/archive?ticket=token', 'w.zip'],
+  ])
+  await panel.close()
+}
+
 async function caseNoRewindScans() {
   const h = React.createElement
   const Actions = props => h('div', {}, props.extraActions)
@@ -1454,7 +1536,7 @@ async function caseNoRewindScans() {
   await panel.close()
 }
 
-const cases = [['summary-requests', caseOneRequestPerSource], ['no-rewind-scans', caseNoRewindScans], ['failure-retry', caseFailureRetry], ['failure-network', caseFailureNetwork], ['tabs', caseTabs], ['keep-alive', caseKeepAlive], ['confirm-focus', caseConfirmFocus], ['chat-counts', caseChatCounts], ['chat-preview', caseChatPreview], ['chat-preview-below', caseChatPreviewBelow], ['chat-preview-tap', caseChatPreviewTap], ['chat-preview-gone', caseChatPreviewGone], ['files-markdown', caseFilesMarkdown], ['file-line-limit', caseFileLineLimit], ['disabled-anchor', caseDisabledAnchor], ['probe-note', caseProbeNote], ['restart-watch', caseRestartWatch], ['update-applies', caseUpdateApplies], ['update-unknown-version', caseUpdateUnknownVersion], ['update-restarts', caseUpdateRestarts], ['update-windows', caseUpdateWindows], ['update-error', caseUpdateError], ['update-manual', caseUpdateManual], ['restart-resume', caseRestartResume], ['restart-already-done', caseRestartAlreadyDone], ['runtime-rollback', caseRuntimeRollback], ['rewind-hiding', caseRewindHiding], ['github-signing', caseGithubSigning], ['skills', caseSkills], ['picker-memory', casePickerMemory], ['picker-memory-seeded', casePickerMemorySeeded], ['picker-memory-stale', casePickerMemoryStale], ['import-preview', caseImportPreview], ['sites-links', caseSitesLinks], ['proxy-bypass', caseProxyBypass]]
+const cases = [['summary-requests', caseOneRequestPerSource], ['progressive-tabs', caseProgressiveTabs], ['disabled-stored-tab', caseDisabledStoredTab], ['browser-downloads', caseBrowserDownloads], ['no-rewind-scans', caseNoRewindScans], ['failure-retry', caseFailureRetry], ['failure-network', caseFailureNetwork], ['tabs', caseTabs], ['keep-alive', caseKeepAlive], ['confirm-focus', caseConfirmFocus], ['chat-counts', caseChatCounts], ['chat-preview', caseChatPreview], ['chat-preview-below', caseChatPreviewBelow], ['chat-preview-tap', caseChatPreviewTap], ['chat-preview-gone', caseChatPreviewGone], ['files-markdown', caseFilesMarkdown], ['file-line-limit', caseFileLineLimit], ['disabled-anchor', caseDisabledAnchor], ['probe-note', caseProbeNote], ['restart-watch', caseRestartWatch], ['update-applies', caseUpdateApplies], ['update-unknown-version', caseUpdateUnknownVersion], ['update-restarts', caseUpdateRestarts], ['update-windows', caseUpdateWindows], ['update-error', caseUpdateError], ['update-manual', caseUpdateManual], ['restart-resume', caseRestartResume], ['restart-already-done', caseRestartAlreadyDone], ['runtime-rollback', caseRuntimeRollback], ['rewind-hiding', caseRewindHiding], ['github-signing', caseGithubSigning], ['skills', caseSkills], ['picker-memory', casePickerMemory], ['picker-memory-seeded', casePickerMemorySeeded], ['picker-memory-stale', casePickerMemoryStale], ['import-preview', caseImportPreview], ['sites-links', caseSitesLinks], ['proxy-bypass', caseProxyBypass]]
 for (const [name, run] of cases) {
   await run()
   process.stdout.write(`ok ${name}\n`)

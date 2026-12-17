@@ -1,6 +1,6 @@
 /* ---------------------------------------------------------------- proxy */
 
-function ProxyTab({ t }) {
+function ProxyTab({ t, sources }) {
   const [state, setState] = React.useState(null)
   const [failure, setFailure] = React.useState(null)
   const [flash, show] = useFlash()
@@ -27,7 +27,7 @@ function ProxyTab({ t }) {
   const load = React.useCallback(async () => {
     setBusy('load')
     try {
-      const payload = await getJson(`${API.proxy}/state`, signal)
+      const payload = await sources.read('proxy', signal)
       if (!alive.current) return
       adopt(payload.state)
       setFailure(null)

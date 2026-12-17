@@ -8,7 +8,7 @@ function probeLabel(head, anchor, requested, t) {
   return main + ' · ' + suffix
 }
 
-function RulesTab({ t }) {
+function RulesTab({ t, sources }) {
   const [config, setConfig] = React.useState(null)
   const [failure, setFailure] = React.useState(null)
   const [busy, setBusy] = React.useState('')
@@ -26,7 +26,7 @@ function RulesTab({ t }) {
   const load = React.useCallback(async (targetId) => {
     setBusy('load')
     try {
-      const payload = await getJson(`${API.rules}/config`, signal)
+      const payload = await sources.read('rules', signal)
       if (!alive.current) return
       const ids = (payload.workspaces ?? []).map((workspace) => workspace.id)
       const id = typeof targetId === 'string' && ids.includes(targetId) ? targetId : ids[0] ?? ''

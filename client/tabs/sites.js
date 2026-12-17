@@ -1,6 +1,6 @@
 /* ---------------------------------------------------------------- sites */
 
-function SitesTab({ t }) {
+function SitesTab({ t, sources }) {
   const [payload, setPayload] = React.useState(null)
   const [failure, setFailure] = React.useState(null)
   const [flash, show] = useFlash()
@@ -21,7 +21,7 @@ function SitesTab({ t }) {
   const load = React.useCallback(async () => {
     setBusy('load')
     try {
-      const next = await getJson(`${API.sites}/list`, signal)
+      const next = await sources.read('sites', signal)
       if (!alive.current) return
       adopt(next)
       setFailure(null)

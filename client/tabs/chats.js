@@ -69,7 +69,7 @@ function ChatPreviewCard({ t, title, rect, data, error }) {
   )
 }
 
-function ChatsTab({ t, ui, active }) {
+function ChatsTab({ t, sources, ui, active }) {
   const [data, setData] = React.useState(null)
   const [failure, setFailure] = React.useState(null)
   const [flash, show] = useFlash()
@@ -221,7 +221,7 @@ function ChatsTab({ t, ui, active }) {
   const load = React.useCallback(async () => {
     setBusy('load')
     try {
-      const payload = await getJson(`${API.chats}/state`, signal)
+      const payload = await sources.read('chats', signal)
       if (!alive.current) return
       setData(payload.state)
       setFailure(null)

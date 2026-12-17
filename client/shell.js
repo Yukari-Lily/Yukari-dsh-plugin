@@ -1,6 +1,10 @@
 /* ----------------------------------------------------------------- shell */
 
 const TABS = ['overview', 'chats', 'sites', 'files', 'rules', 'skills', 'presets', 'proxy', 'github', 'browser', 'purge', 'runtime']
+const TAB_VIEW = {
+  overview: OverviewTab, chats: ChatsTab, sites: SitesTab, files: FilesTab, rules: RulesTab, skills: SkillsTab,
+  presets: PresetsTab, proxy: ProxyTab, github: GithubTab, browser: BrowserTab, purge: PurgeTab, runtime: RuntimeTab,
+}
 const TAB_STORAGE_KEY = 'yukari-dsh-plugin:tab'
 const TAB_LABEL = { overview: 'tabOverview', chats: 'tabChats', sites: 'tabSites', files: 'tabFiles', rules: 'tabRules', skills: 'tabSkills', presets: 'tabPresets', proxy: 'tabProxy', github: 'tabGithub', browser: 'compBrowser', purge: 'tabPurge', runtime: 'tabRuntime' }
 const TAB_ICON = { overview: OverviewIcon, chats: ChatIcon, sites: SitesIcon, files: FolderIcon, rules: RulesIcon, skills: SkillIcon, presets: PresetsIcon, proxy: RouteIcon, github: GithubIcon, browser: GlobeIcon, purge: PurgeIcon, runtime: PowerIcon }
@@ -178,6 +182,7 @@ function UpdateControl({ t, components, onRestart, onFailure }) {
 
 function YukariPanel({ t, ui }) {
   const [tab, setTab] = React.useState(readStoredTab)
+  const [sources] = React.useState(createPanelSources)
   // undefined means the host has not answered yet. null enables the legacy fallback.
   const [overview, setOverview] = React.useState(undefined)
   // 重启意图落盘：更新会重载客户端模块，面板整体重建一次，内存里的状态留不住。
@@ -226,6 +231,8 @@ function YukariPanel({ t, ui }) {
   const components = overview?.components ?? null
   const tabs = TABS.filter((key) => key === 'overview' || components === null || Boolean(components[key]))
   const current = tabs.includes(tab) ? tab : 'overview'
+  // The stored tab may have been disabled since the previous visit.
+  const isMounted = key => key === current || visited.includes(key)
 
   /* The tab strip is wider than the panel: the wheel and a left-button drag
      scroll it sideways, and the fade masks only show on the side that still
@@ -355,30 +362,10 @@ function YukariPanel({ t, ui }) {
   }
 
   /** 一个标签页的内容；由外层 map 负责挂载与隐藏。 */
-  const renderTab = (key) =>
-    key === 'overview'
-      ? h(OverviewTab, { t, components, onGo: select, ready: overview !== undefined })
-      : key === 'chats'
-        ? h(ChatsTab, { t, ui, active: current === 'chats' })
-        : key === 'sites'
-          ? h(SitesTab, { t })
-          : key === 'files'
-            ? h(FilesTab, { t, active: current === 'files' })
-            : key === 'rules'
-              ? h(RulesTab, { t })
-              : key === 'skills'
-                ? h(SkillsTab, { t })
-                : key === 'presets'
-                ? h(PresetsTab, { t })
-                : key === 'proxy'
-                  ? h(ProxyTab, { t })
-                  : key === 'github'
-                    ? h(GithubTab, { t })
-                    : key === 'browser'
-                      ? h(BrowserTab, { t, active: current === 'browser' })
-                      : key === 'purge'
-                        ? h(PurgeTab, { t })
-                        : h(RuntimeTab, { t, onRestart })
+  const renderTab = key => h(TAB_VIEW[key], {
+    t, ui, sources, active: current === key, components, ready: overview !== undefined,
+    onGo: select, onRestart,
+  })
 
   /* Keep the active tab inside the visible strip (click, keyboard or restore). */
   React.useEffect(() => {
@@ -443,7 +430,7 @@ function YukariPanel({ t, ui }) {
             'data-tab': key,
             'aria-selected': key === current ? 'true' : 'false',
             // 只有访问过的标签页才真的挂载了对应面板。
-            'aria-controls': visited.includes(key) ? `yukari-panel-${key}` : undefined,
+            'aria-controls': isMounted(key) ? `yukari-panel-${key}` : undefined,
             tabIndex: key === current ? 0 : -1,
             onClick: () => select(key),
           },
@@ -461,7 +448,7 @@ function YukariPanel({ t, ui }) {
             : h(Loading, { text: t('loading') }),
         )
       : tabs
-        .filter((key) => visited.includes(key))
+        .filter(isMounted)
         .map((key) =>
           h(
             'div',

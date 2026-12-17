@@ -146,5 +146,12 @@ function usePolling(task, delayMs, deps = [], options = {}) {
 }
 
 function Loading({ text }) {
+  // Fast navigation should never paint a one-frame spinner.
+  const [visible, setVisible] = React.useState(false)
+  React.useEffect(() => {
+    const timer = setTimeout(() => setVisible(true), 180)
+    return () => clearTimeout(timer)
+  }, [])
+  if (!visible) return null
   return h('div', { className: 'yk-foot', role: 'status' }, h(Spinner), text)
 }

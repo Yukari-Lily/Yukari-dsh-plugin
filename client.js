@@ -649,6 +649,8 @@ window.__ModuleLoader__.load({
       'host_rules-workspace-unknown': '未知工作区。',
       'host_rules-too-large': '约束为 {size} 字节，超过 {limit} 字节上限。',
       'host_files-selection-empty': '请至少选择一个文件或文件夹。',
+      'host_files-archive-expired': '下载已失效，请重新选择并下载。',
+      'host_files-archive-changed': '所选内容已变化，请重新下载。',
       'host_files-archive-empty': '所选项目没有可打包的内容。',
       'host_preset-store-broken': '预设存档损坏，修好前不会写入。',
       'host_preset-limit': '预设数量已达上限 {limit} 个，请先删除不用的。',
@@ -1338,6 +1340,8 @@ window.__ModuleLoader__.load({
       'host_rules-workspace-unknown': 'Unknown workspace.',
       'host_rules-too-large': 'The file is {size} bytes, above the {limit}-byte limit.',
       'host_files-selection-empty': 'Select at least one file or folder.',
+      'host_files-archive-expired': 'This download has expired. Select the files and download again.',
+      'host_files-archive-changed': 'The selection has changed. Download again.',
       'host_files-archive-empty': 'The selection has nothing to archive.',
       'host_preset-store-broken': 'The preset store is damaged; nothing is written until it is fixed.',
       'host_preset-limit': 'The preset limit of {limit} is reached; delete one first.',
@@ -1869,6 +1873,13 @@ window.__ModuleLoader__.load({
     }
 
     function Loading({ text }) {
+      // Fast navigation should never paint a one-frame spinner.
+      const [visible, setVisible] = React.useState(false)
+      React.useEffect(() => {
+        const timer = setTimeout(() => setVisible(true), 180)
+        return () => clearTimeout(timer)
+      }, [])
+      if (!visible) return null
       return h('div', { className: 'yk-foot', role: 'status' }, h(Spinner), text)
     }
 
@@ -2678,7 +2689,35 @@ window.__ModuleLoader__.load({
       presets: ['state', 'items'], skills: ['state', 'items'],
     }
 
-    function OverviewTab({ t, components, onGo, ready }) {
+    // A panel may reuse its own overview requests on first visit only. Manual
+    // refreshes, writes, retries and newly mounted panels always read the host.
+    function createPanelSources() {
+      const pending = new Map()
+      const opened = new Set()
+      const fetchSource = (name, signal) => getJson(`${API[name]}/${summarySources[name][0]}`, signal)
+      return {
+        overview(name, signal) {
+          const promise = fetchSource(name, signal)
+          if (!opened.has(name)) {
+            const entry = { promise, expires: Infinity }
+            pending.set(name, entry)
+            promise.then(
+              () => { entry.expires = Date.now() + 5000 },
+              () => { if (pending.get(name) === entry) pending.delete(name) },
+            )
+          }
+          return promise
+        },
+        read(name, signal) {
+          opened.add(name)
+          const entry = pending.get(name)
+          pending.delete(name)
+          return entry && Date.now() < entry.expires ? entry.promise : fetchSource(name, signal)
+        },
+      }
+    }
+
+    function OverviewTab({ t, sources, components, onGo, ready }) {
       const [state, setState] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
       const [busy, setBusy] = React.useState(false)
@@ -2690,28 +2729,27 @@ window.__ModuleLoader__.load({
         const id = ++latest.current
         setBusy(true)
         const entries = Object.entries(summarySources).filter(([name]) => on(name))
-        const settled = await Promise.allSettled(entries.map(async ([name, [route, key]]) => {
-          const result = await getJson(`${API[name]}/${route}`, signal)
-          return [name, key ? result[key] : result]
+        const settled = await Promise.allSettled(entries.map(async ([name, [, key]]) => {
+          const result = await sources.overview(name, signal)
+          if (!alive.current || id !== latest.current) return
+          setState(current => ({ ...current, [name]: key ? result[key] : result }))
         }))
         if (!alive.current || id !== latest.current) return
         const broken = settled.find(item => item.status === 'rejected' && item.reason?.name !== 'AbortError')
-        setState(Object.fromEntries(settled.filter(item => item.status === 'fulfilled').map(item => item.value)))
         setFailure(broken === undefined ? null : failureOf(broken.reason))
         setBusy(false)
-      }, [ready, components])
+      }, [ready, components, sources])
 
       React.useEffect(() => { load() }, [load])
 
       const { chats, runtime, sites, proxy, browser, files, purge, rules, github, presets, skills } = state ?? {}
       const activeNode = proxy?.nodes?.find((node) => node.active)
       const browserBusy = browser?.status === 'installing' || browser?.status === 'checking'
-      const pending = busy ? t('loading') : ''
 
       const detail = {
-        chats: [chats ? fill(t('cTotal'), { n: chats.totals.all }) : '—', chats ? `${chats.totals.archived} ${t('ovArchived')} · ${formatBytes(chats.totals.bytes)}` : pending],
-        files: [files?.roots ? fill(t('ovFiles'), { n: files.roots.length }) : '—', files?.roots?.[0]?.title ?? pending],
-        sites: [sites ? counted(t, 'sCountOne', 'sCount', sites.sites.length) : '—', sites?.sites?.[0]?.title ?? t('sEmpty')],
+        chats: [chats?.totals ? fill(t('cTotal'), { n: chats.totals.all }) : '—', chats?.totals ? `${chats.totals.archived} ${t('ovArchived')} · ${formatBytes(chats.totals.bytes)}` : ''],
+        files: [files?.roots ? fill(t('ovFiles'), { n: files.roots.length }) : '—', files?.roots?.[0]?.title ?? ''],
+        sites: [sites?.sites ? counted(t, 'sCountOne', 'sCount', sites.sites.length) : '—', sites?.sites?.[0]?.title ?? t('sEmpty')],
         proxy: [proxy ? (proxy.enabled ? t('pEnabled') : t('pDisabled')) : '—', activeNode?.name ?? t('pNoNodes')],
         github: [
           github ? (github.configured ? t('ghConnected') : t('ghDisconnected')) : '—',
@@ -2758,30 +2796,28 @@ window.__ModuleLoader__.load({
           h(RefreshButton, { t, onClick: load, spinning: busy }),
         ),
         h(Failure, { t, name: 'overview', error: failure, onRetry: load }),
-        state === null && busy
-          ? h(Loading, { text: t('loading') })
-          : h(
-              'div',
-              { className: 'yk-serviceGrid' },
-              OVERVIEW_ORDER.map((key) => {
-                const [value, hint] = detail[key]
-                const Icon = icons[key]
-                return on(key)
-                  ? h(
-                      'button',
-                      { type: 'button', className: 'yk-service', key, onClick: () => onGo(key) },
-                      h('div', { className: 'yk-serviceHead' }, h(Icon, { width: 16, height: 16 }), h('span', { className: 'yk-serviceTitle' }, t(COMPONENT_LABEL[key])), h('span', { className: 'yk-serviceArrow' }, '→')),
-                      h('div', { className: 'yk-serviceValue' }, value),
-                      h('div', { className: 'yk-serviceHint' }, hint),
-                    )
-                  : h(
-                      'div',
-                      { className: 'yk-service yk-service-off', key, 'aria-disabled': 'true' },
-                      h('div', { className: 'yk-serviceHead' }, h(Icon, { width: 16, height: 16 }), h('span', { className: 'yk-serviceTitle' }, t(COMPONENT_LABEL[key]))),
-                      h('div', { className: 'yk-serviceHint' }, t('ovOff')),
-                    )
-              }),
-            ),
+        h(
+          'div',
+          { className: 'yk-serviceGrid', 'aria-busy': !ready || busy },
+          OVERVIEW_ORDER.map((key) => {
+            const [value, hint] = state?.[key] == null ? ['—', ''] : detail[key]
+            const Icon = icons[key]
+            return on(key)
+              ? h(
+                  'button',
+                  { type: 'button', className: 'yk-service', key, onClick: () => onGo(key) },
+                  h('div', { className: 'yk-serviceHead' }, h(Icon, { width: 16, height: 16 }), h('span', { className: 'yk-serviceTitle' }, t(COMPONENT_LABEL[key])), h('span', { className: 'yk-serviceArrow' }, '→')),
+                  h('div', { className: 'yk-serviceValue' }, value),
+                  h('div', { className: 'yk-serviceHint' }, hint),
+                )
+              : h(
+                  'div',
+                  { className: 'yk-service yk-service-off', key, 'aria-disabled': 'true' },
+                  h('div', { className: 'yk-serviceHead' }, h(Icon, { width: 16, height: 16 }), h('span', { className: 'yk-serviceTitle' }, t(COMPONENT_LABEL[key]))),
+                  h('div', { className: 'yk-serviceHint' }, t('ovOff')),
+                )
+          }),
+        ),
       )
     }
 
@@ -3436,12 +3472,12 @@ window.__ModuleLoader__.load({
       })
     }
 
-    function BrowserTab({ t, active }) {
+    function BrowserTab({ t, sources, active }) {
       const [state, setState] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
       const { signal, alive } = useAbortOnUnmount()
       const load = React.useCallback(async (quiet = false) => {
-        try { const payload = await getJson(`${API.browser}/state`, signal); if (alive.current) { setState(payload.state); setFailure(null) } }
+        try { const payload = await sources.read('browser', signal); if (alive.current) { setState(payload.state); setFailure(null) } }
         catch (error) { if (!quiet && alive.current && error?.name !== 'AbortError') setFailure(failureOf(error)) }
       }, [])
       React.useEffect(() => { load() }, [load])
@@ -3598,7 +3634,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function ChatsTab({ t, ui, active }) {
+    function ChatsTab({ t, sources, ui, active }) {
       const [data, setData] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
       const [flash, show] = useFlash()
@@ -3750,7 +3786,7 @@ window.__ModuleLoader__.load({
       const load = React.useCallback(async () => {
         setBusy('load')
         try {
-          const payload = await getJson(`${API.chats}/state`, signal)
+          const payload = await sources.read('chats', signal)
           if (!alive.current) return
           setData(payload.state)
           setFailure(null)
@@ -4292,7 +4328,7 @@ window.__ModuleLoader__.load({
 
     /* ---------------------------------------------------------------- sites */
 
-    function SitesTab({ t }) {
+    function SitesTab({ t, sources }) {
       const [payload, setPayload] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
       const [flash, show] = useFlash()
@@ -4313,7 +4349,7 @@ window.__ModuleLoader__.load({
       const load = React.useCallback(async () => {
         setBusy('load')
         try {
-          const next = await getJson(`${API.sites}/list`, signal)
+          const next = await sources.read('sites', signal)
           if (!alive.current) return
           adopt(next)
           setFailure(null)
@@ -4511,8 +4547,17 @@ window.__ModuleLoader__.load({
     /** 面板预览最多画这么多行；再多的部分直接省略，文件本身仍可完整下载。 */
     const MAX_PREVIEW_LINES = 3000
 
+    // Use the same browser download manager for files and streamed ZIPs. Its
+    // download directory, prompt preference and progress display stay in charge.
+    function browserDownload(url, name) {
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = name
+      anchor.click()
+    }
+
     /** Breadcrumb + listing of one workspace, with download and an in-panel preview. */
-    function FilesTab({ t, active }) {
+    function FilesTab({ t, sources, active }) {
       const [roots, setRoots] = React.useState(null)
       const [rootId, setRootId] = React.useState('')
       const [path, setPath] = React.useState('')
@@ -4520,7 +4565,7 @@ window.__ModuleLoader__.load({
       // 一次列目录最多 5000 条：被截断时要说出来，否则看到的就是「半个目录」。
       const [listing, setListing] = React.useState({ truncated: false, limit: 0 })
       const [selected, setSelected] = React.useState([])
-      const [busy, setBusy] = React.useState('')
+      const [busy, setBusy] = React.useState('load')
       const [failure, setFailure] = React.useState(null)
       const [previewTarget, setPreviewTarget] = React.useState(null)
       const [previewData, setPreviewData] = React.useState(null)
@@ -4574,14 +4619,19 @@ window.__ModuleLoader__.load({
       }, [])
 
       const loadRoots = React.useCallback(async () => {
+        setBusy('load')
         try {
-          const payload = await getJson(`${API.files}/roots`, signal)
+          const payload = await sources.read('files', signal)
           if (!alive.current) return
           setRoots(payload.roots ?? [])
+          if (!payload.roots?.length) setBusy('')
           setFailure(null)
           setRootId((current) => (current !== '' ? current : payload.roots?.[0]?.id ?? ''))
         } catch (error) {
-          if (alive.current && error?.name !== 'AbortError') setFailure(failureOf(error))
+          if (alive.current && error?.name !== 'AbortError') {
+            setFailure(failureOf(error))
+            setBusy('')
+          }
         }
       }, [])
 
@@ -4612,13 +4662,25 @@ window.__ModuleLoader__.load({
 
       const crumbs = path === '' ? [] : path.split('/')
       const closePreview = () => {
+        previewSeq.current++
         setPreviewTarget(null)
         setPreviewData(null)
         setPreviewFailure('')
         setPreviewLoading(false)
       }
       // 换目录时收起预览：右栏留着上一个目录的文件会让人看错。
-      const go = (next) => { setPath(next); setSelected([]); closePreview() }
+      const go = (next, nextRoot = rootId) => {
+        if (nextRoot === rootId && next === path) return
+        listSeq.current++
+        setRootId(nextRoot)
+        setPath(next)
+        setEntries([])
+        setSelected([])
+        setListing({ truncated: false, limit: 0 })
+        setBusy('load')
+        setFailure(null)
+        closePreview()
+      }
       const toggle = (entry) => setSelected((current) =>
         current.includes(entry.path) ? current.filter((item) => item !== entry.path) : [...current, entry.path])
 
@@ -4667,10 +4729,7 @@ window.__ModuleLoader__.load({
       const downloadOne = (entry) => {
         if (root === null) return
         const query = `?root=${encodeURIComponent(root.id)}&path=${encodeURIComponent(entry.path)}`
-        const anchor = document.createElement('a')
-        anchor.href = `${API.files}/download${query}`
-        anchor.download = entry.name
-        anchor.click()
+        browserDownload(`${API.files}/download${query}`, entry.name)
       }
 
       /** 在左侧列表里定位当前预览的文件：切到它所在目录，滚到那一行。 */
@@ -4847,39 +4906,16 @@ window.__ModuleLoader__.load({
           }
           return
         }
+        const listingId = listSeq.current
         setBusy('archive')
         setFailure(null)
         try {
-          const filename = `${root.title || 'workspace'}.zip`.replace(/[\\/:*?"<>|]/g, '_')
-          const handle = typeof window.showSaveFilePicker === 'function' &&
-            (hasDirectory || selected.reduce((sum, key) => sum + (entryOf(key)?.size ?? 0), 0) >= 64 * 1024 * 1024)
-            ? await window.showSaveFilePicker({ suggestedName: filename })
-            : null
-          const response = await fetch(`${API.files}/archive`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ root: root.id, paths: selected }),
-          })
-          if (!response.ok) {
-            const type = response.headers.get('content-type') ?? ''
-            const payload = type.includes('json') ? await response.json() : null
-            throw new Error(payload?.error ?? `HTTP ${response.status}`)
-          }
-          if (handle && response.body) {
-            await response.body.pipeTo(await handle.createWritable())
-            return
-          }
-          const blob = await response.blob()
-          const url = URL.createObjectURL(blob)
-          const anchor = document.createElement('a')
-          anchor.href = url
-          anchor.download = filename
-          anchor.click()
-          setTimeout(() => URL.revokeObjectURL(url), 10000)
+          const { ticket, name } = await postJson(`${API.files}/archive/prepare`, { root: root.id, paths: selected }, signal)
+          if (alive.current) browserDownload(`${API.files}/archive?ticket=${encodeURIComponent(ticket)}`, name)
         } catch (error) {
-          if (alive.current && error?.name !== 'AbortError') setFailure(failureOf(error, 'archive'))
+          if (alive.current && listingId === listSeq.current && error?.name !== 'AbortError') setFailure(failureOf(error, 'archive'))
         } finally {
-          if (alive.current) setBusy('')
+          if (alive.current && listingId === listSeq.current) setBusy('')
         }
       }
 
@@ -4903,7 +4939,7 @@ window.__ModuleLoader__.load({
                   className: 'yk-input yk-select',
                   value: rootId,
                   'aria-label': t('fWorkspace'),
-                  onChange: (event) => { setRootId(event.target.value); setPath(''); setSelected([]) },
+                  onChange: event => go('', event.target.value),
                 },
                 roots.map((item) => h('option', { key: item.id, value: item.id }, item.title)),
               ),
@@ -5024,7 +5060,7 @@ window.__ModuleLoader__.load({
 
     /* ---------------------------------------------------------------- proxy */
 
-    function ProxyTab({ t }) {
+    function ProxyTab({ t, sources }) {
       const [state, setState] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
       const [flash, show] = useFlash()
@@ -5051,7 +5087,7 @@ window.__ModuleLoader__.load({
       const load = React.useCallback(async () => {
         setBusy('load')
         try {
-          const payload = await getJson(`${API.proxy}/state`, signal)
+          const payload = await sources.read('proxy', signal)
           if (!alive.current) return
           adopt(payload.state)
           setFailure(null)
@@ -5589,7 +5625,7 @@ window.__ModuleLoader__.load({
 
     /* ---------------------------------------------------------------- github */
 
-    function GithubTab({ t }) {
+    function GithubTab({ t, sources }) {
       const [state, setState] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
       const [busy, setBusy] = React.useState('')
@@ -5606,7 +5642,7 @@ window.__ModuleLoader__.load({
       const load = React.useCallback(async () => {
         setBusy('load')
         try {
-          const payload = await getJson(`${API.github}/state`, signal)
+          const payload = await sources.read('github', signal)
           if (!alive.current) return
           setState(payload.state)
           setFailure(null)
@@ -6163,7 +6199,7 @@ window.__ModuleLoader__.load({
       return main + ' · ' + suffix
     }
 
-    function RulesTab({ t }) {
+    function RulesTab({ t, sources }) {
       const [config, setConfig] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
       const [busy, setBusy] = React.useState('')
@@ -6181,7 +6217,7 @@ window.__ModuleLoader__.load({
       const load = React.useCallback(async (targetId) => {
         setBusy('load')
         try {
-          const payload = await getJson(`${API.rules}/config`, signal)
+          const payload = await sources.read('rules', signal)
           if (!alive.current) return
           const ids = (payload.workspaces ?? []).map((workspace) => workspace.id)
           const id = typeof targetId === 'string' && ids.includes(targetId) ? targetId : ids[0] ?? ''
@@ -6555,7 +6591,7 @@ window.__ModuleLoader__.load({
 
     /* ---------------------------------------------------------------- purge */
 
-    function PurgeTab({ t }) {
+    function PurgeTab({ t, sources }) {
       const [config, setConfig] = React.useState(null)
       const [prompt, setPrompt] = React.useState('')
       const [busy, setBusy] = React.useState('')
@@ -6568,7 +6604,7 @@ window.__ModuleLoader__.load({
       const load = React.useCallback(async () => {
         setBusy('load')
         try {
-          const payload = await getJson(`${API.purge}/config`, signal)
+          const payload = await sources.read('purge', signal)
           if (!alive.current) return
           setConfig(payload)
           setPrompt(payload.prompt ?? '')
@@ -6741,7 +6777,7 @@ window.__ModuleLoader__.load({
 
     /* --------------------------------------------------------------- runtime */
 
-    function RuntimeTab({ t, onRestart }) {
+    function RuntimeTab({ t, sources, onRestart }) {
       const [snap, setSnap] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
       const [flash, show] = useFlash()
@@ -6753,7 +6789,7 @@ window.__ModuleLoader__.load({
 
       const load = React.useCallback(async () => {
         try {
-          const payload = await getJson(`${API.runtime}/state`, signal)
+          const payload = await sources.read('runtime', signal)
           if (!alive.current) return
           setSnap(payload.state)
           setFailure(null)
@@ -6957,7 +6993,7 @@ window.__ModuleLoader__.load({
      * 技能本身由宿主发现：`$DSH_HOME/skills` 是 user-dsh 根，改动由监听器送进
      * 下一次模型步，所以这里没有「重启后生效」这一步，页面也只说文件写了什么。
      */
-    function SkillsTab({ t }) {
+    function SkillsTab({ t, sources }) {
       const [payload, setPayload] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
       const [busy, setBusy] = React.useState('')
@@ -6973,7 +7009,7 @@ window.__ModuleLoader__.load({
       const load = React.useCallback(async (quiet = false) => {
         if (!quiet) setBusy('load')
         try {
-          const next = await getJson(`${API.skills}/state`, signal)
+          const next = await sources.read('skills', signal)
           if (!alive.current) return
           setPayload(next)
           setFailure(null)
@@ -7284,7 +7320,7 @@ window.__ModuleLoader__.load({
       return (plugins ?? []).filter((row) => row !== null && typeof row === 'object' && typeof row.name === 'string')
     }
 
-    function PresetsTab({ t }) {
+    function PresetsTab({ t, sources }) {
       const [state, setState] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
       const [busy, setBusy] = React.useState('')
@@ -7304,7 +7340,7 @@ window.__ModuleLoader__.load({
       const load = React.useCallback(async () => {
         setBusy('load')
         try {
-          const payload = await getJson(`${API.presets}/state`, signal)
+          const payload = await sources.read('presets', signal)
           if (!alive.current) return
           setState(payload)
           setFailure(null)
@@ -8054,6 +8090,10 @@ window.__ModuleLoader__.load({
     /* ----------------------------------------------------------------- shell */
 
     const TABS = ['overview', 'chats', 'sites', 'files', 'rules', 'skills', 'presets', 'proxy', 'github', 'browser', 'purge', 'runtime']
+    const TAB_VIEW = {
+      overview: OverviewTab, chats: ChatsTab, sites: SitesTab, files: FilesTab, rules: RulesTab, skills: SkillsTab,
+      presets: PresetsTab, proxy: ProxyTab, github: GithubTab, browser: BrowserTab, purge: PurgeTab, runtime: RuntimeTab,
+    }
     const TAB_STORAGE_KEY = 'yukari-dsh-plugin:tab'
     const TAB_LABEL = { overview: 'tabOverview', chats: 'tabChats', sites: 'tabSites', files: 'tabFiles', rules: 'tabRules', skills: 'tabSkills', presets: 'tabPresets', proxy: 'tabProxy', github: 'tabGithub', browser: 'compBrowser', purge: 'tabPurge', runtime: 'tabRuntime' }
     const TAB_ICON = { overview: OverviewIcon, chats: ChatIcon, sites: SitesIcon, files: FolderIcon, rules: RulesIcon, skills: SkillIcon, presets: PresetsIcon, proxy: RouteIcon, github: GithubIcon, browser: GlobeIcon, purge: PurgeIcon, runtime: PowerIcon }
@@ -8231,6 +8271,7 @@ window.__ModuleLoader__.load({
 
     function YukariPanel({ t, ui }) {
       const [tab, setTab] = React.useState(readStoredTab)
+      const [sources] = React.useState(createPanelSources)
       // undefined means the host has not answered yet. null enables the legacy fallback.
       const [overview, setOverview] = React.useState(undefined)
       // 重启意图落盘：更新会重载客户端模块，面板整体重建一次，内存里的状态留不住。
@@ -8279,6 +8320,8 @@ window.__ModuleLoader__.load({
       const components = overview?.components ?? null
       const tabs = TABS.filter((key) => key === 'overview' || components === null || Boolean(components[key]))
       const current = tabs.includes(tab) ? tab : 'overview'
+      // The stored tab may have been disabled since the previous visit.
+      const isMounted = key => key === current || visited.includes(key)
 
       /* The tab strip is wider than the panel: the wheel and a left-button drag
          scroll it sideways, and the fade masks only show on the side that still
@@ -8408,30 +8451,10 @@ window.__ModuleLoader__.load({
       }
 
       /** 一个标签页的内容；由外层 map 负责挂载与隐藏。 */
-      const renderTab = (key) =>
-        key === 'overview'
-          ? h(OverviewTab, { t, components, onGo: select, ready: overview !== undefined })
-          : key === 'chats'
-            ? h(ChatsTab, { t, ui, active: current === 'chats' })
-            : key === 'sites'
-              ? h(SitesTab, { t })
-              : key === 'files'
-                ? h(FilesTab, { t, active: current === 'files' })
-                : key === 'rules'
-                  ? h(RulesTab, { t })
-                  : key === 'skills'
-                    ? h(SkillsTab, { t })
-                    : key === 'presets'
-                    ? h(PresetsTab, { t })
-                    : key === 'proxy'
-                      ? h(ProxyTab, { t })
-                      : key === 'github'
-                        ? h(GithubTab, { t })
-                        : key === 'browser'
-                          ? h(BrowserTab, { t, active: current === 'browser' })
-                          : key === 'purge'
-                            ? h(PurgeTab, { t })
-                            : h(RuntimeTab, { t, onRestart })
+      const renderTab = key => h(TAB_VIEW[key], {
+        t, ui, sources, active: current === key, components, ready: overview !== undefined,
+        onGo: select, onRestart,
+      })
 
       /* Keep the active tab inside the visible strip (click, keyboard or restore). */
       React.useEffect(() => {
@@ -8496,7 +8519,7 @@ window.__ModuleLoader__.load({
                 'data-tab': key,
                 'aria-selected': key === current ? 'true' : 'false',
                 // 只有访问过的标签页才真的挂载了对应面板。
-                'aria-controls': visited.includes(key) ? `yukari-panel-${key}` : undefined,
+                'aria-controls': isMounted(key) ? `yukari-panel-${key}` : undefined,
                 tabIndex: key === current ? 0 : -1,
                 onClick: () => select(key),
               },
@@ -8514,7 +8537,7 @@ window.__ModuleLoader__.load({
                 : h(Loading, { text: t('loading') }),
             )
           : tabs
-            .filter((key) => visited.includes(key))
+            .filter(isMounted)
             .map((key) =>
               h(
                 'div',

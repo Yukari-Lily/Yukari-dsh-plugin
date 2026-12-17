@@ -7,11 +7,12 @@
  * outside the root.
  * @module yukari-dsh-plugin/files
  */
+import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { lstat, open, readdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { markMounted } from '../shared/mounted.js'
-import { writeZip, MAX_ARCHIVE_FILES } from '../shared/zip-writer.js'
+import { planZip, writeZip, MAX_ARCHIVE_FILES } from '../shared/zip-writer.js'
 import { appError, attachmentHeader, guardRoute, readJsonBody, sendJson, streamToResponse } from '../shared/http.js'
 
 /** JSON API prefix served to the panel. */
@@ -83,7 +84,6 @@ async function previewOf(root, relative) {
   }
 }
 
-/** Turn any thrown value into a message. */
 /**
  * Reject a relative path that could leave its root.
  * @param relative - user-supplied relative path.
@@ -222,11 +222,11 @@ async function collectFiles(root, requested, fs) {
     }
     if (info.isDirectory()) {
       const children = await readdir(absolute, { withFileTypes: true })
-      if (children.length === 0) files.push({ name: `${relative}/`, path: absolute, directory: true })
+      if (children.length === 0) files.push({ name: `${relative}/`, path: absolute, directory: true, info })
       for (const child of children) await visit(relative === '' ? child.name : `${relative}/${child.name}`)
       return
     }
-    if (info.isFile()) files.push({ name: relative, path: absolute })
+    if (info.isFile()) files.push({ name: relative, path: absolute, info })
   }
   for (const item of requested) {
     const clean = safeRelative(item)
@@ -237,10 +237,37 @@ async function collectFiles(root, requested, fs) {
   return { files, skipped }
 }
 
+// A browser download is a GET. Keep only the original small selection and a
+// fingerprint, never file bodies or a reusable list of resolved disk paths.
+function archiveRevision(files) {
+  const hash = createHash('sha256')
+  for (const { name, info } of files) hash.update(JSON.stringify([name, info.dev, info.ino, info.size, info.mtimeMs]))
+  return hash.digest('hex')
+}
+
+function archiveRequests() {
+  const pending = new Map()
+  return {
+    add(selection) {
+      if (pending.size >= 16) pending.delete(pending.keys().next().value)
+      const id = randomUUID()
+      pending.set(id, { selection, expires: Date.now() + 60_000 })
+      return id
+    },
+    take(id) {
+      const request = pending.get(id)
+      pending.delete(id)
+      if (!request || Date.now() >= request.expires) throw appError('下载已失效，请重新选择并下载。', 'files-archive-expired', null, 410)
+      return request.selection
+    },
+  }
+}
+
 /** Register the host half. */
 export function apply(ctx, config = {}) {
   markMounted(ctx, 'files')
   const fs = { realpath, lstat, stat }
+  const downloads = archiveRequests()
 
   /** Roots change rarely; rebuilding them costs a realpath per workspace. */
   let cachedRoots = null
@@ -359,19 +386,32 @@ export function apply(ctx, config = {}) {
             await streamToResponse(stream, res)
             return
           }
-          if (action === 'archive' && req.method === 'POST') {
-            const body = await readJsonBody(req)
+          const prepare = action === 'archive/prepare' && req.method === 'POST'
+          if (prepare || (action === 'archive' && (req.method === 'POST' || req.method === 'GET'))) {
+            const native = req.method === 'GET'
+            const body = native ? downloads.take(url.searchParams.get('ticket')) : await readJsonBody(req)
             const root = await rootOf(typeof body.root === 'string' ? body.root : '')
             const requested = Array.isArray(body.paths) ? body.paths.filter((item) => typeof item === 'string') : []
             if (requested.length === 0) throw appError('请至少选择一个文件或文件夹', 'files-selection-empty')
             const { files, skipped } = await collectFiles(root.id, requested, fs)
             if (files.length === 0) throw appError('没有可打包的内容：所选项目均为符号链接', 'files-archive-empty')
             const name = `${path.basename(root.path) || 'workspace'}-${new Date().toISOString().slice(0, 10)}.zip`
+            const limits = { maxTotalBytes: archiveLimitBytes(config) }
+            if (prepare) {
+              await planZip(files, limits)
+              const ticket = downloads.add({ root: root.id, paths: requested, revision: archiveRevision(files) })
+              return sendJson(res, 200, { ok: true, ticket, name })
+            }
+            // Re-resolve the selection under the owner guard, including any changed links.
+            if (native && archiveRevision(files) !== body.revision) {
+              throw appError('所选内容已变化，请重新下载。', 'files-archive-changed', null, 409)
+            }
             res.statusCode = 200
+            res.setHeader('cache-control', 'no-store')
             res.setHeader('content-type', 'application/zip')
             res.setHeader('content-disposition', attachmentHeader(name))
             try {
-              await writeZip(res, files, { maxTotalBytes: archiveLimitBytes(config) })
+              await writeZip(res, files, limits)
             } catch (error) {
               // 预检失败时一个字节都没写：撤掉附件头，让错误信封干净地回给面板。
               if (!res.headersSent) {

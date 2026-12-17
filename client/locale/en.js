@@ -611,6 +611,8 @@ const en = {
   'host_rules-workspace-unknown': 'Unknown workspace.',
   'host_rules-too-large': 'The file is {size} bytes, above the {limit}-byte limit.',
   'host_files-selection-empty': 'Select at least one file or folder.',
+  'host_files-archive-expired': 'This download has expired. Select the files and download again.',
+  'host_files-archive-changed': 'The selection has changed. Download again.',
   'host_files-archive-empty': 'The selection has nothing to archive.',
   'host_preset-store-broken': 'The preset store is damaged; nothing is written until it is fixed.',
   'host_preset-limit': 'The preset limit of {limit} is reached; delete one first.',

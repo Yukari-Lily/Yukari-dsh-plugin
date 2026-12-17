@@ -254,21 +254,9 @@ async function writeDirectoryEntry(response, entry, offset) {
   return { ...record, consumed: header.length + name.length }
 }
 
-/**
- * Write a ZIP archive of the given files to a response stream.
- *
- * The only per-entry ceiling is what a non-zip64 archive can address: files are
- * streamed, so a large one costs time, not memory. A fixed per-file cap would
- * only decide for the operator which of their own files are downloadable.
- * @param response - writable HTTP response.
- * @param entries - `{ name, path }`, where `name` is the archive path.
- * @param options - `maxTotalBytes`: the archive ceiling; defaults to the ZIP32 limit.
- * @returns the number of entries and bytes written.
- */
-export async function writeZip(response, entries, options = {}) {
+/** Validate entry names, file sizes and the ZIP32 envelope before streaming. */
+export async function planZip(entries, options = {}) {
   const maxTotalBytes = options.maxTotalBytes ?? UINT32_MAX
-  const written = []
-  let offset = 0
   let total = 0
 
   // Preflight before the first byte: a limit hit halfway through would already
@@ -278,7 +266,7 @@ export async function writeZip(response, entries, options = {}) {
   let bound = 22 // end of central directory
   const planned = []
   for (const entry of entries) {
-    const info = await stat(entry.path)
+    const info = entry.info ?? await stat(entry.path)
     if (!info.isDirectory() && !info.isFile()) continue
     const length = Buffer.byteLength(entry.name) + (info.isDirectory() && !entry.name.endsWith('/') ? 1 : 0)
     if (length > 0xffff) throw new Error('归档内的路径过长')
@@ -296,6 +284,14 @@ export async function writeZip(response, entries, options = {}) {
   }
   if (bound >= UINT32_MAX) throw new Error('计入压缩和目录开销后，归档可能超过 ZIP 单包 4 GiB 上限，请减少所选文件')
 
+  return { planned, total }
+}
+
+/** Stream a checked ZIP directly to the HTTP response, without buffering file bodies. */
+export async function writeZip(response, entries, options = {}) {
+  const { planned, total } = await planZip(entries, options)
+  const written = []
+  let offset = 0
   try {
     for (const entry of planned) {
       if (offset > UINT32_MAX) throw new Error('归档超过 ZIP 单包 4 GiB 上限，请减少所选文件')
