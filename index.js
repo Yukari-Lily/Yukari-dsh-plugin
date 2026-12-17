@@ -24,6 +24,7 @@ import { promisify } from 'node:util'
 import { planRestart, scheduleRestart } from './host/runtime/lib/restart.js'
 import { compare, isVersionText } from './host/runtime/lib/versions.js'
 import { mountedComponents } from './host/shared/mounted.js'
+import { directChildEnv, pointsToListener, releaseLocalEgress } from './host/shared/local-proxy.js'
 import { appError, guardRoute, messageOf, readJsonBody, sendJson } from './host/shared/http.js'
 import { busyLabel, runExclusive } from './host/shared/busy.js'
 import { resolveDshHome } from './host/shared/home.js'
@@ -64,12 +65,12 @@ export function parseRepoSpec(spec) {
   const text = String(spec ?? '').trim()
   if (text === '') return null
   const hash = text.indexOf('#')
-  const ref = hash === -1 ? '' : text.slice(hash + 1).replace(/^semver:.*/, '')
+  const ref = hash === -1 ? '' : text.slice(hash + 1)
   const body = hash === -1 ? text : text.slice(0, hash)
   const match =
     /^(?:github:)?([\w.-]+)\/([\w.-]+?)(?:\.git)?$/.exec(body) ??
-    /github\.com[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(body)
-  if (match === null) return null
+    /^(?:(?:git\+)?(?:https?|git|ssh):\/\/(?:git@)?|git@)?github\.com[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(body)
+  if (!match || [match[1], match[2]].some((part) => part === '.' || part === '..')) return null
   // 完整 SHA 只固定本次安装；更新检查仍跟踪默认分支，否则迁移后再也找不到新版。
   return { owner: match[1], repo: match[2], ref: /^[0-9a-f]{40}$/iu.test(ref) ? '' : ref }
 }
@@ -114,7 +115,7 @@ export function installSourceKind(spec) {
   if (text === '') return 'unknown'
   if (parseRepoSpec(text) !== null) return 'github'
   const tarball = /\.(?:tgz|tar\.gz)(?:#.*)?$/iu.test(text)
-  if (/^(?:file|link):/iu.test(text) || path.isAbsolute(text)) return tarball ? 'tarball' : 'path'
+  if (/^(?:(?:file|link):|\.{1,2}(?:[\\/]|$)|~[\\/])/iu.test(text) || path.isAbsolute(text) || path.win32.isAbsolute(text)) return tarball ? 'tarball' : 'path'
   if (tarball) return 'tarball'
   if (/^(?:github|gitlab|bitbucket|gist):|^git(?:\+[a-z]+)?:\/\//iu.test(text) || /^git@[^:]+:/iu.test(text) || /^https?:\/\//iu.test(text)) {
     return 'git'
@@ -132,7 +133,7 @@ export function installSource(install) {
   // 只有本机 checkout 没有规格可读，才用写死的仓库；profile 安装一律以保存的规格为准。
   const repo = install.kind === 'git' ? (install.repo ?? DEFAULT_REPO) : kind === 'github' ? parseRepoSpec(install.spec) : null
   const source = install.kind === 'profile' ? String(install.spec ?? '') : repo === null ? '' : `${repo.owner}/${repo.repo}`
-  return { kind, updatable: repo !== null, repo, source }
+  return { kind, updatable: repo?.ref === '', repo, source }
 }
 
 /** Commit of the installed copy: from the lockfile, else from the pnpm store path. */
@@ -218,24 +219,7 @@ async function remoteVersion(repo, at) {
   return null
 }
 
-/** Proxy variables a child process may use to reach the network. */
-const EGRESS_NAMES = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']
-
-/** Host names that mean "this machine's own proxy" rather than an operator's proxy. */
-const LOOPBACK_NAMES = new Set(['127.0.0.1', 'localhost', '::1'])
-
-/**
- * The environment a child gets when the update must reach the network on its
- * own: the process environment without any proxy names.
- *
- * @returns a fresh environment object.
- */
-export function directChildEnv() {
-  const env = { ...process.env }
-  for (const name of EGRESS_NAMES) Reflect.deleteProperty(env, name)
-  Reflect.deleteProperty(env, 'NODE_USE_ENV_PROXY')
-  return env
-}
+export { directChildEnv, releaseLocalEgress }
 
 /**
  * Clear the Host's own launch-time proxy policy when it points at this
@@ -253,7 +237,7 @@ export function directChildEnv() {
  *
  * @returns whether a direct policy was installed.
  */
-export async function releaseHostProxyPolicy() {
+export async function releaseHostProxyPolicy(port = 17890, onRestore) {
   let hostProxy
   try {
     const hostEntry = process.argv[1]
@@ -269,12 +253,12 @@ export async function releaseHostProxyPolicy() {
   // to drop; an operator-set proxy must survive.
   const route = hostProxy.proxyRouteFor(new URL('https://github.com/'))
   if (route?.proxied !== true || typeof route.proxy !== 'string') return false
-  const host = new URL(route.proxy).hostname.replace(/^\[|\]$/g, '').toLowerCase()
-  if (!LOOPBACK_NAMES.has(host)) return false
-  // An empty launch environment resolves to the direct policy. The disposer is
-  // deliberately dropped: the route must stay direct through the update.
+  if (!pointsToListener(route.proxy, port)) return false
   try {
-    await hostProxy.installProxyFromEnvironment({ get: () => undefined }, () => {})
+    const restore = await hostProxy.installProxyFromEnvironment({
+      get: (key) => pointsToListener(process.env[key], port) ? undefined : process.env[key],
+    }, () => {})
+    if (typeof restore === 'function') onRestore?.(restore)
   } catch (error) {
     throw new Error(`无法释放 Host 的本机代理策略，已取消更新：${messageOf(error)}`)
   }
@@ -302,39 +286,6 @@ export async function assertDirectGithub(repo, run = execFileAsync) {
     const detail = messageOf(error).split('\n')[0]
     throw new Error(`直连 GitHub 失败，已取消更新以免卸载旧版后装不回来（${detail}）；请检查直连网络后重试`)
   }
-}
-
-/**
- * Drop proxy variables that point at this plugin's own loopback listener.
- *
- * The host hands its children the environment it booted with. Once an update
- * removes the proxy component, `git` and `pnpm` behind the installer still dial
- * the now-closed loopback port and the update fails after the old copy is
- * already gone. Clearing these variables first lets the installer go direct.
- * Only loopback values are touched, so an operator-set proxy survives.
- *
- * @returns the names that were cleared.
- */
-export function releaseLocalEgress() {
-  const cleared = []
-  for (const name of EGRESS_NAMES) {
-    const value = process.env[name]
-    if (typeof value !== 'string' || value.length === 0) continue
-    let url
-    try {
-      url = new URL(value)
-    } catch {
-      continue
-    }
-    const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase()
-    if (!LOOPBACK_NAMES.has(host)) continue
-    Reflect.deleteProperty(process.env, name)
-    cleared.push(name)
-  }
-  if (cleared.length === 0) return cleared
-  // Node's built-in fetch reads this to decide whether to honour the variables.
-  Reflect.deleteProperty(process.env, 'NODE_USE_ENV_PROXY')
-  return cleared
 }
 
 /**
@@ -457,6 +408,9 @@ function managerApplied(result, fallbackVersion) {
  * 首次先迁移成固定 commit，之后由 updateBundle 负责兼容检查、替换和回滚。
  */
 export async function updateProfile(ctx, install, before, options = {}) {
+  const repo = install.spec === undefined ? install.repo : parseRepoSpec(install.spec)
+  if (!repo || repo.owner !== install.repo?.owner || repo.repo !== install.repo?.repo) throw new Error('当前安装来源不支持自动更新')
+  if (repo.ref !== '' || install.repo.ref !== '') throw new Error('非默认分支请在「插件」页重新安装目标 commit，避免更新时切换分支')
   // 版本号只是界面信息；安装认的是 commit。拿不到远端版本号时照常按 commit 安装，
   // 但不能再把它当成目标包的版本参与校验。
   const knownVersion = before.latestKnown !== false && isVersionText(before.latest)
@@ -469,77 +423,57 @@ export async function updateProfile(ctx, install, before, options = {}) {
   // 官方管理器的 updateBundle 要求目标版本严格大于已装版本（semver.gt），版本号回退——比如把历史
   // 重写、版本重新编号——会被它直接拒绝。更新只认 commit，所以这种情况走「按固定 commit 移除再装」。
   const newerVersion = knownVersion && compare(before.latest, before.installed ?? before.current ?? '0.0.0') > 0
-  if (current.update === 'git' && newerVersion) {
-    // HMR 的 updateBundle 会先卸载旧 bundle，本机代理监听器也随之消失；这和下面
-    // 手动移除再安装走的是同一条危险路径。没有 HMR 时才是覆盖安装，旧路由保持可用。
-    if (ctx.get('hmr') !== undefined) await prepareRemoval(ctx, install, options)
-    const outcome = await manager.updateBundle(PACKAGE_NAME, before.latest, { spec: targetSpec })
-    if (managerFailed(outcome.result)) throw managerError(outcome.result, outcome.restore)
-    await verifyInstalled(manager, outcome.result)
-    return managerApplied(outcome.result, before.latest)
-  }
+  const upgrade = current.update === 'git' && newerVersion
+  const hmr = ctx.get('hmr') !== undefined
+  // Verify the restoration target before releasing anything.
+  const previous = !upgrade && hmr ? pinnedSpec(repo, before.installedSha) : null
+  const apply = async () => {
+    if (upgrade) {
+      const outcome = await manager.updateBundle(PACKAGE_NAME, before.latest, { spec: targetSpec })
+      if (managerFailed(outcome.result)) throw managerError(outcome.result, outcome.restore)
+      await verifyInstalled(manager, outcome.result)
+      return managerApplied(outcome.result, before.latest)
+    }
 
-  // 从这里开始旧版会被移出 profile，代理监听器也随之消失：先释放本机回环路由，
-  // 再证明直连可用，否则卸载之后既装不回新版，也回滚不了旧版。
-  await prepareRemoval(ctx, install, options)
-
-  // 固定 commit 会丢掉原分支名；非默认分支不能静默改成跟踪 HEAD。
-  if (install.repo.ref !== '') throw new Error('非默认分支请在「插件」页重新安装目标 commit，避免更新时切换分支')
-
-  // 没有 HMR 时官方管理器会覆盖安装并报告 restart-required；
-  // expected 同时校验实际落地的包和版本，不能只凭锁文件判断成功。
-  if (ctx.get('hmr') === undefined) {
+    const enabled = current.enabled !== false
+    if (hmr) {
+      const removal = await manager.removeBundle(PACKAGE_NAME)
+      if (managerFailed(removal)) throw managerError(removal)
+    }
     const result = await managerSettled(() => manager.installBundle(targetSpec, {
-      enabled: current.enabled !== false,
-      ...(expectedTarget(knownVersion, before.latest)),
+      enabled,
+      ...expectedTarget(knownVersion, before.latest),
     }))
+    if (managerFailed(result) && hmr) {
+      if (result.stage === 'enable') await managerSettled(() => manager.removeBundle(PACKAGE_NAME))
+      const restore = await managerSettled(() => manager.installBundle(previous, { enabled }))
+      throw managerError(result, restore)
+    }
     const applied = managerApplied(result, knownVersion ? before.latest : packageVersion())
     await verifyInstalled(manager, result)
     return applied
   }
+  // An in-place install leaves the old listener running until restart.
+  if (!hmr) return apply()
+  await (options.preflight ?? (() => assertDirectGithub(repo)))()
+  const port = mountedComponents(ctx).proxy?.localPort
+  if (!Number.isInteger(port)) return apply()
 
-  // 卸载之前先确认旧 commit 可恢复，不能等失败时才发现它未知。
-  const previous = pinnedSpec(install.repo, before.installedSha)
-  const removal = await manager.removeBundle(PACKAGE_NAME)
-  if (managerFailed(removal)) throw managerError(removal)
-  const enabled = current.enabled !== false
-  const result = await managerSettled(() => manager.installBundle(targetSpec, {
-    enabled,
-    ...(expectedTarget(knownVersion, before.latest)),
-  }))
-  if (managerFailed(result)) {
-    if (result.stage === 'enable') await managerSettled(() => manager.removeBundle(PACKAGE_NAME))
-    // 恢复实际运行过的 commit，不能恢复可能已经移动的旧分支。
-    const restore = await managerSettled(() => manager.installBundle(previous, { enabled }))
-    throw managerError(result, restore)
-  }
-  await verifyInstalled(manager, result)
-  return managerApplied(result, knownVersion ? before.latest : packageVersion())
-}
-
-/**
- * 把旧版移出 profile 之前，先把安装要走的路变成「不依赖本插件」。
- *
- * 卸载会把本机代理一起带走，宿主又把子进程的代理变量钉在启动时的值上：不先释放，
- * pnpm 与 git 会一直拨那个已经关掉的回环端口。释放之后必须确认直连能用，否则
- * 卸载之后既装不回新版，也回滚不了旧版。
- *
- * @param ctx - plugin context, for the log.
- * @param install - {@link locateInstall} 的结果。
- * @param options.preflight - 测试用的预检替身；只放在参数上，不读 Cordis 上下文。
- */
-async function prepareRemoval(ctx, install, options) {
-  const policyReleased = await releaseHostProxyPolicy()
-  const clearedEgress = releaseLocalEgress()
-  if (clearedEgress.length > 0 || policyReleased) {
+  const saved = {}
+  let restorePolicy
+  try {
+    releaseLocalEgress(port, saved)
+    await releaseHostProxyPolicy(port, (restore) => { restorePolicy = restore })
+    return await apply()
+  } catch (error) {
     try {
-      ctx.logger?.('yukari-update')?.warn?.(`released the local proxy route before updating (env: ${clearedEgress.join(', ') || 'none'}, host policy: ${policyReleased ? 'released' : 'unchanged'})`)
-    } catch {
-      // A missing logger must not stop the update.
+      await restorePolicy?.()
+    } finally {
+      // A reloaded component or another service may already have taken over.
+      for (const [key, value] of Object.entries(saved)) process.env[key] ??= value
     }
+    throw error
   }
-  const preflight = typeof options.preflight === 'function' ? options.preflight : () => assertDirectGithub(install.repo)
-  await preflight()
 }
 
 /**
@@ -586,8 +520,6 @@ async function verifyInstalled(manager, result) {
 async function applyUpdate(ctx, before) {
   const install = locateInstall()
   if (install.kind === 'git') {
-    await releaseHostProxyPolicy()
-    releaseLocalEgress()
     const { stdout } = await execFileAsync('git', ['pull', '--ff-only'], { cwd: install.dir, timeout: 60000, env: directChildEnv() })
     return { updated: true, installed: packageVersion(), application: 'restart-required', restartReason: 'module-comparison', detail: stdout.trim() }
   }
@@ -616,8 +548,6 @@ function iconBytes() {
  * @param ctx - plugin context.
  */
 export function apply(ctx) {
-  let restartQueued = false
-
   /** Everything except the icon, behind the connection guard and one error boundary. */
   const guarded = guardRoute(ctx, async (req, res) => {
     const url = new URL(String(req.url), 'http://localhost')
@@ -683,7 +613,6 @@ export function apply(ctx) {
     }
     if (action === 'restart' && req.method === 'POST') {
       if (process.platform === 'win32') throw appError('Windows 客户端不支持从面板重启 dsh', 'runtime-restart-unsupported')
-      if (restartQueued) throw appError('重启已经在队列里', 'restart-queued')
       // Restarting mid-install would leave a half-written global prefix.
       const busy = busyLabel()
       if (busy !== null) {
@@ -693,7 +622,6 @@ export function apply(ctx) {
       }
       const plan = planRestart({ mode: 'auto' })
       const ack = scheduleRestart(plan, { delayMs: 800, reason: 'yukari panel' })
-      restartQueued = true
       sendJson(res, 202, { ok: true, ...ack })
       return
     }

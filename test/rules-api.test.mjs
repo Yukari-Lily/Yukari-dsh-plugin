@@ -248,7 +248,8 @@ test('http: unknown workspaces, oversized documents and symlink targets are refu
   const outside = await mkdtemp(path.join(os.tmpdir(), 'yk-rules-out-'))
   t.after(() => rm(outside, { recursive: true, force: true }))
   await writeFile(path.join(outside, 'secret.md'), 'secret')
-  await symlink(path.join(outside, 'secret.md'), path.join(ws2, 'rules.md'))
+  if (process.platform === 'win32') await symlink(outside, path.join(ws2, 'rules.md'), 'junction')
+  else await symlink(path.join(outside, 'secret.md'), path.join(ws2, 'rules.md'))
   const refused = await call(routes[0], 'POST', '/rules/api/doc', { scope: 'workspace', id: 'ws2', text: 'x' })
   assert.equal(refused.status, 400)
   assert.match(refused.json.error, /符号链接/u)
@@ -417,4 +418,16 @@ test('apply: an oversized constraint is cut on a character boundary and labelled
   const body = joined(await systemPrompt.assemble({ agent: agentAt('s1', ws1) }))
   assert.equal(body.includes('\uFFFD'), false)
   assert.equal(occurrences(body, `[已截断：原文 ${Buffer.byteLength(text, 'utf8')} 字节，注入上限 1024 字节]`), 2)
+})
+
+test('probe uses full session ids even if two share the visible prefix', async t => {
+  const { home, routes, ctx, ws1, systemPrompt } = await withPlugin(t)
+  const agents = ['session-ab-1', 'session-ab-2'].map(id => agentAt(id, ws1))
+  await writeFile(path.join(home, 'rules.md'), 'First')
+  await systemPrompt.assemble({ agent: agents[1] })
+  ctx.agents = { list: () => agents }
+  const { json } = await call(routes[0], 'GET', '/rules/api/probe')
+  assert.equal(json.probe.sessionId, 'session-ab-2')
+  await writeFile(path.join(home, 'rules.md'), 'Second')
+  assert.match(joined(await systemPrompt.assemble({ agent: agents[1] })), /Second/)
 })

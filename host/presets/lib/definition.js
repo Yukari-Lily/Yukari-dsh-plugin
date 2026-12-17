@@ -129,7 +129,8 @@ function normalizeList(rows, notes) {
  */
 export function normalizeRows(rows) {
   const notes = []
-  if (!Array.isArray(rows)) return { plugins: [], notes }
+  if (rows === undefined) return { plugins: [], notes }
+  if (!Array.isArray(rows)) throw new Error('plugins 必须是数组')
   return { plugins: normalizeList(rows, notes), notes }
 }
 

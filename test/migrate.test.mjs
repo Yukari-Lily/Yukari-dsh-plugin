@@ -49,5 +49,5 @@ test('migratePath never overwrites or deletes', async (t) => {
 })
 
 test('legacySibling derives the old name next to the current one', () => {
-  assert.equal(legacySibling('/home/n/.dsh/presets.json', 'yukari-presets.json'), '/home/n/.dsh/yukari-presets.json')
+  assert.equal(legacySibling('/home/n/.dsh/presets.json', 'yukari-presets.json'), path.normalize('/home/n/.dsh/yukari-presets.json'))
 })

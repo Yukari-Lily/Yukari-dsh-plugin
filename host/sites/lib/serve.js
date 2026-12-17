@@ -12,10 +12,7 @@ import path from 'node:path'
 import { streamToResponse } from '../../shared/http.js'
 
 /** 站点目录名规则，与 store 发布时用的那份一致。 */
-const SLUG = /^[a-z0-9][a-z0-9._-]{0,40}$/
-
-/** 任何情况下都不对外提供的名字（发布时已过滤，这里防手工放进来的）。 */
-const NEVER_PUBLISH = /(^|\/)(\.git|\.env[^/]*|node_modules)(\/|$)|(^|\/)[^/]+\.(pem|key|p12|pfx)$/
+import { SLUG, excluded } from './policy.js'
 
 /** 只按后缀给出常见的 Web 类型，其余按二进制流。 */
 const MIME = {
@@ -104,7 +101,7 @@ export function siteHandler(store, prefix) {
         return
       }
       // 点开头的一律不对外：默认状态目录 `.publish-state` 就在这条规则里被挡住。
-      if (badSegment(segment) || segment.startsWith('.')) {
+      if (badSegment(segment)) {
         send(res, 404)
         return
       }
@@ -115,7 +112,7 @@ export function siteHandler(store, prefix) {
       return
     }
     const relative = parts.join('/')
-    if (NEVER_PUBLISH.test(relative)) {
+    if (excluded(relative)) {
       send(res, 404)
       return
     }

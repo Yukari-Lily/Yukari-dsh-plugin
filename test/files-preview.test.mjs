@@ -51,13 +51,6 @@ test('the preview always sits to the right of the listing', async () => {
   assert.ok(text.includes('.yk-filesSplit { display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, 45%, 420px); gap: 16px; align-items: start; }'), 'a top-aligned grid item is what makes sticky apply')
 })
 
-test('changing folder clears the preview', async () => {
-  const { body } = await filesTab()
-  const go = /const go = \(next\) => \{([^}]*)\}/.exec(body)
-  assert.notEqual(go, null, 'the breadcrumb handler is a single expression')
-  assert.ok(go[1].includes('closePreview()'), 'a stale file from the previous folder is dropped')
-})
-
 test('the preview opens from the row name and from the row action', async () => {
   const { body } = await filesTab()
   assert.equal((body.match(/onClick: \(\) => showPreview\(entry\)/g) ?? []).length, 2, 'both entry points open the panel preview')

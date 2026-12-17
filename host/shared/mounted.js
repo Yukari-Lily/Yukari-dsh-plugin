@@ -39,11 +39,11 @@ function record(ctx) {
  * Record one component as mounted for the lifetime of its context.
  * @param ctx - the component row's plugin context.
  * @param name - component key.
- * @param info - optional JSON-safe details the overview shows.
+ * @param info - optional JSON-safe details. Getters are evaluated on read.
  */
 export function markMounted(ctx, name, info = {}) {
   const mounted = record(ctx)
-  const entry = { at: new Date().toISOString(), ...info }
+  const entry = Object.defineProperties({ at: new Date().toISOString() }, Object.getOwnPropertyDescriptors(info))
   ctx.effect(() => {
     mounted[name] = entry
     return () => {
@@ -60,4 +60,5 @@ export function markMounted(ctx, name, info = {}) {
 export function mountedComponents(ctx) {
   const mounted = record(ctx)
   return Object.fromEntries(COMPONENTS.map((name) => [name, mounted[name] ?? null]))
+
 }

@@ -576,3 +576,34 @@ test('create: without the settings service the write still lands', async (t) => 
   assert.equal(plugin.emitted.length, 0)
   assert.ok(plugin.registered.has('yk-demo'))
 })
+
+test('deletion follows the selected preset in live and stored sessions', async t => {
+  const plugin = await withPlugin(t, { sessions: ['yk-old'] })
+  const { ctx } = plugin
+  for (const id of ['yk-old', 'yk-new']) await plugin.post('create', { id, name: id, plugins: [] })
+  ctx.sessions = { get: () => ({ id: 's-yk-old' }) }
+  ctx.agentPresets.presetForSession = () => 'yk-new'
+  assert.equal((await plugin.post('delete', { id: 'yk-old' })).status, 200)
+  assert.equal((await plugin.post('delete', { id: 'yk-new' })).status, 400)
+  ctx.sessions = {}
+  ctx.sessionPersistence.open = async () => ({
+    read: async () => ({ events: [{ type: 'agent-preset/selected', data: { agentPreset: 'yk-new' } }] }),
+  })
+  assert.equal((await plugin.post('delete', { id: 'yk-new' })).status, 400)
+  ctx.sessionPersistence.open = async () => { throw new Error('not readable') }
+  assert.notEqual((await plugin.post('delete', { id: 'yk-new' })).status, 200)
+  assert.equal(plugin.registered.has('yk-new'), true)
+})
+
+test('a registration marked broken by the host preserves the last working definition', async t => {
+  const plugin = await withPlugin(t)
+  const registry = plugin.ctx.agentPresets
+  const list = registry.list.bind(registry)
+  registry.list = async () => (await list()).map(row => row.name === 'broken' ? { ...row, broken: 'missing service' } : row)
+  const id = 'yk-test'
+  await plugin.post('create', { id, name: 'working', plugins: [] })
+  const before = await readFile(plugin.file, 'utf8')
+  assert.notEqual((await plugin.post('update', { id, name: 'broken', plugins: [] })).status, 200)
+  assert.equal(plugin.registered.get(id).name, 'working')
+  assert.equal(await readFile(plugin.file, 'utf8'), before)
+})

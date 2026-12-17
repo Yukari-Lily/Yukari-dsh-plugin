@@ -1,3 +1,4 @@
+// Generated from client/entry.js by npm run build:client. Edit client/ instead.
 window.__ModuleLoader__.load({
   id: 'yukari-dsh-plugin',
   factory(require) {
@@ -38,6 +39,43 @@ window.__ModuleLoader__.load({
     /* ------------------------------------------------------------------ i18n */
 
     const zh = {
+      bTextTooLong: '一次最多输入 16,384 个 UTF-16 代码单元，请分段粘贴。',
+      ghAccountOnly: '此平台支持验证账号和检查仓库权限。Git 凭据与提交签名请在本机配置。',
+      ghSavedAccount: '账号已验证，令牌已保存。',
+      ghExternal: '由本机管理',
+      ghSignVerify: '待核实',
+      'host_github-managed-unsupported': '当前平台不支持自动配置 Git 凭据和提交签名。',
+      'host_github-account-unverified': '请先验证当前 GitHub 账号。',
+      'host_restart-command-required': '请先在组件设置中填写自定义重启命令。',
+      probeAnchorOff: '锚点已关闭',
+      probeAnchorOn: '锚点正常',
+      probeAnchorMissing: '未找到锚点',
+      sPublicNote: '站点无需登录即可访问。请只发布可信的公开内容。',
+      fLineCap: '仅显示前 {n} 行。复制会包含已加载的全部文本。',
+      'host_skill-stale': '技能已在别处修改，请刷新后重试。',
+      'host_skill-readonly': '文件过大，仅可预览。',
+      rwFlushing: '回撤标记已在会话中生成，请继续完成保存。文件不会重复写入。',
+      rwLegacy: '检测到旧版未完成的还原。请先回滚文件，再重新预览。',
+      rwPending: '上次还原尚未完成。继续回撤，或恢复操作前的文件。',
+      rwChanges: '文件变更 {n} 项，跳过 {m} 项',
+      rwDelete: '删除',
+      rwWrite: '还原',
+      rwSkip: '跳过',
+      rwExpired: '另有 {n} 个文件的快照已过期，无法还原。',
+      'rwSkip_expired': '快照已过期',
+      'rwSkip_too-large': '超过 1 MiB',
+      'rwSkip_outside-workspace': '不在工作区内',
+      'rwSkip_no-workspace': '缺少工作区',
+      'rwSkip_symlink': '符号链接',
+      'rwSkip_not-a-file': '不是普通文件',
+      'rwSkip_unreadable': '无法读取',
+      'rwSkip_not-text': '不是 UTF-8 文本',
+      rwRollback: '回滚文件',
+      rwContinue: '继续回撤',
+      'host_chats-nested-workspace': '目录中还有其他工作区，请先单独处理。',
+      'cReason_unsupported-store': '存储后端没有可单独删除的会话文件，已保留。',
+      'cReason_detach-failed': '无法安全分离会话。',
+      'cReason_activity-error': '无法确认活动状态。',
       title: 'Yukari 插件合集',
       tabOverview: '概览',
       tabChats: '会话',
@@ -320,7 +358,7 @@ window.__ModuleLoader__.load({
       fTruncated: '该目录条目超过 {n}，列表只显示前 {n} 项。',
       fHint: '已选 {n} 项；仅选文件时逐个下载，包含文件夹或超过 10 个文件时打包下载。',
       fPreviewBinary: '该文件为二进制格式，仅支持下载。',
-      fPreviewTruncated: '文件较大，仅显示开头部分。',
+      fPreviewTruncated: '文件较大。预览和复制仅包含服务器返回的开头部分。',
       fRevealInTree: '在文件树中显示',
       fWrap: '自动换行',
       fUnwrap: '取消自动换行',
@@ -398,8 +436,6 @@ window.__ModuleLoader__.load({
       gOn: '开',
       gOff: '关',
       gProbe: '自检注入',
-      gProbeOk: '命中：注入与锚点均已生效',
-      gProbeMiss: '未命中：本次装配未包含注入',
       gProbeFail: '自检不可用：{reason}',
       gStats: '注入 {a} 次 · 改写 {b} 条 · 重试 {c} 次',
       gStatsNone: '本进程暂无无限制模式的装配记录',
@@ -585,7 +621,7 @@ window.__ModuleLoader__.load({
       'host_path-invalid': '站点路径格式不正确：以 / 开头，每段只用小写字母、数字、点、短横线和下划线。',
       'host_path-reserved': '该路径由宿主保留，请换一个。',
       'host_path-taken': '该路径已被其它功能占用，请换一个。',
-      'host_preset-in-use': '仍有 {count} 个会话在使用该预设，请先切换再删除。',
+      'host_preset-in-use': '仍有 {count} 个会话在使用该预设，已保留预设。',
       'host_delete-too-many': '本次要删除 {count} 个会话，超过 {limit} 个上限，请分批删除。',
       'host_version-invalid': '版本号格式不正确：{version}。',
       'host_version-unknown': 'npm 上没有 {version} 这个版本。',
@@ -613,6 +649,8 @@ window.__ModuleLoader__.load({
       'host_rules-workspace-unknown': '未知工作区。',
       'host_rules-too-large': '约束为 {size} 字节，超过 {limit} 字节上限。',
       'host_files-selection-empty': '请至少选择一个文件或文件夹。',
+      'host_files-archive-expired': '下载已失效，请重新选择并下载。',
+      'host_files-archive-changed': '所选内容已变化，请重新下载。',
       'host_files-archive-empty': '所选项目没有可打包的内容。',
       'host_preset-store-broken': '预设存档损坏，修好前不会写入。',
       'host_preset-limit': '预设数量已达上限 {limit} 个，请先删除不用的。',
@@ -673,7 +711,7 @@ window.__ModuleLoader__.load({
       skSaved: '已保存',
       skEditorTitle: '编辑技能',
       skEditorHint: '正文上限 {kb} KB，保存前会校验前言。',
-      skTruncated: '文件大于 {kb} KB，仅显示开头；原文件未改动。',
+      skTruncated: '文件大于 {kb} KB，仅可预览开头。请下载完整文件后编辑。',
       skProblemLine: '这条技能不会被加载：{reason}',
       skProblemNoFrontmatter: '缺少以 --- 开头的 YAML 前言。',
       skProblemBadYaml: '前言不是有效的 YAML。',
@@ -690,6 +728,43 @@ window.__ModuleLoader__.load({
     }
 
     const en = {
+      bTextTooLong: 'Paste in smaller parts, up to 16,384 UTF-16 code units at a time.',
+      ghAccountOnly: 'Account verification and repository checks are available. Configure Git credentials and signing on your computer.',
+      ghSavedAccount: 'Account verified and token saved.',
+      ghExternal: 'Managed locally',
+      ghSignVerify: 'Unverified',
+      'host_github-managed-unsupported': 'Automatic Git credential and signing setup is unavailable on this platform.',
+      'host_github-account-unverified': 'Verify the current GitHub account first.',
+      'host_restart-command-required': 'Set the custom restart command in component settings first.',
+      probeAnchorOff: 'Anchor off',
+      probeAnchorOn: 'Anchor present',
+      probeAnchorMissing: 'Anchor missing',
+      sPublicNote: 'Visitors can access these sites without signing in. Publish trusted public content only.',
+      fLineCap: 'Showing the first {n} lines. Copy includes all loaded text.',
+      'host_skill-stale': 'The skill has changed. Refresh before trying again.',
+      'host_skill-readonly': 'This file is too large to edit.',
+      rwFlushing: 'The chat marker exists. Continue to finish saving it. Files will be left as they are.',
+      rwLegacy: 'An earlier version left an unfinished restore. Roll it back before previewing again.',
+      rwPending: 'Finish rewinding or return the files to their previous state.',
+      rwChanges: '{n} file changes, {m} skipped',
+      rwDelete: 'Delete',
+      rwWrite: 'Restore',
+      rwSkip: 'Skip',
+      rwExpired: 'Snapshots for {n} other files have expired. Those files cannot be restored.',
+      'rwSkip_expired': 'Snapshot expired',
+      'rwSkip_too-large': 'Over 1 MiB',
+      'rwSkip_outside-workspace': 'Outside the workspace',
+      'rwSkip_no-workspace': 'No workspace',
+      'rwSkip_symlink': 'Symbolic link',
+      'rwSkip_not-a-file': 'Not a regular file',
+      'rwSkip_unreadable': 'Unreadable',
+      'rwSkip_not-text': 'Not UTF-8 text',
+      rwRollback: 'Undo files',
+      rwContinue: 'Continue',
+      'host_chats-nested-workspace': 'There are other workspaces in this folder. Review them first.',
+      'cReason_unsupported-store': 'This store has no separate file for the chat. It was kept.',
+      'cReason_detach-failed': 'Could not detach the chat safely.',
+      'cReason_activity-error': 'Could not verify activity.',
       title: 'Yukari plugins',
       tabOverview: 'Overview',
       tabChats: 'Chats',
@@ -973,7 +1048,7 @@ window.__ModuleLoader__.load({
       fTruncated: 'This directory holds more than {n} entries; only the first {n} are listed.',
       fHint: '{n} selected; files download one by one, folders or more than ten files are zipped.',
       fPreviewBinary: 'This file is binary; only downloading is available.',
-      fPreviewTruncated: 'The file is large; only the beginning is shown.',
+      fPreviewTruncated: 'Preview and copy include only the beginning returned by the server.',
       fRevealInTree: 'Reveal in file tree',
       fWrap: 'Wrap lines',
       fUnwrap: 'Unwrap lines',
@@ -1051,8 +1126,6 @@ window.__ModuleLoader__.load({
       gOn: 'on',
       gOff: 'off',
       gProbe: 'Self-check',
-      gProbeOk: 'Hit: injection and anchor are both present',
-      gProbeMiss: 'Miss: this assembly carried no injection',
       gProbeFail: 'Self-check unavailable: {reason}',
       gStats: 'injected {a}× · rewritten {b} · retried {c}×',
       gStatsNone: 'No unrestricted assembly recorded in this process yet',
@@ -1239,7 +1312,7 @@ window.__ModuleLoader__.load({
       'host_path-invalid': 'That site path is not valid: start with / and use only lowercase letters, digits, dots, dashes and underscores per segment.',
       'host_path-reserved': 'That path is reserved by the Host; choose another one.',
       'host_path-taken': 'Another feature already answers that path; choose another one.',
-      'host_preset-in-use': '{count} chats still use this preset; switch them before deleting it.',
+      'host_preset-in-use': 'This preset is still in use by {count} chats. It has been kept.',
       'host_delete-too-many': 'This deletes {count} chats, above the {limit} limit; split the batch.',
       'host_version-invalid': '{version} is not a valid version.',
       'host_version-unknown': 'npm does not have version {version}.',
@@ -1267,6 +1340,8 @@ window.__ModuleLoader__.load({
       'host_rules-workspace-unknown': 'Unknown workspace.',
       'host_rules-too-large': 'The file is {size} bytes, above the {limit}-byte limit.',
       'host_files-selection-empty': 'Select at least one file or folder.',
+      'host_files-archive-expired': 'This download has expired. Select the files and download again.',
+      'host_files-archive-changed': 'The selection has changed. Download again.',
       'host_files-archive-empty': 'The selection has nothing to archive.',
       'host_preset-store-broken': 'The preset store is damaged; nothing is written until it is fixed.',
       'host_preset-limit': 'The preset limit of {limit} is reached; delete one first.',
@@ -1328,7 +1403,7 @@ window.__ModuleLoader__.load({
       skSaved: 'Saved',
       skEditorTitle: 'Edit skill',
       skEditorHint: 'Up to {kb} KB of body; the frontmatter is checked before saving.',
-      skTruncated: 'Larger than {kb} KB, so only the beginning is shown; the file itself is untouched.',
+      skTruncated: 'This file exceeds {kb} KB. Preview only. Download the full file to edit it.',
       skProblemLine: 'This skill is not loaded: {reason}',
       skProblemNoFrontmatter: 'it starts without a --- YAML frontmatter block.',
       skProblemBadYaml: 'the frontmatter is not valid YAML.',
@@ -1343,8 +1418,6 @@ window.__ModuleLoader__.load({
       skCountOne: '1 skill',
       skCount: '{n} skills',
     }
-
-    /* ---------------------------------------------------------------- design */
 
     const styles = `
 .yk-page {
@@ -1619,6 +1692,8 @@ window.__ModuleLoader__.load({
 .yk-emptyTitle, .yk-overlayTitle { font-size: 14px; font-weight: 500; color: var(--dsw-alias-label-primary); }
 .yk-emptyHint, .yk-overlayHint { font-size: 12px; max-width: 46ch; }
 .yk-node { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: .5px solid var(--yk-line); border-radius: var(--dsw-radius-md); }
+.yk-node .yk-itemTitleRow { min-height: 21px; flex-wrap: nowrap; }
+.yk-node .yk-chip-danger { min-width: 0; max-width: 38%; }
 .yk-node-active { border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 35%, transparent); }
 .yk-nodeName { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .yk-radio { appearance: none; flex: none; width: 16px; height: 16px; border-radius: 50%; padding: 0; cursor: pointer; border: .5px solid var(--dsw-alias-border-l3); background: transparent; display: grid; place-items: center; }
@@ -1635,8 +1710,18 @@ window.__ModuleLoader__.load({
 .yk-updateStatus-warn { color: var(--dsw-alias-state-warn-primary); }
 .yk-updateStatus-error { color: var(--dsw-alias-state-error-primary); }
 .yk-flash, .yk-flashNote { display: inline-flex; align-items: center; gap: 6px; color: var(--dsw-alias-state-success-primary); }
+.yk-flashNote { min-width: 0; max-width: 100%; font-size: 12px; line-height: 18px; }
 .yk-flashNote-error { color: var(--dsw-alias-state-error-primary); }
-.yk-flashNote { font-size: 12px; }
+.yk-flashNote-muted, .yk-flashNote[aria-busy="true"] { color: var(--yk-muted); }
+.yk-flashNote > svg { flex: none; }
+.yk-statusText { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.yk-actionLine { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.yk-actionLine > .yk-flashNote { flex: 1 1 0; }
+.yk-toggleRow > .yk-actionLine, .yk-toolbar > .yk-actionLine { flex: 1 1 256px; }
+.yk-actionLabel { display: inline-grid; place-items: center; }
+.yk-actionLabel > * { grid-area: 1 / 1; }
+.yk-actionLabel > span { display: inline-flex; align-items: center; gap: 6px; }
+.yk-actionLabel[aria-busy="true"] > span, .yk-actionLabel > span[aria-hidden="true"] { opacity: 0; }
 .yk-grow { flex: 1; }
 .yk-fill { flex: 1 1 220px; min-width: 0; }
 .yk-listHead { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -1649,6 +1734,10 @@ window.__ModuleLoader__.load({
 @keyframes yk-spin { to { transform: rotate(360deg); } }
 @container (max-width: 720px) { .yk-serviceGrid, .yk-grid { grid-template-columns: 1fr; } .yk-settingRow { grid-template-columns: 1fr auto; } .yk-settingLabel { grid-column: 1 / -1; } .yk-rows-2col { grid-template-columns: 1fr; } .yk-updateText { max-width: 200px; } .yk-filesSplit { grid-template-columns: minmax(0, 1fr); } .yk-preview { position: static; height: auto; max-height: 60vh; } }
 @container (max-width: 480px) { .yk-form { grid-template-columns: 1fr; } .yk-navTab { padding-inline: 10px; } .yk-btnLabel, .yk-wsPath { display: none; } .yk-importBox { flex-direction: column; align-items: stretch; } .yk-head { align-items: flex-start; } .yk-updateText { max-width: 150px; } .yk-item { flex-wrap: wrap; align-items: flex-start; } .yk-itemMain { flex: 1 1 160px; } .yk-itemTitleRow { flex-wrap: wrap; row-gap: 4px; } .yk-itemActions { flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; margin-left: auto; } }
+@container (max-width: 480px) {
+  .yk-node { display: grid; grid-template-columns: 16px minmax(0, 1fr); row-gap: 4px; }
+  .yk-node > .yk-itemActions { grid-column: 2; justify-self: end; }
+}
 @media(prefers-reduced-motion: reduce) { .yk-page * { animation: none !important; transition: none !important; } }
 `
 
@@ -1800,6 +1889,13 @@ window.__ModuleLoader__.load({
     }
 
     function Loading({ text }) {
+      // Fast navigation should never paint a one-frame spinner.
+      const [visible, setVisible] = React.useState(false)
+      React.useEffect(() => {
+        const timer = setTimeout(() => setVisible(true), 180)
+        return () => clearTimeout(timer)
+      }, [])
+      if (!visible) return null
       return h('div', { className: 'yk-foot', role: 'status' }, h(Spinner), text)
     }
 
@@ -2364,7 +2460,7 @@ window.__ModuleLoader__.load({
       if (error === null || error === undefined) return null
       if (error.off === true) return h(OffState, { t, name })
       const label = t(COMPONENT_LABEL[name] ?? name)
-      const reason = isNetworkFailure(error) ? t('failureNetwork') : hostText(t, error)
+      const reason = actionError(t, error)
       return h(Banner, {
         kind: 'error',
         text: fill(t('failureSubject'), { name: label, action: t(actionKeyOf(error.action)), reason }),
@@ -2427,7 +2523,7 @@ window.__ModuleLoader__.load({
     /**
      * Short-lived confirmation shown where the action happened (on the button
      * or next to it) instead of a banner row that pushes the page around.
-     * @returns `[flash, show]`; `show(key, text)` clears itself after `ms`.
+     * @returns `[flash, show, clear]`. A new action can dismiss stale feedback immediately.
      */
     function useFlash(ms = 3200) {
       const [flash, setFlash] = React.useState(null)
@@ -2441,23 +2537,70 @@ window.__ModuleLoader__.load({
         },
         [ms],
       )
-      return [flash, show]
+      const clear = React.useCallback(() => {
+        clearTimeout(timer.current)
+        setFlash(null)
+      }, [])
+      return [flash, show, clear]
     }
 
     /** Button content that briefly turns into "✓ text" after its action. */
     const flashed = (flash, key, content) =>
       flash?.key === key ? h('span', { className: 'yk-flash' }, h(CheckIcon, { width: 13, height: 13 }), flash.text) : content
 
-    /** Inline result text next to an action: a check for success, plain red for a problem. */
-    const FlashNote = ({ flash, keys, kind }) =>
-      flash !== null && keys.includes(flash.key) && flash.text
-        ? h(
-            'span',
-            { className: kind === 'error' ? 'yk-flashNote yk-flashNote-error' : 'yk-flashNote', role: 'status' },
-            kind === 'error' ? null : h(CheckIcon, { width: 13, height: 13 }),
-            flash.text,
-          )
-        : null
+    function StatusText({ text }) {
+      return h(Tooltip, { label: text, onlyWhenClipped: true, openOnClick: true, side: 'bottom', portal: true },
+        h('span', { className: 'yk-statusText', tabIndex: 0, title: primitives.Tooltip ? undefined : text }, text))
+    }
+
+    /** The action stays put while its neighbouring live region changes. */
+    function ActionStatus({ text, kind = 'ok', busy = false }) {
+      return h(
+        'span',
+        { className: `yk-flashNote yk-flashNote-${kind}`, role: 'status', 'aria-atomic': true, 'aria-busy': busy },
+        busy ? h(Spinner, { size: 13 }) : text ? h(
+          React.Fragment,
+          null,
+          kind === 'ok' ? h(CheckIcon, { width: 13, height: 13 }) : null,
+          h(StatusText, { text }),
+        ) : null,
+      )
+    }
+
+    const FlashNote = ({ flash, keys }) =>
+      flash && keys.includes(flash.key) ? h(ActionStatus, { text: flash.text }) : null
+
+    /** Keep the original label's width and accessible name while waiting. */
+    const ActionLabel = ({ busy, done, children }) =>
+      h('span', { className: 'yk-actionLabel', 'aria-busy': busy },
+        h('span', { 'aria-hidden': Boolean(done) }, children),
+        busy ? h(Spinner, { size: 13 }) : done ? h('span', { className: 'yk-flash', role: 'status' }, h(CheckIcon), done) : null,
+      )
+
+    function actionError(t, error) {
+      return isNetworkFailure(error) ? t('failureNetwork') : hostText(t, error)
+    }
+
+    function ProbeAction({ t, label, onClick, busy, disabled, probe, anchor, error, unavailable }) {
+      const injected = probe?.hasHead ?? probe?.hasInject
+      const complete = injected && (anchor === false || probe?.hasAnchor)
+      let text = ''
+      if (error) text = actionError(t, error)
+      else if (probe?.ok) {
+        const session = probe.sessionId?.replace(/^session-/, '').slice(0, 12) || '?'
+        const parts = [
+          t(injected ? 'kProbeOk' : 'kProbeMiss'),
+          t(anchor === false ? 'probeAnchorOff' : probe.hasAnchor ? 'probeAnchorOn' : 'probeAnchorMissing'),
+          session,
+        ]
+        if (probe.bytes) parts.push(formatBytes((probe.bytes.head ?? 0) + (probe.bytes.anchor ?? 0)))
+        text = parts.join(' · ')
+      } else if (probe) text = unavailable(probe.reason ?? 'unknown')
+      return h('div', { className: 'yk-actionLine' },
+        h('button', { type: 'button', className: 'yk-btn yk-btn-ghost yk-btn-sm', onClick, disabled }, label),
+        h(ActionStatus, { busy, text, kind: error ? 'error' : complete ? 'ok' : 'muted' }),
+      )
+    }
 
     /** Collapsible "advanced settings" section at the bottom of a tab. */
     function Disclosure({ title, badge, children, defaultOpen }) {
@@ -2602,60 +2745,74 @@ window.__ModuleLoader__.load({
     /** Panel order for the overview grid: mounted components are buttons, the rest are greyed. */
     const OVERVIEW_ORDER = ['chats', 'files', 'rules', 'skills', 'presets', 'sites', 'proxy', 'github', 'browser', 'purge', 'runtime']
 
-    function OverviewTab({ t, components, onGo }) {
+    const summarySources = {
+      chats: ['state', 'state'], runtime: ['state', 'state'], sites: ['list'],
+      proxy: ['state', 'state'], browser: ['state', 'state'], files: ['roots'],
+      purge: ['config'], rules: ['config'], github: ['state', 'state'],
+      presets: ['state', 'items'], skills: ['state', 'items'],
+    }
+
+    // A panel may reuse its own overview requests on first visit only. Manual
+    // refreshes, writes, retries and newly mounted panels always read the host.
+    function createPanelSources() {
+      const pending = new Map()
+      const opened = new Set()
+      const fetchSource = (name, signal) => getJson(`${API[name]}/${summarySources[name][0]}`, signal)
+      return {
+        overview(name, signal) {
+          const promise = fetchSource(name, signal)
+          if (!opened.has(name)) {
+            const entry = { promise, expires: Infinity }
+            pending.set(name, entry)
+            promise.then(
+              () => { entry.expires = Date.now() + 5000 },
+              () => { if (pending.get(name) === entry) pending.delete(name) },
+            )
+          }
+          return promise
+        },
+        read(name, signal) {
+          opened.add(name)
+          const entry = pending.get(name)
+          pending.delete(name)
+          return entry && Date.now() < entry.expires ? entry.promise : fetchSource(name, signal)
+        },
+      }
+    }
+
+    function OverviewTab({ t, sources, components, onGo, ready }) {
       const [state, setState] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
       const [busy, setBusy] = React.useState(false)
       const { signal, alive } = useAbortOnUnmount()
-      const on = (name) => components === null || Boolean(components[name])
-
+      const on = name => components === null || Boolean(components[name])
+      const latest = React.useRef(0)
       const load = React.useCallback(async () => {
+        if (!ready) return
+        const id = ++latest.current
         setBusy(true)
-        const want = (name, url) => (on(name) ? getJson(url, signal) : Promise.resolve(null))
-        const settled = await Promise.allSettled([
-          want('chats', `${API.chats}/state`),
-          want('runtime', `${API.runtime}/state`),
-          want('sites', `${API.sites}/list`),
-          want('proxy', `${API.proxy}/state`),
-          want('browser', `${API.browser}/state`),
-          want('files', `${API.files}/roots`),
-          want('purge', `${API.purge}/config`),
-          want('rules', `${API.rules}/config`),
-          want('github', `${API.github}/state`),
-          want('presets', `${API.presets}/state`),
-          want('skills', `${API.skills}/state`),
-        ])
-        if (!alive.current) return
-        const pick = (index) => (settled[index].status === 'fulfilled' ? settled[index].value : null)
-        const broken = settled.find((item) => item.status === 'rejected' && item.reason?.name !== 'AbortError')
-        setState({
-          chats: pick(0)?.state ?? null,
-          runtime: pick(1)?.state ?? null,
-          sites: pick(2),
-          proxy: pick(3)?.state ?? null,
-          browser: pick(4)?.state ?? null,
-          files: pick(5),
-          purge: pick(6),
-          rules: pick(7),
-          github: pick(8)?.state ?? null,
-          presets: pick(9)?.items ?? null,
-          skills: pick(10)?.items ?? null,
-        })
+        const entries = Object.entries(summarySources).filter(([name]) => on(name))
+        const settled = await Promise.allSettled(entries.map(async ([name, [, key]]) => {
+          const result = await sources.overview(name, signal)
+          if (!alive.current || id !== latest.current) return
+          setState(current => ({ ...current, [name]: key ? result[key] : result }))
+        }))
+        if (!alive.current || id !== latest.current) return
+        const broken = settled.find(item => item.status === 'rejected' && item.reason?.name !== 'AbortError')
         setFailure(broken === undefined ? null : failureOf(broken.reason))
         setBusy(false)
-      }, [components])
+      }, [ready, components, sources])
 
       React.useEffect(() => { load() }, [load])
 
       const { chats, runtime, sites, proxy, browser, files, purge, rules, github, presets, skills } = state ?? {}
       const activeNode = proxy?.nodes?.find((node) => node.active)
       const browserBusy = browser?.status === 'installing' || browser?.status === 'checking'
-      const pending = busy ? t('loading') : ''
 
       const detail = {
-        chats: [chats ? fill(t('cTotal'), { n: chats.totals.all }) : '—', chats ? `${chats.totals.archived} ${t('ovArchived')} · ${formatBytes(chats.totals.bytes)}` : pending],
-        files: [files?.roots ? fill(t('ovFiles'), { n: files.roots.length }) : '—', files?.roots?.[0]?.title ?? pending],
-        sites: [sites ? counted(t, 'sCountOne', 'sCount', sites.sites.length) : '—', sites?.sites?.[0]?.title ?? t('sEmpty')],
+        chats: [chats?.totals ? fill(t('cTotal'), { n: chats.totals.all }) : '—', chats?.totals ? `${chats.totals.archived} ${t('ovArchived')} · ${formatBytes(chats.totals.bytes)}` : ''],
+        files: [files?.roots ? fill(t('ovFiles'), { n: files.roots.length }) : '—', files?.roots?.[0]?.title ?? ''],
+        sites: [sites?.sites ? counted(t, 'sCountOne', 'sCount', sites.sites.length) : '—', sites?.sites?.[0]?.title ?? t('sEmpty')],
         proxy: [proxy ? (proxy.enabled ? t('pEnabled') : t('pDisabled')) : '—', activeNode?.name ?? t('pNoNodes')],
         github: [
           github ? (github.configured ? t('ghConnected') : t('ghDisconnected')) : '—',
@@ -2702,30 +2859,28 @@ window.__ModuleLoader__.load({
           h(RefreshButton, { t, onClick: load, spinning: busy }),
         ),
         h(Failure, { t, name: 'overview', error: failure, onRetry: load }),
-        state === null && busy
-          ? h(Loading, { text: t('loading') })
-          : h(
-              'div',
-              { className: 'yk-serviceGrid' },
-              OVERVIEW_ORDER.map((key) => {
-                const [value, hint] = detail[key]
-                const Icon = icons[key]
-                return on(key)
-                  ? h(
-                      'button',
-                      { type: 'button', className: 'yk-service', key, onClick: () => onGo(key) },
-                      h('div', { className: 'yk-serviceHead' }, h(Icon, { width: 16, height: 16 }), h('span', { className: 'yk-serviceTitle' }, t(COMPONENT_LABEL[key])), h('span', { className: 'yk-serviceArrow' }, '→')),
-                      h('div', { className: 'yk-serviceValue' }, value),
-                      h('div', { className: 'yk-serviceHint' }, hint),
-                    )
-                  : h(
-                      'div',
-                      { className: 'yk-service yk-service-off', key, 'aria-disabled': 'true' },
-                      h('div', { className: 'yk-serviceHead' }, h(Icon, { width: 16, height: 16 }), h('span', { className: 'yk-serviceTitle' }, t(COMPONENT_LABEL[key]))),
-                      h('div', { className: 'yk-serviceHint' }, t('ovOff')),
-                    )
-              }),
-            ),
+        h(
+          'div',
+          { className: 'yk-serviceGrid', 'aria-busy': !ready || busy },
+          OVERVIEW_ORDER.map((key) => {
+            const [value, hint] = state?.[key] == null ? ['—', ''] : detail[key]
+            const Icon = icons[key]
+            return on(key)
+              ? h(
+                  'button',
+                  { type: 'button', className: 'yk-service', key, onClick: () => onGo(key) },
+                  h('div', { className: 'yk-serviceHead' }, h(Icon, { width: 16, height: 16 }), h('span', { className: 'yk-serviceTitle' }, t(COMPONENT_LABEL[key])), h('span', { className: 'yk-serviceArrow' }, '→')),
+                  h('div', { className: 'yk-serviceValue' }, value),
+                  h('div', { className: 'yk-serviceHint' }, hint),
+                )
+              : h(
+                  'div',
+                  { className: 'yk-service yk-service-off', key, 'aria-disabled': 'true' },
+                  h('div', { className: 'yk-serviceHead' }, h(Icon, { width: 16, height: 16 }), h('span', { className: 'yk-serviceTitle' }, t(COMPONENT_LABEL[key]))),
+                  h('div', { className: 'yk-serviceHint' }, t('ovOff')),
+                )
+          }),
+        ),
       )
     }
 
@@ -2771,27 +2926,14 @@ window.__ModuleLoader__.load({
 @container (max-width:320px) { .yk-castBar { gap:0; padding-inline:3px; } .yk-castBar>button { min-width:25px; } .yk-castUrl>svg { display:none; } }
 `
 
-    const CAST_ICONS = {
-      back: 'M20 12H4m7-7-7 7 7 7', forward: 'M4 12h16m-7-7 7 7-7 7',
-      reload: 'M20 10a8 8 0 1 0-.8 6M20 4v6h-6',
-      plus: 'M5 12h14M12 5v14', minus: 'M5 12h14', close: 'M6 6l12 12M6 18 18 6',
-      desktop: 'M4 4h16a1 1 0 0 1 1 1v11H3V5a1 1 0 0 1 1-1ZM12 16v4M8 20h8',
-      fit: 'M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6',
-      link: 'm10 14 4-4m-5 1-3 3a4 4 0 0 0 6 6l3-3m0-4 3-3a4 4 0 1 0-6-6L9 7',
-    }
-    const castIcon = name => glyph(name === 'more'
-      ? [5, 12, 19].map(cx => h('circle', { key: cx, cx, cy: 12, r: 1.45, fill: 'currentColor' }))
-      : stroke(CAST_ICONS[name]), { width: 16, height: 16 })
-    const CAST_ZOOM = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200]
-
     /** One visible sidebar owns one cancellable stream and its ordered command channel. */
     function openCast(screen, onView, onFailure) {
       const controller = new AbortController()
       const { signal } = controller
       const pending = new Map()
-      let socket, timer, previous, state, id = 0
-      let httpTail = Promise.resolve()
-      let lastState, painted, drawing = false, waiting, lastHttpMeta
+      let socket, live, polling, httpTail, handshake, pollTimer, retryTimer
+      let retryMs = 300, blocked = false, state, id = 0
+      let lastState, painted, drawing = false, waiting
       const publish = next => {
         if (lastState === next) return
         lastState = next
@@ -2803,10 +2945,10 @@ window.__ModuleLoader__.load({
       }
       // Decode off the React path. Only the newest pending frame is useful.
       // Match the action version to the pixels the user actually sees.
-      const draw = async (blob, ack) => {
+      const draw = async (blob, ack, source) => {
         if (drawing) {
           waiting?.ack()
-          waiting = { blob, ack, version: state?.version }
+          waiting = { blob, ack, source, version: state?.version }
           return
         }
         const version = state?.version
@@ -2814,7 +2956,7 @@ window.__ModuleLoader__.load({
         try {
           const bitmap = await createImageBitmap(blob)
           const canvas = screen.current
-          if (!canvas || signal.aborted || !state || state.refused || version !== state.version) {
+          if (!canvas || signal.aborted || source !== (live ?? polling) || !state || state.refused || version !== state.version) {
             bitmap.close()
             return
           }
@@ -2836,85 +2978,143 @@ window.__ModuleLoader__.load({
           drawing = false
           const next = waiting
           waiting = undefined
-          if (next && !signal.aborted && next.version === state?.version) draw(next.blob, next.ack)
+          if (next && !signal.aborted && next.source === (live ?? polling) && next.version === state?.version) draw(next.blob, next.ack, next.source)
           else next?.ack()
         }
       }
 
-      // Older hosts and reverse proxies without upgrades keep the guarded HTTP API.
-      const poll = async () => {
-        if (signal.aborted) return
-        try {
-          const { view } = await getJson(API.browser + '/view?after=' + (previous || ''), signal)
-          if (signal.aborted) return
-          if (!view?.changed) {
-            const { frame, ...meta } = view ?? {}
-            if (!view || meta.version !== state?.version) previous = undefined
-            const key = JSON.stringify(view ? meta : null)
-            if (key !== lastHttpMeta) receive(view ? meta : null)
-            lastHttpMeta = key
-            if (frame) {
-              previous = frame.id
-              const bytes = Uint8Array.fromBase64?.(frame.data) ?? Uint8Array.from(atob(frame.data), c => c.charCodeAt(0))
-              draw(new Blob([bytes]), () => {})
-            }
-          }
-          timer = setTimeout(poll, !view || view.refused ? 900 : 0)
-        } catch (error) {
-          if (signal.aborted) return
-          lastHttpMeta = undefined
-          onFailure(error)
-          if (!error.off && error.status !== 401 && error.status !== 403) timer = setTimeout(poll, 2500)
-        }
+      // Old hosts keep HTTP. A reconnect takes over only after it has pixels
+      // (or an explicit empty/refused view), never just because the socket opened.
+      const stopPolling = () => {
+        polling?.abort()
+        polling = undefined
+        clearTimeout(pollTimer)
       }
+      const startPolling = () => {
+        if (polling || signal.aborted) return
+        const source = polling = new AbortController()
+        let previous, lastMeta
+        const poll = async () => {
+          try {
+            const { view } = await getJson(API.browser + '/view?after=' + (previous || ''), source.signal)
+            if (source.signal.aborted) return
+            if (!view?.changed) {
+              const { frame, ...meta } = view ?? {}
+              if (!view || meta.version !== state?.version) previous = undefined
+              const key = JSON.stringify(view ? meta : null)
+              if (key !== lastMeta) receive(view ? meta : null)
+              lastMeta = key
+              if (frame) {
+                previous = frame.id
+                const bytes = Uint8Array.fromBase64?.(frame.data) ?? Uint8Array.from(atob(frame.data), c => c.charCodeAt(0))
+                draw(new Blob([bytes]), () => {}, source)
+              }
+            }
+            pollTimer = setTimeout(poll, !view || view.refused ? 900 : 0)
+          } catch (error) {
+            if (source.signal.aborted) return
+            lastMeta = undefined
+            onFailure(error)
+            if (error.off || error.status === 401 || error.status === 403) {
+              blocked = true
+              clearTimeout(retryTimer)
+            } else pollTimer = setTimeout(poll, 2500)
+          }
+        }
+        poll()
+      }
+
+      const disconnected = () => new DOMException('Disconnected', 'AbortError')
+      const sendLive = (target, action) => new Promise((resolve, reject) => {
+        if (signal.aborted || live !== target || target.readyState !== 1) return reject(disconnected())
+        const key = ++id
+        target.send(JSON.stringify({ id: key, action }))
+        pending.set(key, { resolve, reject })
+      })
       const send = action => {
         if (signal.aborted) return Promise.reject(signal.reason)
-        if (socket?.readyState !== 1) {
-          const run = () => postJson(API.browser + '/control', action, signal)
-          const request = httpTail.then(run, run)
-          httpTail = request.catch(() => {})
-          return request
-        }
-        return new Promise((resolve, reject) => {
-          const key = ++id
-          pending.set(key, { resolve, reject })
-          socket.send(JSON.stringify({ id: key, action }))
-        })
+        const target = live
+        if (target) return httpTail ? httpTail.then(() => sendLive(target, action)) : sendLive(target, action)
+        const run = () => postJson(API.browser + '/control', action, signal)
+        const request = httpTail ? httpTail.then(run) : run()
+        const done = httpTail = request.catch(() => {})
+        done.then(() => { if (httpTail === done) httpTail = undefined })
+        return request
       }
       const discard = () => {
-        for (const call of pending.values()) call.reject(new DOMException('Disconnected', 'AbortError'))
+        for (const call of pending.values()) call.reject(disconnected())
         pending.clear()
       }
-      try {
+      const fallback = () => {
+        clearTimeout(handshake)
+        socket = live = undefined
+        discard()
+        if (signal.aborted || blocked) return
+        startPolling()
+        retryTimer = setTimeout(connect, retryMs)
+        retryMs = Math.min(retryMs * 2, 15000)
+      }
+      const connect = () => {
+        if (signal.aborted || blocked || socket) return
         const url = new URL(API.browser + '/live', location.href)
         url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
-        socket = new WebSocket(url)
-        const ack = () => { if (socket.readyState === 1) socket.send('{"painted":true}') }
-        timer = setTimeout(() => socket.close(), 3500)
-        socket.onopen = () => clearTimeout(timer)
-        socket.onmessage = event => {
-          if (signal.aborted) return
-          if (typeof event.data !== 'string') return void draw(event.data, ack)
-          const message = JSON.parse(event.data)
-          if ('view' in message) return receive(message.view)
+        let target, metadata
+        try { target = socket = new WebSocket(url) } catch { return fallback() }
+        const ack = () => {
+          if (target === live && target.readyState === 1) target.send('{"painted":true}')
+        }
+        const activate = () => {
+          if (target === live) return
+          clearTimeout(handshake)
+          stopPolling()
+          retryMs = 300
+          live = target
+          receive(metadata)
+        }
+        const arm = ms => {
+          clearTimeout(handshake)
+          handshake = setTimeout(() => {
+            if (socket !== target) return
+            fallback()
+            target.close()
+          }, ms)
+        }
+        arm(3500)
+        target.onopen = () => { if (socket === target && !live) arm(8000) }
+        target.onmessage = event => {
+          if (signal.aborted || socket !== target) return
+          if (typeof event.data !== 'string') {
+            if (!metadata) return target.close()
+            activate()
+            return void draw(event.data, ack, target)
+          }
+          let message
+          try { message = JSON.parse(event.data) } catch { return target.close() }
+          if ('view' in message) {
+            metadata = message.view
+            if (live === target) receive(metadata)
+            else if (!metadata || metadata.refused) activate()
+            return
+          }
           const call = pending.get(message.id)
           pending.delete(message.id)
           if (message.ok) call?.resolve(message)
           else call?.reject(Object.assign(new Error(message.error), message))
         }
-        socket.onclose = () => {
-          clearTimeout(timer)
-          discard()
-          if (!signal.aborted) poll()
-        }
-      } catch { poll() }
+        target.onclose = () => { if (socket === target) fallback() }
+      }
+      connect()
       return {
         send,
         close() {
           controller.abort()
-          clearTimeout(timer)
+          clearTimeout(retryTimer)
+          clearTimeout(handshake)
+          stopPolling()
           discard()
-          socket?.close()
+          const target = socket
+          live = socket = undefined
+          target?.close()
         },
       }
     }
@@ -3088,6 +3288,19 @@ window.__ModuleLoader__.load({
       return { canvasProps, inputProps }
     }
 
+    const CAST_ICONS = {
+      back: 'M20 12H4m7-7-7 7 7 7', forward: 'M4 12h16m-7-7 7 7-7 7',
+      reload: 'M20 10a8 8 0 1 0-.8 6M20 4v6h-6',
+      plus: 'M5 12h14M12 5v14', minus: 'M5 12h14', close: 'M6 6l12 12M6 18 18 6',
+      desktop: 'M4 4h16a1 1 0 0 1 1 1v11H3V5a1 1 0 0 1 1-1ZM12 16v4M8 20h8',
+      fit: 'M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6',
+      link: 'm10 14 4-4m-5 1-3 3a4 4 0 0 0 6 6l3-3m0-4 3-3a4 4 0 1 0-6-6L9 7',
+    }
+    const castIcon = name => glyph(name === 'more'
+      ? [5, 12, 19].map(cx => h('circle', { key: cx, cx, cy: 12, r: 1.45, fill: 'currentColor' }))
+      : stroke(CAST_ICONS[name]), { width: 16, height: 16 })
+    const CAST_ZOOM = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200]
+
     /** Measure the usable page area, including changes of monitor and fractional zoom. */
     function useCastSize(stage, view, desktop, zoom, send) {
       const last = React.useRef('')
@@ -3202,6 +3415,11 @@ window.__ModuleLoader__.load({
       const send = async (type, args = {}) => {
         const connection = channel.current
         if (!connection) return
+        if (type === 'text' && args.text?.length > 16384) {
+          setError(t('bTextTooLong'))
+          return
+        }
+        if (type === 'text') setError('')
         const navigation = ['open', 'back', 'forward', 'reload', 'select', 'new', 'start', 'close'].includes(type)
         if (navigation) { setBusy(true); setMenu(false) }
         try {
@@ -3317,12 +3535,12 @@ window.__ModuleLoader__.load({
       })
     }
 
-    function BrowserTab({ t }) {
+    function BrowserTab({ t, sources, active }) {
       const [state, setState] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
       const { signal, alive } = useAbortOnUnmount()
       const load = React.useCallback(async (quiet = false) => {
-        try { const payload = await getJson(`${API.browser}/state`, signal); if (alive.current) { setState(payload.state); setFailure(null) } }
+        try { const payload = await sources.read('browser', signal); if (alive.current) { setState(payload.state); setFailure(null) } }
         catch (error) { if (!quiet && alive.current && error?.name !== 'AbortError') setFailure(failureOf(error)) }
       }, [])
       React.useEffect(() => { load() }, [load])
@@ -3332,28 +3550,33 @@ window.__ModuleLoader__.load({
       // open the tab must not require a page refresh to disappear. The tick budget
       // covers that window and then stops.
       const provisioning = status === 'installing' || status === 'checking' || status === 'error'
-      usePolling(() => load(true), provisioning ? 1500 : 0, [provisioning, load], { maxTicks: 60 })
-      const [flash, show] = useFlash()
+      usePolling(() => load(true), active && provisioning ? 1500 : 0, [active, provisioning, load], { maxTicks: 60 })
+      const [flash, show, clearFlash] = useFlash()
       const [checking, setChecking] = React.useState(false)
       const retry = async () => {
+        clearFlash()
         setChecking(true)
         try {
           setFailure(null)
-          setState((await postJson(`${API.browser}/install/retry`, {})).state)
-          show('check', t('bChecked'))
+          const { state: next } = await postJson(`${API.browser}/install/retry`, {}, signal)
+          if (!alive.current) return
+          setState(next)
+          if (next?.launch?.ok === false) setFailure({ action: 'check', message: t('bLaunchFail') })
+          else if (next?.status === 'ready') show('check', t('bChecked'))
         } catch (error) {
-          setFailure(failureOf(error))
+          if (alive.current && error?.name !== 'AbortError') setFailure(failureOf(error, 'check'))
         } finally {
-          setChecking(false)
+          if (alive.current) setChecking(false)
         }
       }
       if (failure?.off) return h('div', { className: 'yk-body' }, h(OffState, { t, name: 'browser' }))
+      const checkError = failure?.action === 'check' ? failure : null
       const busy = status === 'installing' || status === 'checking'
       // The runtime reports `progress.percent`; reading `state.percent` left the bar at 5%.
       const percent = Number.isFinite(state?.progress?.percent) ? state.progress.percent : null
       return h('div', { className: 'yk-body' },
-        h(Failure, { t, name: 'browser', error: failure, onRetry: load }),
-        h(Card, { title: t('compBrowser'), icon: h(GlobeIcon, { width: 16, height: 16 }), action: h(RefreshButton, { t, onClick: load, spinning: busy }) },
+        checkError ? null : h(Failure, { t, name: 'browser', error: failure, onRetry: load }),
+        h(Card, { title: t('compBrowser'), icon: h(GlobeIcon, { width: 16, height: 16 }), action: h(RefreshButton, { t, onClick: load, spinning: busy || checking }) },
           state === null ? h(Loading, { text: t('loading') }) : h(React.Fragment, null,
             h('div', { className: 'yk-heroTitle' }, busy ? t('bInstalling') : status === 'ready' ? t('ovReady') : t('bInstall')),
             h('div', { className: 'yk-cardHint' }, t('bGuide')),
@@ -3396,11 +3619,11 @@ window.__ModuleLoader__.load({
             status === 'error' ? h(Banner, { kind: 'error', text: state.error }) : null,
             status === 'error' ? h('div', { className: 'yk-cardHint' }, t('bRetrying')) : null,
             !busy
-              ? h('div', { className: 'yk-toolbar' },
+              ? h('div', { className: 'yk-actionLine' },
                   h('button', { type: 'button', className: 'yk-btn', onClick: retry, disabled: checking },
-                    checking ? h(Spinner) : h(DownloadIcon),
+                    h(DownloadIcon),
                     status === 'ready' ? t('bVerify') : t('bInstall')),
-                  h(FlashNote, { flash, keys: ['check'] }),
+                  h(ActionStatus, { busy: checking, kind: checkError ? 'error' : 'ok', text: checkError ? actionError(t, checkError) : flash?.text }),
                 )
               : null,
           ),
@@ -3479,7 +3702,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function ChatsTab({ t, ui, active }) {
+    function ChatsTab({ t, sources, ui, active }) {
       const [data, setData] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
       const [flash, show] = useFlash()
@@ -3631,7 +3854,7 @@ window.__ModuleLoader__.load({
       const load = React.useCallback(async () => {
         setBusy('load')
         try {
-          const payload = await getJson(`${API.chats}/state`, signal)
+          const payload = await sources.read('chats', signal)
           if (!alive.current) return
           setData(payload.state)
           setFailure(null)
@@ -3659,6 +3882,8 @@ window.__ModuleLoader__.load({
       if (failure?.off) return h('div', { className: 'yk-body' }, h(OffState, { t, name: 'chats' }))
 
       const rows = data === null ? [] : data.sessions
+      const blocks = new Map(rows.filter(row => row.deleteBlocked).map(row => [row.id, t(`cReason_${row.deleteBlocked}`)]))
+      const deletionBlock = ids => blocks.get(ids.find(id => blocks.has(id)))
       // Archiving needs the host's workspace registry; a composition without it
       // hides the control instead of letting the click fail.
       const canArchive = data?.canArchive !== false
@@ -3846,6 +4071,7 @@ window.__ModuleLoader__.load({
         // Deleting a parent takes its subagent chats with it; otherwise they
         // would be left behind as orphans.
         const family = descendantsOf(group, row.id)
+        const blocked = deletionBlock([row.id, ...family])
         const confirmTitle = family.length > 0 ? fill(t('cDeleteOneSub'), { n: family.length }) : t('cDeleteOne')
         const confirmActions = pending === null ? null : h(ConfirmActions, {
           key: `${row.id}-confirm`,
@@ -3873,10 +4099,10 @@ window.__ModuleLoader__.load({
               className: locked ? 'yk-check yk-check-locked' : 'yk-check',
               role: 'checkbox',
               'aria-checked': checked ? 'true' : 'false',
-              'aria-disabled': locked ? 'true' : undefined,
-              title: locked ? t('cLockedByParent') : undefined,
+              'aria-disabled': locked || blocked ? 'true' : undefined,
+              title: blocked ?? (locked ? t('cLockedByParent') : undefined),
               'aria-label': row.title ?? row.id,
-              disabled: locked,
+              disabled: locked || !!blocked,
               onClick: () => toggleRow(row, group),
             },
             checked ? h(CheckIcon, { width: 11, height: 11 }) : null,
@@ -3936,9 +4162,9 @@ window.__ModuleLoader__.load({
                     {
                       type: 'button',
                       className: 'yk-btn yk-btn-ghost yk-iconBtn yk-dangerHover',
-                      title: t('cDelete'),
-                      'aria-label': t('cDelete'),
-                      disabled: busy !== '',
+                      title: blocked ?? t('cDelete'),
+                      'aria-label': blocked ?? t('cDelete'),
+                      disabled: busy !== '' || !!blocked,
                       onClick: () => setRowConfirm({ id: row.id, deleteFiles: false }),
                     },
                     h(TrashIcon),
@@ -3964,7 +4190,7 @@ window.__ModuleLoader__.load({
         const shown = group.rows.filter((row) => visibleIds.has(row.id))
         // 勾选范围跟着当前筛选走：在「已归档」里点工作区，选中的只能是看得到的那些；
         // 删除工作区仍然用全部 ids，那是整组连同目录一起删，另有确认和目录校验。
-        const selectable = shown.map((row) => row.id)
+        const selectable = shown.filter((row) => !row.deleteBlocked).map((row) => row.id)
         const picked = selectable.filter((id) => selected.includes(id)).length
         const allPicked = selectable.length > 0 && picked === selectable.length
         const roots = shown.filter((row) => !row.parentSession || !shown.some((candidate) => candidate.id === row.parentSession))
@@ -3982,6 +4208,7 @@ window.__ModuleLoader__.load({
                 role: 'checkbox',
                 'aria-checked': allPicked ? 'true' : picked > 0 ? 'mixed' : 'false',
                 'aria-label': `${t('cSelectWorkspace')} ${group.title}`,
+                disabled: selectable.length === 0,
                 onClick: () => setSelected((current) => (allPicked ? current.filter((id) => !selectable.includes(id)) : [...new Set([...current, ...selectable])])),
               },
               allPicked ? h(CheckIcon, { width: 11, height: 11 }) : null,
@@ -4007,8 +4234,8 @@ window.__ModuleLoader__.load({
                   {
                     type: 'button',
                     className: 'yk-btn yk-btn-ghost yk-btn-sm yk-dangerHover',
-                    disabled: busy !== '',
-                    title: t('cDeleteWorkspace'),
+                    disabled: busy !== '' || !!deletionBlock(ids),
+                    title: deletionBlock(ids) ?? t('cDeleteWorkspace'),
                     onClick: () => ask({ ids, workspace: group }),
                   },
                   h(TrashIcon, { width: 13, height: 13 }),
@@ -4061,7 +4288,7 @@ window.__ModuleLoader__.load({
                 h('button', { type: 'button', className: 'yk-btn yk-btn-ghost', onClick: () => setSelected([]) }, t('cancel')),
                 h(
                   'button',
-                  { type: 'button', className: 'yk-btn yk-btn-danger', disabled: busy !== '', onClick: () => ask({ ids: [...selected] }) },
+                  { type: 'button', className: 'yk-btn yk-btn-danger', disabled: busy !== '' || !!deletionBlock(selected), title: deletionBlock(selected), onClick: () => ask({ ids: [...selected] }) },
                   h(TrashIcon),
                   fill(t('cDeleteN'), { n: selected.length }),
                 ),
@@ -4091,7 +4318,7 @@ window.__ModuleLoader__.load({
                   label: t('cDeleteFiles'),
                   hint: t('cDeleteFilesHint'),
                 }),
-                confirming.workspace?.path
+                confirming.workspace?.path && data?.canDeleteWorkspaceDir !== false
                   ? h(Option, {
                       checked: deleteDir,
                       onChange: setDeleteDir,
@@ -4169,7 +4396,7 @@ window.__ModuleLoader__.load({
 
     /* ---------------------------------------------------------------- sites */
 
-    function SitesTab({ t }) {
+    function SitesTab({ t, sources }) {
       const [payload, setPayload] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
       const [flash, show] = useFlash()
@@ -4190,7 +4417,7 @@ window.__ModuleLoader__.load({
       const load = React.useCallback(async () => {
         setBusy('load')
         try {
-          const next = await getJson(`${API.sites}/list`, signal)
+          const next = await sources.read('sites', signal)
           if (!alive.current) return
           adopt(next)
           setFailure(null)
@@ -4366,7 +4593,8 @@ window.__ModuleLoader__.load({
                   ? h('button', { type: 'button', className: 'yk-btn yk-btn-ghost', disabled: busy !== '', onClick: () => savePath('') }, t('sSitePathDefault'))
                   : null,
               ),
-              h('div', { className: 'yk-settingHint' }, payload.customSitePath ? t('sSitePathHint') : fill(t('sSitePathUnset'), { path: payload.defaultPath })),
+              h('div', { className: 'yk-settingHint' }, t('sPublicNote')),
+                h('div', { className: 'yk-settingHint' }, payload.customSitePath ? t('sSitePathHint') : fill(t('sSitePathUnset'), { path: payload.defaultPath })),
             )
           : null,
 
@@ -4387,8 +4615,17 @@ window.__ModuleLoader__.load({
     /** 面板预览最多画这么多行；再多的部分直接省略，文件本身仍可完整下载。 */
     const MAX_PREVIEW_LINES = 3000
 
+    // Use the same browser download manager for files and streamed ZIPs. Its
+    // download directory, prompt preference and progress display stay in charge.
+    function browserDownload(url, name) {
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = name
+      anchor.click()
+    }
+
     /** Breadcrumb + listing of one workspace, with download and an in-panel preview. */
-    function FilesTab({ t }) {
+    function FilesTab({ t, sources, active }) {
       const [roots, setRoots] = React.useState(null)
       const [rootId, setRootId] = React.useState('')
       const [path, setPath] = React.useState('')
@@ -4396,7 +4633,7 @@ window.__ModuleLoader__.load({
       // 一次列目录最多 5000 条：被截断时要说出来，否则看到的就是「半个目录」。
       const [listing, setListing] = React.useState({ truncated: false, limit: 0 })
       const [selected, setSelected] = React.useState([])
-      const [busy, setBusy] = React.useState('')
+      const [busy, setBusy] = React.useState('load')
       const [failure, setFailure] = React.useState(null)
       const [previewTarget, setPreviewTarget] = React.useState(null)
       const [previewData, setPreviewData] = React.useState(null)
@@ -4450,18 +4687,21 @@ window.__ModuleLoader__.load({
       }, [])
 
       const loadRoots = React.useCallback(async () => {
+        setBusy('load')
         try {
-          const payload = await getJson(`${API.files}/roots`, signal)
+          const payload = await sources.read('files', signal)
           if (!alive.current) return
           setRoots(payload.roots ?? [])
+          if (!payload.roots?.length) setBusy('')
           setFailure(null)
           setRootId((current) => (current !== '' ? current : payload.roots?.[0]?.id ?? ''))
         } catch (error) {
-          if (alive.current && error?.name !== 'AbortError') setFailure(failureOf(error))
+          if (alive.current && error?.name !== 'AbortError') {
+            setFailure(failureOf(error))
+            setBusy('')
+          }
         }
       }, [])
-
-      React.useEffect(() => { void loadRoots() }, [loadRoots])
 
       const load = React.useCallback(async () => {
         // Without roots there is nothing to list: retry the roots request, not the path.
@@ -4490,13 +4730,25 @@ window.__ModuleLoader__.load({
 
       const crumbs = path === '' ? [] : path.split('/')
       const closePreview = () => {
+        previewSeq.current++
         setPreviewTarget(null)
         setPreviewData(null)
         setPreviewFailure('')
         setPreviewLoading(false)
       }
       // 换目录时收起预览：右栏留着上一个目录的文件会让人看错。
-      const go = (next) => { setPath(next); setSelected([]); closePreview() }
+      const go = (next, nextRoot = rootId) => {
+        if (nextRoot === rootId && next === path) return
+        listSeq.current++
+        setRootId(nextRoot)
+        setPath(next)
+        setEntries([])
+        setSelected([])
+        setListing({ truncated: false, limit: 0 })
+        setBusy('load')
+        setFailure(null)
+        closePreview()
+      }
       const toggle = (entry) => setSelected((current) =>
         current.includes(entry.path) ? current.filter((item) => item !== entry.path) : [...current, entry.path])
 
@@ -4530,8 +4782,8 @@ window.__ModuleLoader__.load({
       // 自动刷新：与宿主的自动刷新同一语义，只是这里按固定间隔重新读一次。
       usePolling(
         () => showPreview(previewTarget, true),
-        autoRefresh && previewTarget !== null ? 3000 : 0,
-        [autoRefresh, previewTarget],
+        active && autoRefresh && previewTarget !== null ? 3000 : 0,
+        [active, autoRefresh, previewTarget],
       )
 
       // 放大查看期间按 Esc 退出。
@@ -4545,10 +4797,7 @@ window.__ModuleLoader__.load({
       const downloadOne = (entry) => {
         if (root === null) return
         const query = `?root=${encodeURIComponent(root.id)}&path=${encodeURIComponent(entry.path)}`
-        const anchor = document.createElement('a')
-        anchor.href = `${API.files}/download${query}`
-        anchor.download = entry.name
-        anchor.click()
+        browserDownload(`${API.files}/download${query}`, entry.name)
       }
 
       /** 在左侧列表里定位当前预览的文件：切到它所在目录，滚到那一行。 */
@@ -4598,8 +4847,11 @@ window.__ModuleLoader__.load({
             ? `${API.files}/download?root=${encodeURIComponent(root.id)}&path=${encodeURIComponent(previewTarget.path)}&inline=1`
             : ''
 
+        const text = typeof previewData?.text === 'string' ? previewData.text : ''
+        const lines = isText && !(isMarkdown && MarkdownView !== null) ? text.split('\n', MAX_PREVIEW_LINES + 1) : []
+        const capped = lines.length > MAX_PREVIEW_LINES
+        if (capped) lines.pop()
         const copyAll = async () => {
-          const text = typeof previewData?.text === 'string' ? previewData.text : ''
           try {
             await navigator.clipboard.writeText(text)
             setCopied(true)
@@ -4649,7 +4901,6 @@ window.__ModuleLoader__.load({
               body = h('div', { className: 'yk-previewDoc' }, h(MarkdownView, { text, labels: markdownLabels }))
             } else {
               // 与宿主的文档预览同一形态：等宽、保留空白、左侧行号；行数封顶，避免几万行撑死。
-              const lines = text.split('\n').slice(0, MAX_PREVIEW_LINES)
               body = h(
                 'div',
                 { className: wrapLines ? 'yk-previewCode' : 'yk-previewCode yk-previewCode-nowrap' },
@@ -4671,7 +4922,7 @@ window.__ModuleLoader__.load({
           null,
           head,
           body,
-          previewData?.truncated === true ? h('div', { className: 'yk-previewNote' }, t('fPreviewTruncated')) : null,
+          (previewData?.truncated || capped) ? h('div', { className: 'yk-previewNote' }, previewData?.truncated ? t('fPreviewTruncated') : fill(t('fLineCap'), { n: MAX_PREVIEW_LINES })) : null,
           zoom === 0 || !isImage
             ? null
             : ReactDOM.createPortal(
@@ -4723,30 +4974,16 @@ window.__ModuleLoader__.load({
           }
           return
         }
+        const listingId = listSeq.current
         setBusy('archive')
         setFailure(null)
         try {
-          const response = await fetch(`${API.files}/archive`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ root: root.id, paths: selected }),
-          })
-          if (!response.ok) {
-            const type = response.headers.get('content-type') ?? ''
-            const payload = type.includes('json') ? await response.json() : null
-            throw new Error(payload?.error ?? `HTTP ${response.status}`)
-          }
-          const blob = await response.blob()
-          const url = URL.createObjectURL(blob)
-          const anchor = document.createElement('a')
-          anchor.href = url
-          anchor.download = `${root.title || 'workspace'}.zip`
-          anchor.click()
-          setTimeout(() => URL.revokeObjectURL(url), 10000)
+          const { ticket, name } = await postJson(`${API.files}/archive/prepare`, { root: root.id, paths: selected }, signal)
+          if (alive.current) browserDownload(`${API.files}/archive?ticket=${encodeURIComponent(ticket)}`, name)
         } catch (error) {
-          if (alive.current) setFailure(failureOf(error, 'archive'))
+          if (alive.current && listingId === listSeq.current && error?.name !== 'AbortError') setFailure(failureOf(error, 'archive'))
         } finally {
-          if (alive.current) setBusy('')
+          if (alive.current && listingId === listSeq.current) setBusy('')
         }
       }
 
@@ -4770,7 +5007,7 @@ window.__ModuleLoader__.load({
                   className: 'yk-input yk-select',
                   value: rootId,
                   'aria-label': t('fWorkspace'),
-                  onChange: (event) => { setRootId(event.target.value); setPath(''); setSelected([]) },
+                  onChange: event => go('', event.target.value),
                 },
                 roots.map((item) => h('option', { key: item.id, value: item.id }, item.title)),
               ),
@@ -4891,7 +5128,7 @@ window.__ModuleLoader__.load({
 
     /* ---------------------------------------------------------------- proxy */
 
-    function ProxyTab({ t }) {
+    function ProxyTab({ t, sources }) {
       const [state, setState] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
       const [flash, show] = useFlash()
@@ -4918,7 +5155,7 @@ window.__ModuleLoader__.load({
       const load = React.useCallback(async () => {
         setBusy('load')
         try {
-          const payload = await getJson(`${API.proxy}/state`, signal)
+          const payload = await sources.read('proxy', signal)
           if (!alive.current) return
           adopt(payload.state)
           setFailure(null)
@@ -5086,7 +5323,10 @@ window.__ModuleLoader__.load({
       const latency = (node) => {
         const result = node.lastTest
         if (result === null || result === undefined) return null
-        if (result.ok === false) return h(Chip, { kind: 'danger' }, result.error ? String(result.error).slice(0, 40) : t('rFail'))
+        if (result.ok === false) {
+          const text = result.error ? String(result.error) : t('rFail')
+          return h(Chip, { kind: 'danger' }, h(StatusText, { text }))
+        }
         const ms = Number(result.ms)
         return h(Chip, { kind: ms < 400 ? 'ok' : 'warn' }, `${ms}ms`)
       }
@@ -5143,7 +5383,7 @@ window.__ModuleLoader__.load({
                   'div',
                   { className: 'yk-cardTools' },
                   nodes.length > 1
-                    ? h('button', { type: 'button', className: 'yk-btn yk-btn-ghost yk-btn-sm', onClick: testAll, disabled: busy !== '' }, busy === 'test-all' ? h(Spinner, { size: 13 }) : null, busy === 'test-all' ? t('pTesting') : t('pTestAll'))
+                    ? h('button', { type: 'button', className: 'yk-btn yk-btn-ghost yk-btn-sm', onClick: testAll, disabled: busy !== '' }, h(ActionLabel, { busy: busy === 'test-all' }, t('pTestAll')))
                     : null,
                   h(RefreshButton, { t, onClick: load, spinning: busy === 'load' }),
                 ),
@@ -5205,8 +5445,7 @@ window.__ModuleLoader__.load({
                                   h(
                                     'button',
                                     { type: 'button', className: 'yk-btn yk-btn-ghost yk-btn-sm', onClick: () => test(node.id), disabled: busy !== '' },
-                                    busy === `test:${node.id}` || busy === 'test-all' ? h(Spinner, { size: 13 }) : null,
-                                    t('pTest'),
+                                    h(ActionLabel, { busy: busy === `test:${node.id}` || busy === 'test-all' }, t('pTest')),
                                   ),
                                   node.active
                                     ? null
@@ -5456,7 +5695,7 @@ window.__ModuleLoader__.load({
 
     /* ---------------------------------------------------------------- github */
 
-    function GithubTab({ t }) {
+    function GithubTab({ t, sources }) {
       const [state, setState] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
       const [busy, setBusy] = React.useState('')
@@ -5467,13 +5706,13 @@ window.__ModuleLoader__.load({
       const [repoFailure, setRepoFailure] = React.useState(null)
       const [confirmClear, setConfirmClear] = React.useState(false)
       const [confirmSigningOff, setConfirmSigningOff] = React.useState(false)
-      const [flash, show] = useFlash()
+      const [flash, show, clearFlash] = useFlash()
       const { signal, alive } = useAbortOnUnmount()
 
       const load = React.useCallback(async () => {
         setBusy('load')
         try {
-          const payload = await getJson(`${API.github}/state`, signal)
+          const payload = await sources.read('github', signal)
           if (!alive.current) return
           setState(payload.state)
           setFailure(null)
@@ -5486,151 +5725,83 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => { load() }, [load])
 
-      const save = async () => {
-        const value = token.trim()
-        if (value === '' || busy !== '') return
-        setBusy('save')
+      // Keep a single operation in flight and clear its old result before retrying.
+      const run = async (name, endpoint, done, headers) => {
+        if (busy !== '') return
+        clearFlash()
+        setBusy(name)
         setFailure(null)
         try {
-          const response = await fetch(`${API.github}/token`, {
+          const payload = await request(`${API.github}/${endpoint}`, {
             method: 'POST',
-            headers: {
-              accept: 'application/json',
-              'content-type': 'application/json',
-              'x-yukari-github-token': value,
-            },
+            headers: { 'content-type': 'application/json', accept: 'application/json', ...headers },
             body: '{}',
-            cache: 'no-store',
+            signal,
           })
-          const payload = await response.json().catch(() => ({}))
-          if (!response.ok) {
-            const error = new Error(payload.error ?? `HTTP ${response.status}`)
-            error.status = response.status
-            throw error
-          }
           if (!payload?.state) throw new Error(t('ghNoState'))
           if (!alive.current) return
           setState(payload.state)
-          setToken('')
-          setReveal(false)
-          setRepoResult(null)
-          setRepoFailure(null)
-          show('save', payload.state.git?.helperInstalled ? t('ghTokenSaved') : t('ghSavedNoHelper'))
+          done(payload.state)
         } catch (error) {
-          if (alive.current) setFailure(failureOf(error, 'save'))
+          if (!alive.current || error?.name === 'AbortError') return
+          if (name === 'clear') setConfirmClear(false)
+          if (name === 'signOff') setConfirmSigningOff(false)
+          setFailure(failureOf(error, name))
         } finally {
           if (alive.current) setBusy('')
         }
       }
 
-      const verify = async () => {
-        setBusy('verify')
-        setFailure(null)
-        try {
-          const payload = await postJson(`${API.github}/verify`, {})
-          if (!payload?.state) throw new Error(t('ghNoState'))
-          if (!alive.current) return
-          setState(payload.state)
-          show('verify', t('ghVerified'))
-        } catch (error) {
-          if (alive.current) setFailure(failureOf(error, 'verify'))
-        } finally {
-          if (alive.current) setBusy('')
-        }
+      const result = (...actions) => {
+        const error = actions.includes(failure?.action) ? failure : null
+        return h(ActionStatus, {
+          busy: actions.includes(busy) && !['clear', 'signOff'].includes(busy),
+          kind: error ? 'error' : 'ok',
+          text: error ? actionError(t, error) : actions.includes(flash?.key) ? flash.text : '',
+        })
       }
 
-      const repair = async () => {
-        setBusy('repair')
-        setFailure(null)
-        try {
-          const payload = await postJson(`${API.github}/install`, {})
-          if (!payload?.state) throw new Error(t('ghNoState'))
-          if (!alive.current) return
-          setState(payload.state)
-          show('repair', t('ghRepaired'))
-        } catch (error) {
-          if (alive.current) setFailure(failureOf(error, 'repair'))
-        } finally {
-          if (alive.current) setBusy('')
-        }
+      const resetAccountFields = () => {
+        setToken('')
+        setReveal(false)
+        setRepoResult(null)
+        setRepoFailure(null)
       }
 
-      const clear = async () => {
-        setBusy('clear')
-        setFailure(null)
-        try {
-          const payload = await postJson(`${API.github}/clear`, {})
-          if (!payload?.state) throw new Error(t('ghNoState'))
-          if (!alive.current) return
-          setState(payload.state)
-          setConfirmClear(false)
-          setToken('')
-          setReveal(false)
-          setRepoResult(null)
-          setRepoFailure(null)
-        } catch (error) {
-          if (alive.current) setFailure(failureOf(error, 'clear'))
-        } finally {
-          if (alive.current) setBusy('')
-        }
+      const save = () => {
+        const value = token.trim()
+        if (value === '') return
+        return run('save', 'token', next => {
+          resetAccountFields()
+          // First connection replaces the form with the new account card.
+          show(state.configured ? 'save' : 'connect', t(next.git?.managed === false ? 'ghSavedAccount' : next.git?.helperInstalled ? 'ghTokenSaved' : 'ghSavedNoHelper'))
+        }, { 'x-yukari-github-token': value })
       }
 
-      const enableSigning = async () => {
-        setBusy('sign')
-        setFailure(null)
-        try {
-          const payload = await postJson(`${API.github}/enable-signing`, {})
-          if (!payload?.state) throw new Error(t('ghNoState'))
-          if (!alive.current) return
-          setState(payload.state)
-          show('sign', payload.state.signing.registered ? t('ghSignReady') : t('ghSignReadyUnregistered'))
-        } catch (error) {
-          if (alive.current) setFailure(failureOf(error, 'save'))
-        } finally {
-          if (alive.current) setBusy('')
-        }
-      }
+      const verify = () => run('verify', 'verify', () => show('verify', t('ghVerified')))
+      const repair = () => run('repair', 'install', () => show('repair', t('ghRepaired')))
+      const clear = () => run('clear', 'clear', () => {
+        setConfirmClear(false)
+        resetAccountFields()
+      })
 
-      const disableSigning = async () => {
-        setBusy('signOff')
-        setFailure(null)
-        try {
-          const payload = await postJson(`${API.github}/disable-signing`, {})
-          if (!payload?.state) throw new Error(t('ghNoState'))
-          if (!alive.current) return
-          setState(payload.state)
-          setConfirmSigningOff(false)
-          show('signOff', t('ghSignOffDone'))
-        } catch (error) {
-          if (alive.current) setFailure(failureOf(error, 'delete'))
-        } finally {
-          if (alive.current) setBusy('')
-        }
-      }
-
-      const markSigningManual = async () => {
-        setBusy('signManual')
-        setFailure(null)
-        try {
-          const payload = await postJson(`${API.github}/signing-manual`, {})
-          if (!payload?.state) throw new Error(t('ghNoState'))
-          if (!alive.current) return
-          setState(payload.state)
-          show('sign', t('ghSignManualDone'))
-        } catch (error) {
-          if (alive.current) setFailure(failureOf(error, 'save'))
-        } finally {
-          if (alive.current) setBusy('')
-        }
-      }
+      const enableSigning = () => run('sign', 'enable-signing', next => {
+        if (next.signing.enabled) show('sign', t(next.signing.registered ? 'ghSignReady' : 'ghSignReadyUnregistered'))
+      })
+      const disableSigning = () => run('signOff', 'disable-signing', () => {
+        setConfirmSigningOff(false)
+        show('signOff', t('ghSignOffDone'))
+      })
+      const markSigningManual = () => run('signManual', 'signing-manual', () => show('signManual', t('ghSignManualDone')))
 
       const checkRepo = async () => {
         const value = repo.trim()
         if (value === '' || busy !== '') return
+        clearFlash()
         setBusy('repo')
         setRepoFailure(null)
         try {
-          const payload = await postJson(`${API.github}/repo`, { repo: value })
+          const payload = await postJson(`${API.github}/repo`, { repo: value }, signal)
           if (!payload?.repo) throw new Error(t('ghNoRepo'))
           if (!alive.current) return
           setRepoResult(payload.repo)
@@ -5660,7 +5831,12 @@ window.__ModuleLoader__.load({
               'aria-label': t('ghTokenLabel'),
               autoComplete: 'off',
               spellCheck: false,
-              onChange: (event) => setToken(event.target.value),
+              disabled: busy === 'save',
+              onChange: event => {
+                setToken(event.target.value)
+                if (flash?.key === 'save') clearFlash()
+                if (failure?.action === 'save') setFailure(null)
+              },
             }),
             h(
               'button',
@@ -5668,16 +5844,14 @@ window.__ModuleLoader__.load({
               h(reveal ? EyeOffIcon : EyeIcon, { width: 14, height: 14 }),
               t(reveal ? 'ghHide' : 'ghShow'),
             ),
-            h(
-              'button',
-              { type: 'button', className: 'yk-btn yk-btn-solid', onClick: save, disabled: busy !== '' || token.trim() === '' },
-              busy === 'save' ? h(Spinner) : null,
-              t('ghSave'),
-            ),
           ),
           h(
             'div',
             { className: 'yk-toolbar' },
+            h('div', { className: 'yk-actionLine' },
+              h('button', { type: 'button', className: 'yk-btn yk-btn-solid', onClick: save, disabled: busy !== '' || token.trim() === '' }, t('ghSave')),
+              result('save'),
+            ),
             h(
               'a',
               { className: 'yk-link', href: 'https://github.com/settings/personal-access-tokens/new', target: '_blank', rel: 'noreferrer noopener' },
@@ -5697,6 +5871,7 @@ window.__ModuleLoader__.load({
       }
 
       const account = state.account
+      const managed = state.git?.managed !== false
       const typeLabel =
         account?.tokenType === 'fine-grained' ? t('ghFineGrained')
           : account?.tokenType === 'classic' ? t('ghClassic')
@@ -5714,8 +5889,7 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         { className: 'yk-body' },
-        h(Failure, { t, name: 'github', error: failure, onRetry: load }),
-        h(FlashNote, { flash, keys: ['save', 'verify', 'repair', 'sign', 'signOff'] }),
+        failure?.action === 'load' ? h(Failure, { t, name: 'github', error: failure, onRetry: load }) : null,
 
         state.configured
           ? h(
@@ -5729,7 +5903,7 @@ window.__ModuleLoader__.load({
                   {
                     title: t('ghAccount'),
                     icon: h(GithubIcon, { width: 16, height: 16 }),
-                    action: h(Chip, { kind: 'ok', dot: true }, t('ghConfigured')),
+                    action: h(Chip, { kind: account?.verifiedAt && !account.expired ? 'ok' : 'warn', dot: true }, t('ghConfigured')),
                   },
                   h(
                     'div',
@@ -5744,13 +5918,9 @@ window.__ModuleLoader__.load({
                   ),
                   h(
                     'div',
-                    { className: 'yk-toolbar' },
-                    h(
-                      'button',
-                      { type: 'button', className: 'yk-btn yk-btn-ghost', onClick: verify, disabled: busy !== '' },
-                      busy === 'verify' ? h(Spinner) : null,
-                      t('ghVerify'),
-                    ),
+                    { className: 'yk-actionLine' },
+                    h('button', { type: 'button', className: 'yk-btn yk-btn-ghost', onClick: verify, disabled: busy !== '' }, t('ghVerify')),
+                    result('verify', 'connect'),
                   ),
                 ),
                 h(
@@ -5758,10 +5928,10 @@ window.__ModuleLoader__.load({
                   {
                     title: t('ghGit'),
                     icon: h(GithubIcon, { width: 16, height: 16 }),
-                    action: h(
+                    action: !managed ? h(Chip, null, t('ghExternal')) : h(
                       Chip,
                       { kind: state.git.helperInstalled ? 'ok' : 'danger', dot: true },
-                      state.git.helperInstalled ? t('ghHelperOn') : t('ghHelperOff'),
+                      flash?.key === 'repair' ? h('span', { role: 'status' }, flash.text) : t(state.git.helperInstalled ? 'ghHelperOn' : 'ghHelperOff'),
                     ),
                   },
                   h(
@@ -5769,25 +5939,21 @@ window.__ModuleLoader__.load({
                     { className: 'yk-rows' },
                     h(Row, { label: t('ghGitVersion'), value: state.git.version ?? '—', mono: true }),
                     h(Row, { label: t('ghTokenFile'), value: state.git.tokenFile ?? '—', mono: true, clamp: true }),
-                    h(Row, { label: 'include.path', value: state.git.includePath ?? '—', mono: true, clamp: true }),
+                    state.git.includePath ? h(Row, { label: 'include.path', value: state.git.includePath, mono: true, clamp: true }) : null,
                   ),
-                  state.git.error ? h(Banner, { kind: 'error', text: state.git.error }) : null,
-                  !state.git.helperInstalled
+                  !managed ? h('p', { className: 'yk-cardText' }, t('ghAccountOnly')) : state.git.error ? h(Banner, { kind: 'error', text: state.git.error }) : null,
+                  managed && !state.git.helperInstalled
                     ? h(
                         'div',
-                        { className: 'yk-toolbar' },
-                        h(
-                          'button',
-                          { type: 'button', className: 'yk-btn', onClick: repair, disabled: busy !== '' },
-                          busy === 'repair' ? h(Spinner) : null,
-                          t('ghRepair'),
-                        ),
+                        { className: 'yk-actionLine' },
+                        h('button', { type: 'button', className: 'yk-btn', onClick: repair, disabled: busy !== '' }, t('ghRepair')),
+                        result('repair'),
                       )
                     : null,
                 ),
               ),
               warnings.length > 0 ? warnings : null,
-              h(
+              !managed || state.signing?.managed === false ? null : h(
                 Card,
                 {
                   title: t('ghSign'),
@@ -5801,13 +5967,9 @@ window.__ModuleLoader__.load({
                 state.signing.publicKey === null
                   ? h(
                       'div',
-                      { className: 'yk-toolbar' },
-                      h(
-                        'button',
-                        { type: 'button', className: 'yk-btn yk-btn-solid', onClick: enableSigning, disabled: busy !== '' },
-                        busy === 'sign' ? h(Spinner) : null,
-                        t('ghSignEnable'),
-                      ),
+                      { className: 'yk-actionLine' },
+                      h('button', { type: 'button', className: 'yk-btn yk-btn-solid', onClick: enableSigning, disabled: busy !== '' }, t('ghSignEnable')),
+                      result('sign', 'signOff'),
                     )
                   : h(
                       React.Fragment,
@@ -5824,7 +5986,7 @@ window.__ModuleLoader__.load({
                             kind: state.signing.registered ? 'ok' : 'warn',
                             text: state.signing.registered
                               ? (state.signing.manual ? t('ghSignRegisteredManual') : t('ghSignRegisteredYes'))
-                              : t('ghSignRegisteredNo'),
+                              : t(state.signing.error ? 'ghSignRegisteredNo' : 'ghSignVerify'),
                           }],
                         }),
                         state.git.identity?.email
@@ -5864,13 +6026,11 @@ window.__ModuleLoader__.load({
                               h(
                                 'button',
                                 { type: 'button', className: 'yk-btn', onClick: markSigningManual, disabled: busy !== '' },
-                                busy === 'signManual' ? h(Spinner) : null,
                                 t('ghSignAdded'),
                               ),
                               h(
                                 'button',
                                 { type: 'button', className: 'yk-btn yk-btn-ghost', onClick: enableSigning, disabled: busy !== '' },
-                                busy === 'sign' ? h(Spinner) : null,
                                 t('ghSignRetry'),
                               ),
                             ),
@@ -5878,18 +6038,17 @@ window.__ModuleLoader__.load({
                           ),
                       h(
                         'div',
-                        { className: 'yk-toolbar' },
+                        { className: 'yk-actionLine' },
                         // 密钥已在账号上、只是本机配置没生效时，这里给一次重试；未登记的
                         // 情况由上面的「重新登记」负责，不再放第二个同样的按钮。
                         !state.signing.enabled && state.signing.registered
                           ? h(
                               'button',
                               { type: 'button', className: 'yk-btn yk-btn-solid', onClick: enableSigning, disabled: busy !== '' },
-                              busy === 'sign' ? h(Spinner) : null,
                               t('ghSignEnable'),
                             )
                           : null,
-                        h('span', { className: 'yk-grow' }),
+                        result('sign', 'signManual', 'signOff'),
                         confirmSigningOff
                           ? null
                           : h(
@@ -5923,6 +6082,7 @@ window.__ModuleLoader__.load({
                   h('input', {
                     className: 'yk-input yk-mono yk-fill',
                     value: repo,
+                    disabled: busy === 'repo',
                     placeholder: t('ghRepoPlaceholder'),
                     'aria-label': t('ghRepoPlaceholder'),
                     spellCheck: false,
@@ -5935,8 +6095,7 @@ window.__ModuleLoader__.load({
                   h(
                     'button',
                     { type: 'button', className: 'yk-btn', onClick: checkRepo, disabled: busy !== '' || repo.trim() === '' },
-                    busy === 'repo' ? h(Spinner) : null,
-                    t('ghCheck'),
+                    h(ActionLabel, { busy: busy === 'repo' }, t('ghCheck')),
                   ),
                 ),
                 repoFailure ? h(Banner, { kind: 'error', text: repoFailure.message }) : null,
@@ -5973,7 +6132,7 @@ window.__ModuleLoader__.load({
                   : null,
                 h('div', { className: 'yk-foot' }, t('ghRepoCheckHint')),
               ),
-              h(Disclosure, { title: t('ghReplace') }, h('div', { className: 'yk-form' }, tokenFields(false))),
+              h(Disclosure, { title: t('ghReplace') }, h('div', { className: 'yk-stack' }, tokenFields(false))),
               h(
                 Card,
                 {
@@ -5983,8 +6142,8 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'yk-foot' }, t('ghClearHint')),
                 h(
                   'div',
-                  { className: 'yk-toolbar' },
-                  h('span', { className: 'yk-grow' }),
+                  { className: 'yk-actionLine' },
+                  result('clear'),
                   confirmClear
                     ? null
                     : h(
@@ -6013,6 +6172,7 @@ window.__ModuleLoader__.load({
                 icon: h(GithubIcon, { width: 16, height: 16 }),
                 action: h(Chip, { kind: 'warn', dot: true }, t('ghUnconfigured')),
               },
+              !managed ? h('p', { className: 'yk-cardText' }, t('ghAccountOnly')) : null,
               tokenFields(true),
             ),
       )
@@ -6020,11 +6180,11 @@ window.__ModuleLoader__.load({
 
     /* ----------------------------------------------------------------- rules */
 
-    function RulesTab({ t }) {
+    function RulesTab({ t, sources }) {
       const [config, setConfig] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
       const [busy, setBusy] = React.useState('')
-      const [flash, show] = useFlash()
+      const [flash, show, clearFlash] = useFlash()
       const [probe, setProbe] = React.useState(null)
       const [globalDoc, setGlobalDoc] = React.useState(null)
       const [workspaceId, setWorkspaceId] = React.useState('')
@@ -6038,7 +6198,7 @@ window.__ModuleLoader__.load({
       const load = React.useCallback(async (targetId) => {
         setBusy('load')
         try {
-          const payload = await getJson(`${API.rules}/config`, signal)
+          const payload = await sources.read('rules', signal)
           if (!alive.current) return
           const ids = (payload.workspaces ?? []).map((workspace) => workspace.id)
           const id = typeof targetId === 'string' && ids.includes(targetId) ? targetId : ids[0] ?? ''
@@ -6075,6 +6235,8 @@ window.__ModuleLoader__.load({
       }
 
       const run = async (name, operation) => {
+        clearFlash()
+        if (name === 'probe') setProbe(null)
         setBusy(name)
         setFailure(null)
         try {
@@ -6221,8 +6383,7 @@ window.__ModuleLoader__.load({
             h(
               'button',
               { type: 'button', className: 'yk-btn yk-btn-solid', onClick: () => saveDoc(scope), disabled: disabled || !dirty },
-              busy === `save-${scope}` ? h(Spinner) : null,
-              flashed(flash, `save-${scope}`, t('save')),
+              h(ActionLabel, { busy: busy === `save-${scope}` }, t('save')),
             ),
             h('button', { type: 'button', className: 'yk-btn yk-btn-ghost', onClick: () => importDoc(scope), disabled }, t('kImport')),
             h('span', { className: 'yk-grow' }),
@@ -6254,9 +6415,9 @@ window.__ModuleLoader__.load({
             : null,
           h(
             'div',
-            { key: 'note', className: 'yk-foot' },
-            h(FlashNote, { flash, keys: [`import-${scope}`, `clear-${scope}`] }),
+            { key: 'note', className: 'yk-actionLine' },
             h('span', { className: 'yk-cardNote' }, dirty ? t('kUnsaved') : fill(t('kChars'), { n: doc.draft.length })),
+            h(FlashNote, { flash, keys: [`save-${scope}`, `import-${scope}`, `clear-${scope}`] }),
           ),
         ]
       }
@@ -6269,21 +6430,6 @@ window.__ModuleLoader__.load({
           dirty ? t('kUnsaved') : fill(t('kChars'), { n: (doc?.draft ?? '').length }),
         )
       }
-
-      const probeNote =
-        probe === null
-          ? null
-          : h(
-              'div',
-              { className: 'yk-foot' },
-              probe.ok === true
-                ? `${probe.hasHead && probe.hasAnchor ? t('kProbeOk') : t('kProbeMiss')} · ${probe.sessionId ?? '?'} · ${formatBytes(
-                    (probe.bytes?.head ?? 0) + (probe.bytes?.anchor ?? 0),
-                  )}`
-                : probe.reason === 'no-session' || probe.reason === 'not-live'
-                  ? t('kProbeNone')
-                  : fill(t('kProbeFail'), { reason: probe.reason ?? 'unknown' }),
-            )
 
       const statsNote = h(
         'div',
@@ -6339,7 +6485,7 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         { className: 'yk-body' },
-        h(Failure, { t, name: 'rules', error: failure, onRetry: () => load(workspaceId) }),
+        failure?.action === 'probe' ? null : h(Failure, { t, name: 'rules', error: failure, onRetry: () => load(workspaceId) }),
         // 注册表不可用时注入侧会退回进程目录：不说明，用户会以为看到的就是注入的那一份。
         config?.workspacesDegraded
           ? h(Banner, { kind: 'warn', text: fill(t('kDegraded'), { reason: String(config.workspacesDegraded.message ?? config.workspacesDegraded.reason ?? '') }) })
@@ -6360,14 +6506,12 @@ window.__ModuleLoader__.load({
             'div',
             { className: 'yk-toggleRow' },
             settingsChips,
-            h('span', { className: 'yk-grow' }),
-            h(
-              'button',
-              { type: 'button', className: 'yk-btn yk-btn-ghost yk-btn-sm', onClick: runProbe, disabled },
-              busy === 'probe' ? h(Spinner, { size: 13 }) : t('kProbe'),
-            ),
+            h(ProbeAction, {
+              t, label: t('kProbe'), onClick: runProbe, disabled, busy: busy === 'probe',
+              probe, anchor: settings.tailAnchor, error: failure?.action === 'probe' ? failure : null,
+              unavailable: reason => reason === 'no-session' || reason === 'not-live' ? t('kProbeNone') : fill(t('kProbeFail'), { reason }),
+            }),
           ),
-          probeNote,
           h(Disclosure, { title: t('kDetails') }, statsNote, h('div', { className: 'yk-foot' }, t('kPrecedence')), h('div', { className: 'yk-foot' }, t('kAgentsNote'))),
         ),
         h(
@@ -6412,11 +6556,11 @@ window.__ModuleLoader__.load({
 
     /* ---------------------------------------------------------------- purge */
 
-    function PurgeTab({ t }) {
+    function PurgeTab({ t, sources }) {
       const [config, setConfig] = React.useState(null)
       const [prompt, setPrompt] = React.useState('')
       const [busy, setBusy] = React.useState('')
-      const [flash, show] = useFlash()
+      const [flash, show, clearFlash] = useFlash()
       const [failure, setFailure] = React.useState(null)
       const [confirmReset, setConfirmReset] = React.useState(false)
       const [probe, setProbe] = React.useState(null)
@@ -6425,7 +6569,7 @@ window.__ModuleLoader__.load({
       const load = React.useCallback(async () => {
         setBusy('load')
         try {
-          const payload = await getJson(`${API.purge}/config`, signal)
+          const payload = await sources.read('purge', signal)
           if (!alive.current) return
           setConfig(payload)
           setPrompt(payload.prompt ?? '')
@@ -6444,6 +6588,8 @@ window.__ModuleLoader__.load({
       if (failure?.off) return h('div', { className: 'yk-body' }, h(OffState, { t, name: 'purge' }))
 
       const run = async (name, operation) => {
+        clearFlash()
+        if (name === 'probe') setProbe(null)
         setBusy(name)
         setFailure(null)
         try {
@@ -6460,6 +6606,7 @@ window.__ModuleLoader__.load({
         run('save', async () => {
           await postJson(`${API.purge}/config`, { prompt })
           setConfig((current) => ({ ...current, prompt, isCustom: true }))
+          setProbe(null)
           show('save', t('saved'))
         })
 
@@ -6468,6 +6615,7 @@ window.__ModuleLoader__.load({
           const payload = await postJson(`${API.purge}/reset`, {})
           setConfig(payload)
           setPrompt(payload.prompt ?? '')
+          setProbe(null)
           show('reset', t('gResetDone'))
         })
 
@@ -6510,23 +6658,12 @@ window.__ModuleLoader__.load({
             label,
           ),
         ),
-        h('span', { className: 'yk-grow' }),
-        h(
-          'button',
-          { type: 'button', className: 'yk-btn yk-btn-ghost yk-btn-sm', onClick: runProbe, disabled: busy !== '' },
-          busy === 'probe' ? h(Spinner, { size: 13 }) : t('gProbe'),
-        ),
+        h(ProbeAction, {
+          t, label: t('gProbe'), onClick: runProbe, disabled: busy !== '', busy: busy === 'probe',
+          probe, anchor: switches.anchor, error: failure?.action === 'probe' ? failure : null,
+          unavailable: reason => fill(t('gProbeFail'), { reason }),
+        }),
       )
-      const probeNote =
-        probe === null
-          ? null
-          : h(
-              'div',
-              { className: 'yk-foot' },
-              probe.ok === true
-                ? `${probe.hasInject && probe.hasAnchor ? t('gProbeOk') : t('gProbeMiss')} · ${probe.sessionId ?? '?'}`
-                : fill(t('gProbeFail'), { reason: probe.reason ?? 'unknown' }),
-            )
       const statsNote = h(
         'div',
         { className: 'yk-foot' },
@@ -6540,7 +6677,7 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         { className: 'yk-body' },
-        h(Failure, { t, name: 'purge', error: failure, onRetry: load }),
+        failure?.action === 'probe' ? null : h(Failure, { t, name: 'purge', error: failure, onRetry: load }),
         config === null && busy === 'load' ? h(Loading, { text: t('loading') }) : null,
         config !== null
           ? h(
@@ -6557,7 +6694,6 @@ window.__ModuleLoader__.load({
                 ),
               },
               capabilityRow,
-              probeNote,
               statsNote,
               h(
                 'div',
@@ -6576,10 +6712,11 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 { className: 'yk-toolbar' },
-                h('button', { type: 'button', className: 'yk-btn yk-btn-solid', onClick: save, disabled: busy !== '' || (!dirty && flash?.key !== 'save') }, busy === 'save' ? h(Spinner) : null, flashed(flash, 'save', t('gSave'))),
-                h(CopyButton, { text: prompt, label: t('copy'), t }),
-                h(FlashNote, { flash, keys: ['reset'] }),
-                h('span', { className: 'yk-grow' }),
+                h('div', { className: 'yk-actionLine' },
+                  h('button', { type: 'button', className: 'yk-btn yk-btn-solid', onClick: save, disabled: busy !== '' || !dirty }, h(ActionLabel, { busy: busy === 'save' }, t('gSave'))),
+                  h(CopyButton, { text: prompt, label: t('copy'), t }),
+                  h(FlashNote, { flash, keys: ['save', 'reset'] }),
+                ),
                 confirmReset
                   ? h(
                       React.Fragment,
@@ -6598,10 +6735,10 @@ window.__ModuleLoader__.load({
 
     /* --------------------------------------------------------------- runtime */
 
-    function RuntimeTab({ t, onRestart }) {
+    function RuntimeTab({ t, sources, onRestart }) {
       const [snap, setSnap] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
-      const [flash, show] = useFlash()
+      const [flash, show, clearFlash] = useFlash()
       const [busy, setBusy] = React.useState('')
       const [confirmRestart, setConfirmRestart] = React.useState(false)
       const [picking, setPicking] = React.useState(false)
@@ -6610,7 +6747,7 @@ window.__ModuleLoader__.load({
 
       const load = React.useCallback(async () => {
         try {
-          const payload = await getJson(`${API.runtime}/state`, signal)
+          const payload = await sources.read('runtime', signal)
           if (!alive.current) return
           setSnap(payload.state)
           setFailure(null)
@@ -6626,6 +6763,7 @@ window.__ModuleLoader__.load({
       if (failure?.off) return h('div', { className: 'yk-body' }, h(OffState, { t, name: 'runtime' }))
 
       const run = async (name, operation) => {
+        clearFlash()
         setBusy(name)
         setFailure(null)
         try {
@@ -6672,6 +6810,7 @@ window.__ModuleLoader__.load({
       const missed = previous !== null && (previous.missed ?? (previous.applied === false && previous.to !== (disk?.version ?? null)))
       const strategy = snap?.restart?.strategy === 'execve' ? t('rExecve') : snap?.restart?.strategy === 'command' ? t('rCommand') : t('rExit')
       const disabled = busy !== ''
+      const checkError = failure?.action === 'check' ? failure : null
 
       return h(
         'div',
@@ -6688,27 +6827,29 @@ window.__ModuleLoader__.load({
                 h(
                   'div',
                   { className: 'yk-heroSub' },
-                  !updateSupported || !restartSupported
-                    ? t('rDshUnsupported')
-                    : missed
-                      ? fill(t('rUpgradeMissed'), { version: previous.to, current: runtime?.version ?? '?' })
-                      : disk?.stale
-                        ? t('rNeedsRestart')
-                        : feed?.available
-                          ? fill(t('rUpdateReady'), { version: feed.latest })
-                          : feed?.checkedAt
-                            ? fill(t('rUpToDate'), { channel: runtime?.channel ?? '' })
-                            : t('rNotChecked'),
+                  checkError || flash?.key === 'update'
+                    ? h(ActionStatus, { kind: checkError ? 'error' : 'ok', text: checkError ? actionError(t, checkError) : flash.text })
+                    : !updateSupported || !restartSupported
+                      ? t(snap?.restart?.missingCommand && updateSupported ? 'host_restart-command-required' : 'rDshUnsupported')
+                      : missed
+                        ? fill(t('rUpgradeMissed'), { version: previous.to, current: runtime?.version ?? '?' })
+                        : disk?.stale
+                          ? t('rNeedsRestart')
+                          : feed?.available
+                            ? fill(t('rUpdateReady'), { version: feed.latest })
+                            : feed?.checkedAt
+                              ? fill(t('rUpToDate'), { channel: runtime?.channel ?? '' })
+                              : t('rNotChecked'),
                 ),
               ),
               h(
                 'div',
                 { className: 'yk-heroActions' },
-                h(FlashNote, { flash, keys: ['update'] }),
                 updateSupported
                   ? feed?.available
                     ? h('button', { type: 'button', className: 'yk-btn yk-btn-solid', onClick: () => update(undefined), disabled }, busy === 'update' ? h(Spinner) : h(DownloadIcon), busy === 'update' ? t('rUpdating') : fill(t('rUpdateTo'), { version: feed.latest }))
-                    : h('button', { type: 'button', className: 'yk-btn', onClick: check, disabled }, busy === 'check' ? h(Spinner) : flash?.key === 'check' ? null : h(RefreshIcon), busy === 'check' ? t('rChecking') : flashed(flash, 'check', t('rCheck')))
+                    : h('button', { type: 'button', className: 'yk-btn', onClick: check, disabled, 'aria-label': t('rCheck'), title: busy === 'check' ? t('rChecking') : undefined },
+                        h(ActionLabel, { busy: busy === 'check', done: flash?.key === 'check' ? flash.text : '' }, h(RefreshIcon), t('rCheck')))
                   : null,
                 restartSupported
                   ? h(
@@ -6740,7 +6881,7 @@ window.__ModuleLoader__.load({
             })
           : null,
 
-        h(Failure, { t, name: 'runtime', error: failure, onRetry: load }),
+        checkError ? null : h(Failure, { t, name: 'runtime', error: failure, onRetry: load }),
         snap === null && failure === null ? h(Loading, { text: t('loading') }) : null,
 
         snap !== null ? h('div', { className: 'yk-grid' },
@@ -6789,46 +6930,6 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /* ----------------------------------------------------------------- presets */
-
-    /** One preset row's source tag. */
-    const PRESET_SOURCE_LABEL = {
-      store: 'pSourceStore',
-      declared: 'pSourceDeclared',
-      builtin: 'pSourceBuiltin',
-      runtime: 'pSourceRuntime',
-    }
-
-    /** Group heading and hint for each source, in reading order. */
-    const PRESET_GROUPS = [
-      ['store', 'pMine', 'pMineHint'],
-      ['declared', 'pDeclared', 'pDeclaredHint'],
-      ['builtin', 'pBuiltin', 'pBuiltinHint'],
-      ['runtime', 'pRuntimeGroup', 'pRuntimeHint'],
-    ]
-
-    /** A copy id that is both valid and unused. */
-    function copyPresetId(from, taken) {
-      const base = `${from === '' || from === undefined ? 'preset' : from}-copy`
-      if (!taken.has(base)) return base
-      for (let index = 2; index < 100; index += 1) {
-        const candidate = `${base}-${index}`
-        if (!taken.has(candidate)) return candidate
-      }
-      return `${base}-${Date.now().toString(36)}`
-    }
-
-    /** Whether a row's disable flag is a `!!js` condition the panel must not flip. */
-    const rowCondition = (row) =>
-      row !== null && typeof row === 'object' && row.disabled !== null && typeof row.disabled === 'object' && typeof row.disabled.__jsExpr === 'string'
-        ? row.disabled.__jsExpr
-        : null
-
-    /** Rows an import picker can offer: the top level of one composition. */
-    function importableRows(plugins) {
-      return (plugins ?? []).filter((row) => row !== null && typeof row === 'object' && typeof row.name === 'string')
-    }
-
     /* ---------------------------------------------------------------- skills */
 
     /** 一个技能为什么不会被加载 → 面板文案键。 */
@@ -6842,9 +6943,11 @@ window.__ModuleLoader__.load({
       unreadable: 'skProblemUnreadable',
     }
 
-    /** 下载地址：目录型回 zip，单文件型回 .md。 */
-    const skillDownload = (item) =>
-      `${API.skills}/download?key=${encodeURIComponent(item.key)}&form=${encodeURIComponent(item.form)}`
+    const skillIdentity = ({ key, form, state, revision }) => ({ key, form, state, revision })
+    const skillQuery = item => Object.entries(skillIdentity(item))
+      .filter(([, value]) => value !== undefined)
+      .map(([key, value]) => key + '=' + encodeURIComponent(value)).join('&')
+    const skillDownload = item => `${API.skills}/download?${skillQuery(item)}`
 
     /**
      * 本地技能库：列表、上传、编辑、下载、启停与删除。
@@ -6852,7 +6955,7 @@ window.__ModuleLoader__.load({
      * 技能本身由宿主发现：`$DSH_HOME/skills` 是 user-dsh 根，改动由监听器送进
      * 下一次模型步，所以这里没有「重启后生效」这一步，页面也只说文件写了什么。
      */
-    function SkillsTab({ t }) {
+    function SkillsTab({ t, sources }) {
       const [payload, setPayload] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
       const [busy, setBusy] = React.useState('')
@@ -6868,7 +6971,7 @@ window.__ModuleLoader__.load({
       const load = React.useCallback(async (quiet = false) => {
         if (!quiet) setBusy('load')
         try {
-          const next = await getJson(`${API.skills}/state`, signal)
+          const next = await sources.read('skills', signal)
           if (!alive.current) return
           setPayload(next)
           setFailure(null)
@@ -6904,7 +7007,7 @@ window.__ModuleLoader__.load({
       const toggle = (item) => {
         const off = item.state === 'enabled'
         return run(off ? 'disable' : 'enable', async () => {
-          await postJson(`${API.skills}/${off ? 'disable' : 'enable'}`, { key: item.key, form: item.form })
+          await postJson(`${API.skills}/${off ? 'disable' : 'enable'}`, skillIdentity(item))
           if (!alive.current) return
           show(off ? 'disable' : 'enable', fill(t(off ? 'skDisabledDone' : 'skEnabledDone'), { name: item.name }))
           await load(true)
@@ -6913,7 +7016,7 @@ window.__ModuleLoader__.load({
 
       const remove = (item) =>
         run('delete', async () => {
-          await postJson(`${API.skills}/delete`, { key: item.key, form: item.form })
+          await postJson(`${API.skills}/delete`, skillIdentity(item))
           if (!alive.current) return
           show('delete', fill(t('skDeleted'), { name: item.name }))
           await load(true)
@@ -6936,7 +7039,7 @@ window.__ModuleLoader__.load({
       const openEditor = async (item) => {
         setBusy('open')
         try {
-          const next = await getJson(`${API.skills}/skill?key=${encodeURIComponent(item.key)}&form=${encodeURIComponent(item.form)}`, signal)
+          const next = await getJson(`${API.skills}/skill?${skillQuery(item)}`, signal)
           if (!alive.current) return
           setEditor({ ...next.item, text: next.text, draft: next.text, truncated: next.truncated === true })
           setFailure(null)
@@ -6949,7 +7052,7 @@ window.__ModuleLoader__.load({
 
       const saveEditor = () =>
         run('save', async () => {
-          const result = await postJson(`${API.skills}/save`, { key: editor.key, form: editor.form, text: editor.draft })
+          const result = await postJson(`${API.skills}/save`, { ...skillIdentity(editor), text: editor.draft })
           if (!alive.current) return
           setNotes(result.notes ?? [])
           setEditor(null)
@@ -6973,6 +7076,7 @@ window.__ModuleLoader__.load({
             value: editor.draft,
             spellCheck: false,
             'aria-label': t('skEditorTitle'),
+              readOnly: editor.truncated,
             disabled: busy === 'save',
             onChange: (event) => setEditor((current) => (current === null ? null : { ...current, draft: event.target.value })),
           }),
@@ -6987,7 +7091,7 @@ window.__ModuleLoader__.load({
               {
                 type: 'button',
                 className: 'yk-btn yk-btn-solid',
-                disabled: busy !== '' || editor.draft === editor.text,
+                disabled: busy !== '' || editor.truncated || editor.draft === editor.text,
                 onClick: saveEditor,
               },
               busy === 'save' ? h(Spinner) : null,
@@ -7009,11 +7113,11 @@ window.__ModuleLoader__.load({
       )
 
       const renderItem = (item) => {
-        const asking = confirming === `${item.form}:${item.key}`
+        const asking = confirming === `${item.state}:${item.form}:${item.key}`
         const problem = item.problem === null ? '' : t(SKILL_PROBLEM_LABEL[item.problem] ?? 'skProblemOther')
         return h(
           'div',
-          { className: 'yk-itemWrap', key: `${item.form}:${item.key}` },
+          { className: 'yk-itemWrap', key: `${item.state}:${item.form}:${item.key}` },
           h(
             'div',
             { className: 'yk-item' },
@@ -7072,7 +7176,7 @@ window.__ModuleLoader__.load({
                         type: 'button',
                         className: 'yk-btn yk-btn-ghost yk-btn-sm yk-dangerHover',
                         disabled: busy !== '',
-                        onClick: () => setConfirming(`${item.form}:${item.key}`),
+                        onClick: () => setConfirming(`${item.state}:${item.form}:${item.key}`),
                       },
                       t('skDelete'),
                     ),
@@ -7138,7 +7242,47 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function PresetsTab({ t }) {
+    /* ----------------------------------------------------------------- presets */
+
+    /** One preset row's source tag. */
+    const PRESET_SOURCE_LABEL = {
+      store: 'pSourceStore',
+      declared: 'pSourceDeclared',
+      builtin: 'pSourceBuiltin',
+      runtime: 'pSourceRuntime',
+    }
+
+    /** Group heading and hint for each source, in reading order. */
+    const PRESET_GROUPS = [
+      ['store', 'pMine', 'pMineHint'],
+      ['declared', 'pDeclared', 'pDeclaredHint'],
+      ['builtin', 'pBuiltin', 'pBuiltinHint'],
+      ['runtime', 'pRuntimeGroup', 'pRuntimeHint'],
+    ]
+
+    /** A copy id that is both valid and unused. */
+    function copyPresetId(from, taken) {
+      const base = `${from === '' || from === undefined ? 'preset' : from}-copy`
+      if (!taken.has(base)) return base
+      for (let index = 2; index < 100; index += 1) {
+        const candidate = `${base}-${index}`
+        if (!taken.has(candidate)) return candidate
+      }
+      return `${base}-${Date.now().toString(36)}`
+    }
+
+    /** Whether a row's disable flag is a `!!js` condition the panel must not flip. */
+    const rowCondition = (row) =>
+      row !== null && typeof row === 'object' && row.disabled !== null && typeof row.disabled === 'object' && typeof row.disabled.__jsExpr === 'string'
+        ? row.disabled.__jsExpr
+        : null
+
+    /** Rows an import picker can offer: the top level of one composition. */
+    function importableRows(plugins) {
+      return (plugins ?? []).filter((row) => row !== null && typeof row === 'object' && typeof row.name === 'string')
+    }
+
+    function PresetsTab({ t, sources }) {
       const [state, setState] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
       const [busy, setBusy] = React.useState('')
@@ -7158,7 +7302,7 @@ window.__ModuleLoader__.load({
       const load = React.useCallback(async () => {
         setBusy('load')
         try {
-          const payload = await getJson(`${API.presets}/state`, signal)
+          const payload = await sources.read('presets', signal)
           if (!alive.current) return
           setState(payload)
           setFailure(null)
@@ -7908,6 +8052,10 @@ window.__ModuleLoader__.load({
     /* ----------------------------------------------------------------- shell */
 
     const TABS = ['overview', 'chats', 'sites', 'files', 'rules', 'skills', 'presets', 'proxy', 'github', 'browser', 'purge', 'runtime']
+    const TAB_VIEW = {
+      overview: OverviewTab, chats: ChatsTab, sites: SitesTab, files: FilesTab, rules: RulesTab, skills: SkillsTab,
+      presets: PresetsTab, proxy: ProxyTab, github: GithubTab, browser: BrowserTab, purge: PurgeTab, runtime: RuntimeTab,
+    }
     const TAB_STORAGE_KEY = 'yukari-dsh-plugin:tab'
     const TAB_LABEL = { overview: 'tabOverview', chats: 'tabChats', sites: 'tabSites', files: 'tabFiles', rules: 'tabRules', skills: 'tabSkills', presets: 'tabPresets', proxy: 'tabProxy', github: 'tabGithub', browser: 'compBrowser', purge: 'tabPurge', runtime: 'tabRuntime' }
     const TAB_ICON = { overview: OverviewIcon, chats: ChatIcon, sites: SitesIcon, files: FolderIcon, rules: RulesIcon, skills: SkillIcon, presets: PresetsIcon, proxy: RouteIcon, github: GithubIcon, browser: GlobeIcon, purge: PurgeIcon, runtime: PowerIcon }
@@ -8085,7 +8233,9 @@ window.__ModuleLoader__.load({
 
     function YukariPanel({ t, ui }) {
       const [tab, setTab] = React.useState(readStoredTab)
-      const [overview, setOverview] = React.useState(null)
+      const [sources] = React.useState(createPanelSources)
+      // undefined means the host has not answered yet. null enables the legacy fallback.
+      const [overview, setOverview] = React.useState(undefined)
       // 重启意图落盘：更新会重载客户端模块，面板整体重建一次，内存里的状态留不住。
       const [restarting, setRestarting] = React.useState(readRestart)
       // 落盘的意图还没跟当前进程核对过。核对之前不显示等待界面：安装新版本会先
@@ -8102,7 +8252,7 @@ window.__ModuleLoader__.load({
       const loadOverview = React.useCallback(async () => {
         try {
           const payload = await getJson(API.overview)
-          setOverview(payload.overview)
+          setOverview(payload.overview ?? null)
           return payload.overview
         } catch {
           setOverview(null)
@@ -8132,6 +8282,8 @@ window.__ModuleLoader__.load({
       const components = overview?.components ?? null
       const tabs = TABS.filter((key) => key === 'overview' || components === null || Boolean(components[key]))
       const current = tabs.includes(tab) ? tab : 'overview'
+      // The stored tab may have been disabled since the previous visit.
+      const isMounted = key => key === current || visited.includes(key)
 
       /* The tab strip is wider than the panel: the wheel and a left-button drag
          scroll it sideways, and the fade masks only show on the side that still
@@ -8261,30 +8413,10 @@ window.__ModuleLoader__.load({
       }
 
       /** 一个标签页的内容；由外层 map 负责挂载与隐藏。 */
-      const renderTab = (key) =>
-        key === 'overview'
-          ? h(OverviewTab, { t, components, onGo: select })
-          : key === 'chats'
-            ? h(ChatsTab, { t, ui, active: current === 'chats' })
-            : key === 'sites'
-              ? h(SitesTab, { t })
-              : key === 'files'
-                ? h(FilesTab, { t })
-                : key === 'rules'
-                  ? h(RulesTab, { t })
-                  : key === 'skills'
-                    ? h(SkillsTab, { t })
-                    : key === 'presets'
-                    ? h(PresetsTab, { t })
-                    : key === 'proxy'
-                      ? h(ProxyTab, { t })
-                      : key === 'github'
-                        ? h(GithubTab, { t })
-                        : key === 'browser'
-                          ? h(BrowserTab, { t })
-                          : key === 'purge'
-                            ? h(PurgeTab, { t })
-                            : h(RuntimeTab, { t, onRestart })
+      const renderTab = key => h(TAB_VIEW[key], {
+        t, ui, sources, active: current === key, components, ready: overview !== undefined,
+        onGo: select, onRestart,
+      })
 
       /* Keep the active tab inside the visible strip (click, keyboard or restore). */
       React.useEffect(() => {
@@ -8309,7 +8441,7 @@ window.__ModuleLoader__.load({
             { className: 'yk-headBrand' },
             h('div', { className: 'yk-headLogo' }, h(PanelIcon, { size: 40, active: true })),
             h('h1', { className: 'yk-title' }, t('title')),
-            overview !== null ? h(Chip, { kind: 'accent' }, `v${overview.version}`) : null,
+            overview ? h(Chip, { kind: 'accent' }, `v${overview.version}`) : null,
           ),
           h(UpdateControl, { t, components, onRestart, onFailure: setUpdateError }),
         ),
@@ -8349,7 +8481,7 @@ window.__ModuleLoader__.load({
                 'data-tab': key,
                 'aria-selected': key === current ? 'true' : 'false',
                 // 只有访问过的标签页才真的挂载了对应面板。
-                'aria-controls': visited.includes(key) ? `yukari-panel-${key}` : undefined,
+                'aria-controls': isMounted(key) ? `yukari-panel-${key}` : undefined,
                 tabIndex: key === current ? 0 : -1,
                 onClick: () => select(key),
               },
@@ -8367,7 +8499,7 @@ window.__ModuleLoader__.load({
                 : h(Loading, { text: t('loading') }),
             )
           : tabs
-            .filter((key) => visited.includes(key))
+            .filter(isMounted)
             .map((key) =>
               h(
                 'div',
@@ -8448,12 +8580,6 @@ window.__ModuleLoader__.load({
       })
     }
 
-    /* --------------------------------------------------------------- rewind */
-
-    /**
-     * 回撤自己的样式。对话页不加载面板，所以这组规则在安装时注入 `<head>`。
-     * Tooltip 使用宿主组件，按钮尺寸与悬停状态逐字对齐消息操作行。
-     */
     const REWIND_STYLES = `
 .yk-rewind { display: inline-flex; align-items: center; }
 .yk-rewindBtn { appearance: none; width: calc(28px + var(--dsh-content-font-delta, 0px)); height: calc(28px + var(--dsh-content-font-delta, 0px)); border-radius: var(--dsw-radius-sm); color: var(--dsw-alias-label-tertiary); cursor: pointer; background: none; border: none; justify-content: center; align-items: center; padding: 6px; display: inline-flex; }
@@ -8465,7 +8591,10 @@ window.__ModuleLoader__.load({
 .yk-rewindTitle { font-size: 14px; font-weight: 600; color: var(--dsw-alias-label-primary); }
 .yk-rewindHint { font-size: 12px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .yk-rewindError { color: var(--dsw-alias-state-error-primary); }
-.yk-rewindActions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 4px; }
+.yk-rewindFiles { font-size: 12px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.yk-rewindFiles > summary { cursor: pointer; }
+.yk-rewindFiles > div { margin-top: 5px; }
+.yk-rewindActions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 4px; }
 .yk-rewindCancel, .yk-rewindGo { appearance: none; min-height: 28px; padding: 0 10px; border: .5px solid transparent; border-radius: var(--dsw-radius-md); background: transparent; font: inherit; font-size: 13px; color: var(--dsw-alias-label-secondary); cursor: pointer; transition: background var(--ds-transition-duration) var(--ds-ease-in-out), color var(--ds-transition-duration) var(--ds-ease-in-out); }
 .yk-rewindCancel:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .yk-rewindGo { color: var(--dsw-alias-state-error-primary); font-weight: 600; background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); }
@@ -8483,10 +8612,7 @@ window.__ModuleLoader__.load({
     const rewindLoading = new Map()
     /** 取失败的会话与剩余重试次数。 */
     const rewindRetries = new Map()
-    /** 被我们隐藏过的行 → 原来的 display，取消回撤或卸载时还原。 */
-    const rewindHidden = new Map()
-    /** 已挂载的回撤按钮根元素：隐藏时从它们反查所属的会话容器。 */
-    const rewindRoots = new Set()
+    const rewindScopes = new Map()
     /** 回撤区间的缓存上限：只记最近打开过的会话，避免长会话列表把 Map 撑爆。 */
     const REWIND_CACHE_SESSIONS = 50
 
@@ -8496,6 +8622,9 @@ window.__ModuleLoader__.load({
       rewindRetries.delete(sessionId)
       rewindCuts.delete(sessionId)
       rewindCuts.set(sessionId, cuts)
+      for (const watcher of rewindScopes.values()) {
+        if (watcher.sessionId === sessionId) cuts.length ? watcher.schedule() : watcher.stop()
+      }
       while (rewindCuts.size > REWIND_CACHE_SESSIONS) rewindCuts.delete(rewindCuts.keys().next().value)
     }
 
@@ -8531,8 +8660,10 @@ window.__ModuleLoader__.load({
       const ids = Array.isArray(cut?.ids) ? cut.ids : []
       const hits = []
       if (ids.length > 0) {
+        const keys = new Set(ids)
+        const lengths = [...new Set(ids.map(id => id.length))]
         rows.forEach((row, index) => {
-          if (row.key !== '' && ids.some((id) => row.key.endsWith(id))) hits.push(index)
+          if (row.key && lengths.some(length => keys.has(row.key.slice(-length)))) hits.push(index)
         })
       }
       if (hits.length > 0) {
@@ -8555,57 +8686,67 @@ window.__ModuleLoader__.load({
       return first === -1 ? null : [first, last]
     }
 
-    /**
-     * 按区间隐藏 flow item。
-     *
-     * 每行先抽成 `rowFactsOf` 的描述符，再由 `rewindHiddenRange` 给出要收起的下标区间；
-     * 隐藏写成 `display: none`，并记下原值以便取消回撤或卸载时还原。
-     * 作用域取自按钮自己所在的会话容器——页面上可能同时挂着多个会话容器。
-     * @returns `{ rows, tagged, hidden }`，用于界面与控制台核对。
-     */
-    function applyRewindHiding() {
-      for (const [row, display] of rewindHidden) {
-        if (!row.isConnected) {
-          row.style.display = display
-          rewindHidden.delete(row)
+    // One observer per visible transcript, only while it actually has cuts.
+    function watchTranscript(scope, sessionId) {
+      let watcher = rewindScopes.get(scope)
+      if (!watcher) {
+        const hidden = new Map()
+        let observer, frame
+        const reveal = row => {
+          if (row.style.display === 'none') row.style.display = hidden.get(row)
+          hidden.delete(row)
         }
-      }
-      const scopes = new Set()
-      for (const root of rewindRoots) {
-        const scope = root.closest?.('[data-conversation-session]')
-        if (scope !== null && scope !== undefined) scopes.add(scope)
-      }
-      let rows = 0
-      let tagged = 0
-      let hidden = 0
-      for (const scope of scopes) {
-        const sessionId = scope.getAttribute('data-conversation-session') ?? ''
-        const cuts = rewindCuts.get(sessionId) ?? []
-        const list = [...scope.querySelectorAll('[data-chat-flow-key]')]
-        rows += list.length
-        const facts = list.map(rowFactsOf)
-        const wanted = new Set()
-        for (const cut of cuts) {
-          const range = rewindHiddenRange(facts, cut)
-          if (range === null) continue
-          for (let index = range[0]; index <= range[1]; index += 1) wanted.add(list[index])
+        const stop = () => {
+          observer?.disconnect()
+          observer = undefined
+          if (frame !== undefined) cancelAnimationFrame(frame)
+          frame = undefined
+          for (const row of hidden.keys()) reveal(row)
         }
-        for (const row of list) {
-          if (row.getAttribute(REWIND_ATTR) !== null) tagged += 1
-          const should = wanted.has(row)
-          if (should) {
-            if (row.style.display !== 'none') {
-              if (!rewindHidden.has(row)) rewindHidden.set(row, row.style.display)
-              row.style.display = 'none'
-            }
-            hidden += 1
-          } else if (row.style.display === 'none' && rewindHidden.has(row)) {
-            row.style.display = rewindHidden.get(row) ?? ''
-            rewindHidden.delete(row)
+        const update = () => {
+          frame = undefined
+          if (scope.getAttribute('data-conversation-session') !== sessionId) return stop()
+          const list = [...scope.querySelectorAll('[data-chat-flow-key]')]
+          const facts = list.map(rowFactsOf)
+          const wanted = new Set()
+          for (const cut of rewindCuts.get(sessionId) ?? []) {
+            const range = rewindHiddenRange(facts, cut)
+            if (range) for (let i = range[0]; i <= range[1]; i++) wanted.add(list[i])
           }
+          for (const row of hidden.keys()) if (!wanted.has(row)) reveal(row)
+          for (const row of wanted) {
+            if (row.style.display === 'none') continue
+            if (!hidden.has(row)) hidden.set(row, row.style.display)
+            row.style.display = 'none'
+          }
+          observer?.takeRecords()
+        }
+        const schedule = () => {
+          if (!rewindCuts.get(sessionId)?.length) return
+          if (!observer) {
+            observer = new MutationObserver(records => {
+              if (records.some(r => r.type === 'childList'
+                ? [...r.addedNodes, ...r.removedNodes].some(node => node.nodeType === 1 &&
+                  (node.hasAttribute('data-chat-flow-key') || node.querySelector('[data-chat-flow-key]')))
+                : r.attributeName !== 'style' || hidden.has(r.target))) schedule()
+            })
+            observer.observe(scope, { childList: true, subtree: true, attributes: true,
+              attributeFilter: ['style', 'data-chat-node-key', 'data-chat-flow-key', 'data-chat-turn'] })
+          }
+          if (frame === undefined) frame = requestAnimationFrame(update)
+        }
+        watcher = { count: 0, sessionId, schedule, stop }
+        rewindScopes.set(scope, watcher)
+      }
+      watcher.count++
+      watcher.schedule()
+      loadRewindCuts(sessionId)
+      return () => {
+        if (--watcher.count === 0) {
+          watcher.stop()
+          rewindScopes.delete(scope)
         }
       }
-      return { rows, tagged, hidden }
     }
 
     /**
@@ -8633,8 +8774,8 @@ window.__ModuleLoader__.load({
 
     /** 还原所有被隐藏的行。 */
     function releaseRewindHiding() {
-      for (const [row, display] of rewindHidden) row.style.display = display
-      rewindHidden.clear()
+      for (const watcher of rewindScopes.values()) watcher.stop()
+      rewindScopes.clear()
     }
 
     /** 取一个会话的回撤区间；取不到时按"没有区间"处理，并留重试次数。 */
@@ -8650,7 +8791,6 @@ window.__ModuleLoader__.load({
         .then((payload) => {
           if (rewindLoading.get(sessionId) !== request) return
           rememberCut(sessionId, Array.isArray(payload.cuts) ? payload.cuts : [])
-          applyRewindHiding()
         })
         .catch((error) => {
           // 组件关掉或接口不可用：不隐藏任何行，也别把行藏错。
@@ -8671,12 +8811,15 @@ window.__ModuleLoader__.load({
       const [plan, setPlan] = React.useState(null)
       const [failure, setFailure] = React.useState('')
       const [placement, setPlacement] = React.useState(null)
-      const [tail, setTail] = React.useState(0)
+      const requestId = React.useRef(0)
       const rootRef = React.useRef(null)
       const buttonRef = React.useRef(null)
       const panelRef = React.useRef(null)
       const mountedRef = React.useRef(true)
-      React.useEffect(() => () => { mountedRef.current = false }, [])
+      React.useEffect(() => {
+        mountedRef.current = true
+        return () => { mountedRef.current = false }
+      }, [])
 
       const sessionOf = () => rootRef.current?.closest('[data-conversation-session]')?.getAttribute('data-conversation-session') ?? ''
 
@@ -8699,14 +8842,16 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const element = rootRef.current
         if (element === null) return undefined
-        rewindRoots.add(element)
+        const scope = element.closest('[data-conversation-session]')
         const sessionId = sessionOf()
+        if (!scope || !sessionId) return
         const row = element.closest('[data-chat-flow-key]')
-        if (row !== null && sessionId !== '') row.setAttribute(REWIND_ATTR, `${sessionId}:${seq}`)
-        if (sessionId !== '') loadRewindCuts(sessionId)
-        applyRewindHiding()
+        const tag = `${sessionId}:${seq}`
+        row?.setAttribute(REWIND_ATTR, tag)
+        const release = watchTranscript(scope, sessionId)
         return () => {
-          rewindRoots.delete(element)
+          if (row?.getAttribute(REWIND_ATTR) === tag) row.removeAttribute(REWIND_ATTR)
+          release()
         }
       }, [seq])
 
@@ -8717,15 +8862,11 @@ window.__ModuleLoader__.load({
         const update = () => place()
         const pointerDown = (event) => {
           if (rootRef.current?.contains(event.target) || panelRef.current?.contains(event.target)) return
-          setPhase('idle')
-          setPlan(null)
-          setFailure('')
+          if (phase !== 'busy') close()
         }
         const keyDown = (event) => {
-          if (event.key === 'Escape') {
-            setPhase('idle')
-            setPlan(null)
-            setFailure('')
+          if (event.key === 'Escape' && phase !== 'busy') {
+            close()
             buttonRef.current?.focus()
           }
         }
@@ -8744,58 +8885,49 @@ window.__ModuleLoader__.load({
       /** 失败信息带上状态码：界面上一眼能看出是哪个环节被拒。 */
       const describe = (error) => `${messageOf(error)}${Number.isInteger(error?.status) ? `（HTTP ${error.status}）` : ''}`
 
-      /** 目标行之后（含它自己）还有多少行——就是界面上会消失的行数。 */
-      const rowsFromHere = () => {
-        const scope = rootRef.current?.closest('[data-conversation-session]')
-        const row = rootRef.current?.closest('[data-chat-flow-key]')
-        if (scope === null || scope === undefined || row === null || row === undefined) return 0
-        const rows = [...scope.querySelectorAll('[data-chat-flow-key]')]
-        const index = rows.indexOf(row)
-        return index === -1 ? 0 : rows.length - index
-      }
-
-      const open = async () => {
-        setFailure('')
-        setTail(rowsFromHere())
+      const open = async (notice = '') => {
+        const id = ++requestId.current
+        setPlan(null)
+        setFailure(typeof notice === 'string' ? notice : '')
         place()
         setPhase('confirm')
         try {
           const payload = await postJson(`${API.rewind}/plan`, { sessionId: sessionOf(), seq })
-          if (mountedRef.current) setPlan(payload)
+          if (mountedRef.current && requestId.current === id) setPlan(payload)
         } catch (error) {
-          if (mountedRef.current) setFailure(describe(error))
-        }
-      }
-
-      const run = async () => {
-        setPhase('busy')
-        setFailure('')
-        const sessionId = sessionOf()
-        try {
-          const payload = await postJson(`${API.rewind}/apply`, { sessionId, seq, restoreFiles: true, ...(plan === null ? {} : { planToken: plan.planToken }) })
-          if (Array.isArray(payload.cuts)) rememberCut(sessionId, payload.cuts)
-          const stats = applyRewindHiding()
-          console.info('[yukari-rewind] 回撤完成', { sessionId, markerSeq: payload.markerSeq, ...stats })
-          refill(sessionId, { text, images, inputActions })
-          setPhase('idle')
-          setPlan(null)
-        } catch (error) {
-          setFailure(describe(error))
-          setPhase('confirm')
+          if (mountedRef.current && requestId.current === id) setFailure(describe(error))
         }
       }
 
       const close = () => {
+        requestId.current++
         setPhase('idle')
         setPlan(null)
         setFailure('')
       }
 
+      const run = async (mode) => {
+        if (!plan || phase === 'busy') return
+        setPhase('busy')
+        setFailure('')
+        const sessionId = sessionOf()
+        try {
+          const payload = plan.recovery
+            ? await postJson(`${API.rewind}/restore`, { sessionId, seq, mode })
+            : await postJson(`${API.rewind}/apply`, { sessionId, seq, restoreFiles: true, planToken: plan.planToken })
+          if (Array.isArray(payload.cuts)) {
+            rememberCut(sessionId, payload.cuts)
+            refill(sessionId, { text, images, inputActions })
+          }
+          close()
+        } catch (error) {
+          if (mountedRef.current) await open(describe(error))
+        }
+      }
+
       // 「撤下几条」按用户自己发的消息数算：一次对话带多少工具行不该算进去。
-      const count = plan === null ? tail : plan.human > 0 ? plan.human : plan.hidden
-      const hint = failure !== ''
-        ? failure
-        : plan === null
+      const count = plan?.human || plan?.hidden
+      const hint = plan?.marked ? t('rwFlushing') : plan?.rollbackOnly ? t('rwLegacy') : plan?.recovery ? t('rwPending') : plan === null
           ? t('rwBusy')
           : plan.files.length === 0
             ? fill(t('rwHintNoFiles'), { n: count })
@@ -8841,12 +8973,21 @@ window.__ModuleLoader__.load({
                   },
                 },
               h('div', { className: 'yk-rewindTitle' }, t('rwTitle')),
-              h('div', failure === '' ? 'yk-rewindHint' : 'yk-rewindHint yk-rewindError', hint),
+              failure && h('div', { className: 'yk-rewindHint yk-rewindError', role: 'alert' }, failure),
+              (plan || !failure) && h('div', { className: 'yk-rewindHint' }, hint),
+              plan?.expired > 0 && h('div', { className: 'yk-rewindHint' }, fill(t('rwExpired'), { n: plan.expired })),
+              (plan?.files.length || plan?.skipped?.length) ? h('details', { className: 'yk-rewindFiles' },
+                h('summary', null, fill(t('rwChanges'), { n: plan.files.length, m: plan.skipped?.length ?? 0 })),
+                ...plan.files.map(item => h('div', { key: item.path }, t(item.action === 'delete' ? 'rwDelete' : 'rwWrite'), ' · ', item.path)),
+                ...(plan.skipped ?? []).map(item => h('div', { key: item.path }, t('rwSkip'), ' · ', item.path, ' (',
+                  Object.hasOwn(zh, 'rwSkip_' + item.reason) ? t('rwSkip_' + item.reason) : item.reason, ')')),
+              ) : null,
               h(
                 'div',
                 { className: 'yk-rewindActions' },
                 h('button', { type: 'button', className: 'yk-rewindCancel', onClick: close, disabled: phase === 'busy' }, t('cancel')),
-                h('button', { type: 'button', className: 'yk-rewindGo', onClick: run, disabled: phase === 'busy' || plan === null }, t('rwApply')),
+                plan?.recovery && !plan.marked && h('button', { type: 'button', className: 'yk-rewindCancel', onClick: () => run('rollback'), disabled: phase === 'busy' }, t('rwRollback')),
+                !plan?.rollbackOnly && h('button', { type: 'button', className: 'yk-rewindGo', onClick: () => run('continue'), disabled: phase === 'busy' || plan === null }, t(plan?.recovery ? 'rwContinue' : 'rwApply')),
               ),
             ),
             document.body,
@@ -8942,6 +9083,26 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** 安装回撤：注入样式、宿主半可用时接管行、跟随 DOM 变化重算隐藏。 */
+    function mountRewind(ctx, t) {
+      const style = document.createElement('style')
+      style.setAttribute('data-yk-rewind', '')
+      style.textContent = REWIND_STYLES
+      document.head.appendChild(style)
+
+      const teardown = installRewindAction(ctx, t)
+      let stopped = false
+
+      const stop = () => {
+        if (stopped) return
+        stopped = true
+        teardown()
+        style.remove()
+      }
+      probeRewind().then(available => { if (!available) stop() })
+      return stop
+    }
+
     /** 目录选择器的起点：上次加入工作区的那个目录的上一级。跟着浏览器走，不写进配置。 */
     const PICKER_DIRECTORY_KEY = 'yukari-dsh-plugin:picker-directory'
 
@@ -8993,77 +9154,32 @@ window.__ModuleLoader__.load({
       }
       const originalList = workspace.listDirectory
       const originalCreate = workspaces.create
-      workspace.listDirectory = async (path, signal) => {
+      const list = async (path, signal) => {
         const start = path === undefined ? rememberedDirectory() ?? undefined : path
         try {
           return await originalList.call(workspace, start, signal)
         } catch (error) {
           // 记下的目录已经不在了：这一次如实报错，但不该让它一直挡住下一次打开。
-          if (path === undefined) rememberDirectory(null)
-          throw error
+          const missing = ['ENOENT', 'ENOTDIR'].includes(error?.code) || /\b(ENOENT|ENOTDIR)\b|no longer exists|目录不存在/i.test(messageOf(error))
+          if (path !== undefined || start === undefined || !missing || signal?.aborted) throw error
+          rememberDirectory(null)
+          return originalList.call(workspace, undefined, signal)
         }
       }
-      workspaces.create = async (input) => {
+      const create = async (input) => {
         const created = await originalCreate.call(workspaces, input)
         const parent = parentOf(String(input?.path ?? ''))
         if (parent !== null) rememberDirectory(parent)
         return created
       }
+      workspace.listDirectory = list
+      workspaces.create = create
       return () => {
-        workspace.listDirectory = originalList
-        workspaces.create = originalCreate
+        if (workspace.listDirectory === list) workspace.listDirectory = originalList
+        if (workspaces.create === create) workspaces.create = originalCreate
       }
     }
 
-    /** 安装回撤：注入样式、宿主半可用时接管行、跟随 DOM 变化重算隐藏。 */
-    function mountRewind(ctx, t) {
-      const style = document.createElement('style')
-      style.setAttribute('data-yk-rewind', '')
-      style.textContent = REWIND_STYLES
-      document.head.appendChild(style)
-
-      const teardown = installRewindAction(ctx, t)
-      let stopped = false
-
-      // 流式输出会让 DOM 高频变化：合并到一次调度里，别每条 token 都扫。
-      //
-      // 以前除了结构变化，还靠 300ms 定时器补扫——因为 React 重渲染会把行上的
-      // `display` 改回去，而属性变化不在观察范围内。现在直接观察 `style`：
-      // 没有对话在变时完全不做功，有变化时最多每 150ms 算一次。隐藏写回本身
-      // 会改 `style`，但只在值真的不同的时候写，因此不会自己喂自己。
-      const HIDE_THROTTLE_MS = 150
-      let scheduled = 0
-      let lastRun = 0
-      const schedule = () => {
-        if (scheduled !== 0) return
-        const wait = Math.max(0, HIDE_THROTTLE_MS - (Date.now() - lastRun))
-        scheduled = setTimeout(() => {
-          scheduled = 0
-          lastRun = Date.now()
-          applyRewindHiding()
-        }, wait)
-      }
-      const observer = new MutationObserver((records) => {
-        if (!rewindHidden.size && !rewindRoots.size) return
-        for (const record of records) {
-          if (record.type === 'childList' || record.attributeName === 'style') {
-            schedule()
-            return
-          }
-        }
-      })
-      observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] })
-      const stop = () => {
-        if (stopped) return
-        stopped = true
-        if (scheduled !== 0) clearTimeout(scheduled)
-        observer.disconnect()
-        teardown()
-        style.remove()
-      }
-      probeRewind().then(available => { if (!available) stop() })
-      return stop
-    }
 
     return {
       inject: ['slots', 'locale', 'uiWorkspace', 'workspaces'],

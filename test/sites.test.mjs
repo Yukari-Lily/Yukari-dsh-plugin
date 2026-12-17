@@ -1,4 +1,6 @@
 import test from 'node:test'
+import fs from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -39,14 +41,8 @@ test('defaults: an upgrade keeps publishing into the directory the old default u
   // 默认根从 /workspace/publish 改成 ~/publish 之后，升级上来的安装会对着一个空目录：
   // 站点还在旧目录里，面板却列不出来。接管旧目录，文件原地不动。
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'yk-sites-legacy-'))
-  const previousHome = process.env.HOME
-  // 旧目录与新默认根必须分处两个父目录，否则它们共用同一个 .publish-state。
-  process.env.HOME = path.join(temporary, 'home')
-  t.after(async () => {
-    if (previousHome === undefined) delete process.env.HOME
-    else process.env.HOME = previousHome
-    await rm(temporary, { recursive: true, force: true })
-  })
+  t.mock.method(os, 'homedir', () => path.join(temporary, 'home'))
+  t.after(() => rm(temporary, { recursive: true, force: true }))
   const legacy = path.join(temporary, 'legacy', 'publish')
   const source = path.join(temporary, 'source')
   await mkdir(source, { recursive: true })
@@ -69,7 +65,8 @@ test('defaults: an upgrade keeps publishing into the directory the old default u
 
 test('publish rejects symlinks before creating a stage', async (t) => {
   const { temporary, store, source } = await fixture(t)
-  await symlink(path.join(temporary, 'outside'), path.join(source, 'linked'))
+  await mkdir(path.join(temporary, 'outside'))
+  await symlink(path.join(temporary, 'outside'), path.join(source, 'linked'), process.platform === 'win32' ? 'junction' : 'dir')
   await assert.rejects(store.publish({ source, slug: 'safe' }), /不允许符号链接/)
   assert.equal(await store.list().then((sites) => sites.length), 0)
   await emptyStaging(store)
@@ -270,4 +267,28 @@ test('list ignores directories whose names are not valid slugs', async (t) => {
   await mkdir(path.join(root, 'Some Dir'))
   await mkdir(path.join(root, 'valid-slug'))
   assert.deepEqual((await store.list()).map((site) => site.slug), ['valid-slug'])
+})
+
+test('public site exclusions work with either path separator', async () => {
+  const { excluded } = await import('../host/sites/lib/policy.js')
+  for (const name of ['assets/.env', 'assets\\.git\\config', 'a\\node_modules\\index.html', 'nested/key.PEM']) assert.equal(excluded(name), true)
+  assert.equal(excluded('assets/visible.min.js'), false)
+})
+
+test('an interrupted copy cleans partial staging and preserves the published version', async t => {
+  const { store, root, source } = await fixture(t)
+  await store.publish({ source, slug: 'example' })
+  const copy = t.mock.method(fs, 'cp', async (_from, stage) => {
+    await writeFile(path.join(stage, 'partial'), 'unfinished')
+    throw new Error('copy interrupted')
+  })
+  syncBuiltinESMExports()
+  try {
+    await assert.rejects(store.publish({ source, slug: 'example', overwrite: true }), /copy interrupted/)
+  } finally {
+    copy.mock.restore()
+    syncBuiltinESMExports()
+  }
+  await emptyStaging(store)
+  assert.equal(await readFile(path.join(root, 'example', 'index.html'), 'utf8'), '<title>Example</title>')
 })

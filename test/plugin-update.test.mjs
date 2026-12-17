@@ -398,3 +398,18 @@ test('without HMR a missing bundle row is an error instead of a restart', async 
   await assert.rejects(runUpdate(ctx, install, before), /没有注册为已启用/u)
   assert.equal(installs, 1)
 })
+
+test('relative paths and pinned branches never get an automatic HEAD upgrade', async () => {
+  for (const spec of ['./local', '../local', '..\\local', 'C:\\work\\plugin']) {
+    assert.equal(installSourceKind(spec), 'path')
+    assert.equal(parseRepoSpec(spec), null)
+  }
+  assert.equal(installSourceKind('../local.tgz'), 'tarball')
+  assert.equal(parseRepoSpec('https://othergithub.com/owner/repo'), null)
+  const source = installSource({ kind: 'profile', spec: 'github:owner/repo#dev' })
+  assert.equal(source.updatable, false)
+  const ctx = { get pluginManager() { assert.fail('no manager call expected') } }
+  await assert.rejects(updateProfile(ctx, { ...install, repo: source.repo }, before, {
+    preflight: () => assert.fail('no external check expected'),
+  }), /非默认分支/)
+})

@@ -233,12 +233,14 @@ export class CdpClient {
  */
 export async function launchChromium(options) {
   const { spawn } = await import('node:child_process')
-  const { executablePath, args = [], env = {}, timeoutMs = 30000 } = options
+  const { executablePath, args = [], env = {}, timeoutMs = 30000, readEndpoint } = options
+  const previous = readEndpoint?.()
   let child
   try {
     child = spawn(executablePath, args, {
       env: { ...process.env, ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
     })
   } catch (error) {
     throw new CdpError(`无法启动浏览器进程 ${executablePath}：${error instanceof Error ? error.message : String(error)}`)
@@ -267,6 +269,13 @@ export async function launchChromium(options) {
     if (exited) {
       throw new CdpError(`browser exited before it became ready (code ${exited.code ?? 'null'}, signal ${exited.signal ?? 'none'}): ${summarize(log)}`)
     }
+    // Packaged Chrome can suppress stderr. Accept only a newly published endpoint
+    // from our own profile, never a stale port from an earlier launch.
+    const published = readEndpoint?.()
+    if (published && published !== previous) {
+      endpoint = published
+      break
+    }
     await sleep(100)
   }
   if (startError !== null) {
@@ -275,6 +284,7 @@ export async function launchChromium(options) {
   }
   if (endpoint === '') {
     try { child.kill('SIGKILL') } catch { /* ignore */ }
+    for (let i = 0; i < 20 && !exited; i++) await sleep(50)
     throw new CdpError(`browser did not expose a DevTools endpoint within ${timeoutMs}ms: ${summarize(log)}`)
   }
   return {

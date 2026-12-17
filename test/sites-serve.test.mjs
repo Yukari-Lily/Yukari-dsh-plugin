@@ -39,7 +39,6 @@ async function mount(t) {
   await writeFile(path.join(root, 'demo', 'app.js'), 'console.log(1)')
   await writeFile(path.join(root, 'demo', 'blob.bin'), Buffer.from([0, 1, 2]))
   await writeFile(path.join(root, 'demo', '.env'), 'TOKEN=1')
-  await symlink(outside, path.join(root, 'demo', 'leak.txt'))
   await mkdir(path.join(root, 'Some Dir'), { recursive: true })
   await writeFile(path.join(root, 'Some Dir', 'index.html'), 'x')
 
@@ -148,10 +147,11 @@ test('serve: traversal cannot leave the publish root', async (t) => {
 })
 
 test('serve: hidden names and files outside the root never arrive', async (t) => {
-  const { call } = await mount(t)
+  const { call, root } = await mount(t)
   assert.equal((await call('/p/demo/.env')).statusCode, 404, 'dot files are not served')
   assert.equal((await call('/p/Some%20Dir/')).statusCode, 404, 'a directory that is not a valid slug is not served')
-  const leak = await call('/p/demo/leak.txt')
+  await symlink(path.dirname(root), path.join(root, 'demo', 'leak'), process.platform === 'win32' ? 'junction' : 'dir')
+  const leak = await call('/p/demo/leak/outside.txt')
   assert.equal(leak.statusCode, 403, 'a symlink pointing outside the root is refused')
   assert.equal(leak.text(), '')
 })

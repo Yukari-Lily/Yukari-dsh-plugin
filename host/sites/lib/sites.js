@@ -13,7 +13,7 @@ import path from 'node:path'
 import { appError } from '../../shared/http.js'
 
 /** Allowed URL segment. */
-const SLUG = /^[a-z0-9][a-z0-9._-]{0,40}$/
+import { SLUG, excluded } from './policy.js'
 
 /** Bound recursive copies as well as total bytes. */
 const DEFAULT_MAX_FILES = 10000
@@ -170,9 +170,6 @@ function savedSitePath(saved) {
   }
   return null
 }
-
-/** Names that must never be served from the publish root. */
-const NEVER_PUBLISH = /(^|\/)(\.git|\.env[^/]*|node_modules)(\/|$)|(^|\/)[^/]+\.(pem|key|p12|pfx)$/
 
 export class SiteStore {
   /**
@@ -477,7 +474,7 @@ export class SiteStore {
     // mkdtemp is atomic in the kernel: two publishes of one slug can never pick
     // the same staging directory, which `lstat`-then-create could not promise.
     const stage = await mkdtemp(path.join(this.stagingDir, `${resolvedSlug}-`))
-    let staged = false
+    let staged = true
     let activated = false
     let retired = null
 
@@ -489,14 +486,13 @@ export class SiteStore {
         dereference: false,
         filter: async (file) => {
           const relative = path.relative(realSource, file)
-          if (relative !== '' && NEVER_PUBLISH.test(relative)) {
+          if (relative !== '' && excluded(relative)) {
             skipped += 1
             return false
           }
           return !(await lstat(file)).isSymbolicLink()
         },
       })
-      staged = true
       await this.relax(stage)
       await this.sanitize(stage)
 

@@ -144,6 +144,10 @@ export class GitCredential {
     return this.#paths
   }
 
+  get managed() {
+    return this.#platform !== 'win32'
+  }
+
   /** Current git and include state; never throws. */
   async inspect() {
     try {
@@ -187,9 +191,7 @@ export class GitCredential {
    * @returns `{ ok: true }` or `{ ok: false, error }`.
    */
   async install() {
-    if (this.#platform === 'win32') {
-      return { ok: false, error: 'Windows 暂不支持自动安装 git 凭据助手；请在 Git Bash 里手动配置 include.path。' }
-    }
+    if (!this.managed) return { ok: false, error: 'Windows 暂不支持自动配置 Git 凭据和提交签名。' }
     if (this.#paths.helperFile.includes('\n') || this.#paths.tokenFile.includes('\n')) {
       return { ok: false, error: 'DSH_HOME 路径里不能有换行。' }
     }

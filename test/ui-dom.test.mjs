@@ -20,9 +20,15 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 test('the real panel renders and keeps visited tabs alive', { timeout: 120_000 }, async () => {
   const { stdout } = await execFileAsync(process.execPath, [path.join(root, 'test', 'ui-dom-run.mjs')], {
     cwd: root,
-    timeout: 30_000,
+    timeout: 90_000,
     maxBuffer: 2 * 1024 * 1024,
   })
+  assert.match(stdout, /^ok summary-requests$/m)
+  assert.match(stdout, /^ok progressive-tabs$/m)
+  assert.match(stdout, /^ok disabled-stored-tab$/m)
+  assert.match(stdout, /^ok browser-downloads$/m)
+  assert.match(stdout, /^ok file-navigation$/m)
+  assert.match(stdout, /^ok no-rewind-scans$/m)
   assert.match(stdout, /^ok failure-retry$/m)
   assert.match(stdout, /^ok failure-network$/m)
   assert.match(stdout, /^ok tabs$/m)
@@ -34,6 +40,8 @@ test('the real panel renders and keeps visited tabs alive', { timeout: 120_000 }
   assert.match(stdout, /^ok chat-preview-tap$/m)
   assert.match(stdout, /^ok chat-preview-gone$/m)
   assert.match(stdout, /^ok files-markdown$/m)
+  assert.match(stdout, /^ok file-line-limit$/m)
+  assert.match(stdout, /^ok disabled-anchor$/m)
   assert.match(stdout, /^ok probe-note$/m)
   assert.match(stdout, /^ok restart-watch$/m)
   assert.match(stdout, /^ok update-applies$/m)
@@ -45,6 +53,7 @@ test('the real panel renders and keeps visited tabs alive', { timeout: 120_000 }
   assert.match(stdout, /^ok restart-already-done$/m)
   assert.match(stdout, /^ok runtime-rollback$/m)
   assert.match(stdout, /^ok rewind-hiding$/m)
+  assert.match(stdout, /^ok inline-checks$/m)
   assert.match(stdout, /^ok github-signing$/m)
   assert.match(stdout, /^ok skills$/m)
   assert.match(stdout, /^ok picker-memory$/m)

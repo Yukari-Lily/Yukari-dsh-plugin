@@ -134,3 +134,9 @@ test('every component module loads and exports apply with its services', async (
     assert.ok(Array.isArray(module.inject), `${id} declares the services it needs`)
   }
 })
+
+test('the local browser practice page identifies the version under test', async () => {
+  const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  const page = await readFile(new URL('../docs/browser-lab.html', import.meta.url), 'utf8')
+  assert.ok(page.includes('YUKARI · ' + version + '</b>'))
+})

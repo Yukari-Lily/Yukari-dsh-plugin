@@ -240,7 +240,7 @@ test('a folder delete is refused while chats in it were not selected', async (t)
 test('the folder guard compares real paths, so a symlinked cwd still counts as selected elsewhere', async (t) => {
   const f = await fixture(t)
   const link = path.join(f.tmp, 'ws-link')
-  await fs.symlink(f.ws, link, 'dir')
+  await fs.symlink(f.ws, link, process.platform === 'win32' ? 'junction' : 'dir')
   // 未选中的会话用符号链接写法登记 cwd；字符串比较会把它算成不在这个目录里。
   const other = { id: 'session-other', cwd: link, createdAt: Date.now() }
   const ctx = {
@@ -468,4 +468,77 @@ test('a composition without the registry says so instead of pretending to archiv
   const snapshot = await admin.snapshot()
   assert.equal(snapshot.canArchive, false)
   await assert.rejects(admin.setArchived({ id: 's1', archived: true }), /未提供归档能力/)
+})
+
+test('a nested chat or independent child workspace prevents every destructive step', async t => {
+  const f = await fixture(t, { live: ['session-123'] })
+  const child = { id: 'nested', cwd: path.join(f.ws, 'src') }
+  const request = { ids: [f.header.id], workspaceId: 'ws-1', deleteWorkspaceDir: true }
+  f.sessionQuery.listSessions = async () => [{ header: f.header }, { header: child }]
+  await assert.rejects(f.admin.remove(request), /未选中/)
+  child.cwd = f.ws + '-sibling'
+  f.registry.workspaces.push({ id: 'sub', path: path.join(f.ws, 'src') })
+  await assert.rejects(f.admin.remove(request), /工作区/)
+  assert.deepEqual(f.calls, [])
+  assert.equal(await exists(f.created), true)
+  f.registry.workspaces.pop()
+  assert.equal((await f.admin.remove(request)).workspaceDirDeleted, true)
+})
+
+test('an unsupported durable store or failed detach never erases created files', async t => {
+  const f = await fixture(t, { live: ['session-123'] })
+  const request = { ids: [f.header.id], deleteFiles: true }
+  const list = f.persistence.list
+  f.persistence.list = async () => [{ header: f.header, revision: 'shared:2' }]
+  const attempt = await f.admin.remove(request)
+  assert.equal(attempt.failed[0].reason, 'unsupported-store')
+  assert.equal(attempt.state.sessions.length, 1)
+  assert.deepEqual(f.calls, [])
+  f.persistence.list = list
+  f.ctx.sessions.detachEntered = () => { throw new Error('in use') }
+  assert.equal((await f.admin.remove(request)).failed[0].reason, 'detach-failed')
+  assert.equal(await exists(f.created), true)
+  assert.equal(await exists(f.artifact), true)
+})
+
+test('chat selection follows the live preset or the last stored choice, memoized by revision', async t => {
+  const { admin, ctx, header, events, persistence, live } = await fixture(t)
+  header.agentPreset = 'initial'
+  events.push({ type: 'agent-preset/selected', data: { agentPreset: 'chosen' } })
+  let revision = 'r1', reads = 0
+  persistence.list = async () => [{ header, revision, eventCount: events.length }]
+  persistence.open = async () => ({ read: async () => { reads++; return { events } } })
+  const selected = async () => (await admin.snapshot()).sessions[0].agentPreset
+  assert.equal(await selected(), 'chosen')
+  assert.equal(await selected(), 'chosen')
+  assert.equal(reads, 1)
+  revision = 'r2'
+  events.push({ type: 'agent-preset/selected', data: { agentPreset: 'newer' } })
+  ctx.sessionProjections = { getProjectionsFromCache: () => ({
+    values: { agentPreset: 'chosen' }, asOfSeq: events.length - 1,
+    meta: { agentPreset: { seq: events.length - 2 } },
+  }) }
+  assert.equal(await selected(), 'newer', 'an older row cannot borrow the newer snapshot watermark')
+  assert.equal(reads, 2)
+  live.add(header.id)
+  ctx.agentPresets = { presetForSession: () => 'live' }
+  assert.equal(await selected(), 'live')
+  assert.equal(reads, 2)
+})
+
+test('a locked JSONL preset needs no full history replay, but mismatched rows do', async t => {
+  const { admin, ctx, events, persistence } = await fixture(t)
+  events.push({ type: 'agent-preset/selected', data: { agentPreset: 'recorded' } })
+  let reads = 0, lockSeq = 2
+  persistence.open = async () => ({ read: async () => { reads++; return { events } } })
+  ctx.sessionProjections = { getProjectionsFromCache: () => ({
+    values: { agentPreset: 'locked', agentPresetSelectable: false }, asOfSeq: 3,
+    meta: { agentPreset: { seq: 2 }, agentPresetSelectable: { seq: lockSeq } },
+  }) }
+  const selected = async () => (await admin.snapshot()).sessions[0].agentPreset
+  assert.equal(await selected(), 'locked')
+  assert.equal(reads, 0)
+  lockSeq = 3
+  assert.equal(await selected(), 'recorded')
+  assert.equal(reads, 1)
 })

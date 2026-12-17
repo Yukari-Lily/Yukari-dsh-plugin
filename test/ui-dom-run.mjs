@@ -377,6 +377,64 @@ async function caseFilesMarkdown() {
   await panel.close()
 }
 
+async function caseFileLineLimit() {
+  const text = Array.from({ length: 3100 }, (_, i) => 'line ' + (i + 1)).join('\n')
+  const entries = [{ name: 'long.txt', path: 'long.txt', type: 'file', size: text.length }]
+  const panel = mountPanel({
+    ...routes,
+    '/files/api/list': { ok: true, path: '', entries },
+    '/files/api/preview': { ok: true, kind: 'text', text, truncated: false },
+  }, { seed: window => window.localStorage.setItem('yukari-dsh-plugin:tab', 'files') })
+  let copied
+  const old = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => { copied = value } } })
+  try {
+    await panel.renderMain()
+    const find = selector => panelOf(panel.window, 'files')?.querySelector(selector)
+    assert.ok(await panel.waitFor(() => find('button.yk-itemTitle')?.textContent === 'long.txt'))
+    find('button.yk-itemTitle').click()
+    assert.ok(await panel.waitFor(() => find('.yk-previewNote')?.textContent === 'fLineCap', { timeout: 8000 }))
+    const lines = panelOf(panel.window, 'files').querySelectorAll('.yk-previewLineText')
+    assert.equal(lines.length, 3000)
+    assert.equal(lines[2999].textContent, 'line 3000')
+    find('[aria-label="fCopyAll"]').click()
+    assert.equal(copied, text)
+  } finally {
+    if (old) Object.defineProperty(navigator, 'clipboard', old)
+    else delete navigator.clipboard
+    await panel.close()
+  }
+}
+
+async function caseDisabledAnchor() {
+  const probe = { ok: true, sessionId: 'session-ab1234567890', hasHead: true, hasInject: true, hasAnchor: false }
+  const panel = mountPanel({
+    ...routes,
+    '/rules/api/config': { ok: true, settings: { tailAnchor: false }, workspaces: [] },
+    '/rules/api/doc': { ok: true, doc: { text: '', exists: true } },
+    '/rules/api/probe': { ok: true, probe },
+    '/purge/api/config': { ok: true, settings: { anchor: false }, prompt: '', defaultPrompt: '', presetRegistered: true },
+    '/purge/api/probe': { ok: true, probe },
+  })
+  try {
+    await panel.renderMain()
+    for (const [name, label] of [['rules', 'kProbe'], ['purge', 'gProbe']]) {
+      tabOf(panel.window, name).click()
+      const tab = () => panelOf(panel.window, name)
+      const trigger = () => [...tab().querySelectorAll('button')].find(button => button.textContent === label && !button.disabled)
+      assert.ok(await panel.waitFor(() => tab() && trigger()), name)
+      const status = trigger().nextElementSibling
+      assert.equal(status?.getAttribute('role'), 'status')
+      trigger().click()
+      assert.ok(await panel.waitFor(() => status.textContent.includes('kProbeOk · probeAnchorOff')), name)
+      assert.equal(status.textContent.includes('ab1234567890'), true)
+      assert.equal(tab().textContent.includes('probeAnchorMissing'), false)
+    }
+  } finally {
+    await panel.close()
+  }
+}
+
 async function caseProbeNote() {
   // 自检接口的答案是一层信封里的 `probe`：`ok: false` 在里面表示"没有可自检的
   // 会话"，是查询成功的答案。接口要是把 `ok: false` 当信封直接发出来，面板会把
@@ -406,7 +464,7 @@ async function caseProbeNote() {
   assert.ok(trigger !== undefined, 'the self-check button rendered')
   await click(trigger)
   const text = panelOf(panel.window, 'purge').textContent
-  assert.ok(text.includes('gProbeFail'), 'the answer is shown as a self-check note')
+  assert.ok(trigger.nextElementSibling?.textContent.includes('gProbeFail'), 'the self-check answer is beside the button')
   assert.equal(text.includes('HTTP 200'), false, 'a self-check answer is not reported as an HTTP error')
   await panel.close()
 }
@@ -493,6 +551,72 @@ async function caseRestartResume() {
   await panel.close()
 }
 
+async function caseInlineChecks() {
+  const github = { configured: true, account: { login: 'tester', tokenType: 'fine-grained', expiresAt: '2030-01-01' }, git: { managed: false } }
+  const browser = { status: 'ready', version: '1', launch: { ok: true } }
+  const runtime = { runtime: { version: '0.3.0-rc.1' }, update: { available: false } }
+  let nextVerify
+  let launchOk = true
+  const panel = mountPanel({
+    ...routes,
+    '/github/api/state': { ok: true, state: github },
+    '/github/api/verify': () => new Promise(resolve => { nextVerify = resolve }),
+    '/github/api/clear': { ok: false, __status: 403, error: 'clear denied' },
+    '/dshctl/api/state': { ok: true, state: runtime },
+    '/dshctl/api/check': { ok: true, state: runtime },
+    '/browser/api/state': { ok: true, state: browser },
+    '/browser/api/install/retry': () => ({ ok: true, state: { ...browser, launch: { ok: launchOk } } }),
+  })
+  const button = (key, label) => [...(panelOf(panel.window, key)?.querySelectorAll('button') ?? [])].find(b => b.textContent === label)
+  try {
+    await panel.renderMain()
+    tabOf(panel.window, 'github').click()
+    assert.ok(await panel.waitFor(() => button('github', 'ghVerify')))
+    const verify = button('github', 'ghVerify')
+    const status = verify.nextElementSibling
+    const body = verify.closest('.yk-body')
+    const rows = body.childElementCount
+    assert.equal(status?.getAttribute('role'), 'status')
+    for (const success of [true, false]) {
+      nextVerify = null
+      verify.click()
+      assert.ok(await panel.waitFor(() => nextVerify && status.getAttribute('aria-busy') === 'true'))
+      assert.equal(status.textContent, '', 'retry clears old feedback immediately')
+      assert.equal(verify.textContent, 'ghVerify')
+      nextVerify(success ? { ok: true, state: github } : { ok: false, __status: 403, error: 'access denied' })
+      assert.ok(await panel.waitFor(() => !verify.disabled && status.textContent === (success ? 'ghVerified' : 'access denied')))
+      assert.equal(status.classList.contains('yk-flashNote-error'), !success)
+      assert.equal(body.childElementCount, rows, 'feedback never adds a page-level row')
+      assert.equal(verify.nextElementSibling === status, true, 'the same slot handles pending, success and failure')
+    }
+    button('github', 'ghClear').click()
+    assert.ok(await panel.waitFor(() => button('github', 'ghClearConfirm')))
+    button('github', 'ghClearConfirm').click()
+    assert.ok(await panel.waitFor(() => button('github', 'ghClear')?.parentElement.textContent.includes('clear denied')))
+    assert.equal(status.textContent, '', 'a failed clear is local to the clear action')
+
+    tabOf(panel.window, 'runtime').click()
+    assert.ok(await panel.waitFor(() => button('runtime', 'rCheck')))
+    const update = button('runtime', 'rCheck')
+    update.click()
+    assert.ok(await panel.waitFor(() => update.textContent.includes('rLatestShort')))
+    assert.equal(update.getAttribute('aria-label'), 'rCheck', 'status text does not remove the accessible button name')
+
+    tabOf(panel.window, 'browser').click()
+    assert.ok(await panel.waitFor(() => button('browser', 'bVerify')))
+    const check = button('browser', 'bVerify')
+    check.click()
+    assert.ok(await panel.waitFor(() => check.nextElementSibling?.textContent === 'bChecked'))
+    launchOk = false
+    check.click()
+    assert.ok(await panel.waitFor(() => check.nextElementSibling?.textContent === 'bLaunchFail'))
+    assert.equal(check.nextElementSibling.classList.contains('yk-flashNote-error'), true)
+    assert.equal(panelOf(panel.window, 'browser').textContent.includes('bChecked'), false)
+  } finally {
+    await panel.close()
+  }
+}
+
 async function caseGithubSigning() {
   // 提交签名是 Host 侧的能力，但按钮、状态与公钥都在面板上；这里确认它们真的接
   // 到了对应的接口，而不是只渲染了一张空卡片。
@@ -560,6 +684,7 @@ async function caseGithubSigning() {
   await click(button('ghSignEnable'))
   assert.ok(await panel.waitFor(() => github.textContent.includes('ghSignRegisteredYes')), 'the registration is shown')
   assert.equal(github.textContent.includes('ghSignEnable'), false, 'the enable button gives way to the key')
+  assert.equal(button('ghSignDisable').closest('.yk-card').textContent.includes('ghSignReady'), true, 'confirmation stays with the signing controls')
   assert.equal(github.querySelector('textarea')?.value ?? null, null, 'a registered key needs no manual step')
   assert.ok(github.textContent.includes('SHA256:examplefingerprint'), 'the fingerprint is shown')
   assert.ok(github.textContent.includes('Tester <tester@example.com>'), 'the global identity is shown next to the key')
@@ -874,7 +999,7 @@ async function caseSkills() {
   assert.ok(disableButton !== undefined, 'the enabled row offers 停用')
   disableButton.dispatchEvent(new panel.window.MouseEvent('click', { bubbles: true }))
   assert.equal(await panel.waitFor(() => posts.length === 1), true, 'the disable request is sent')
-  assert.deepEqual(posts[0], { key: 'demo-skill', form: 'file' }, 'disabling posts the entry identity')
+  assert.deepEqual(posts[0], { key: 'demo-skill', form: 'file', state: 'enabled' }, 'disabling posts the entry identity')
   // 重新加载落地后，这一行的动作从「停用」换成「启用」，按钮也重新可用。
   const enableButton = () => buttonIn(rows()[0], 'skEnable')
   assert.equal(
@@ -943,10 +1068,12 @@ async function casePickerMemoryStale() {
     uiWorkspace: workspace,
     seed: (window) => window.localStorage.setItem(PICKER_KEY, '/workspace/gone'),
   })
-  await assert.rejects(() => panel.picker.listDirectory(undefined), /cannot list/u)
+  assert.equal((await panel.picker.listDirectory(undefined)).home, '/home/node')
   assert.equal(panel.window.localStorage.getItem(PICKER_KEY), null, '记下的目录不在了，清掉记忆')
-  await panel.picker.listDirectory(undefined)
+  const newer = async () => ({ path: '/different' })
+  panel.picker.listDirectory = newer
   await panel.close()
+  assert.equal(panel.picker.listDirectory, newer)
 }
 async function caseImportPreview() {
   const base = {
@@ -1346,7 +1473,178 @@ async function caseRewindHiding() {
   await panel.close()
 }
 
-const cases = [['failure-retry', caseFailureRetry], ['failure-network', caseFailureNetwork], ['tabs', caseTabs], ['keep-alive', caseKeepAlive], ['confirm-focus', caseConfirmFocus], ['chat-counts', caseChatCounts], ['chat-preview', caseChatPreview], ['chat-preview-below', caseChatPreviewBelow], ['chat-preview-tap', caseChatPreviewTap], ['chat-preview-gone', caseChatPreviewGone], ['files-markdown', caseFilesMarkdown], ['probe-note', caseProbeNote], ['restart-watch', caseRestartWatch], ['update-applies', caseUpdateApplies], ['update-unknown-version', caseUpdateUnknownVersion], ['update-restarts', caseUpdateRestarts], ['update-windows', caseUpdateWindows], ['update-error', caseUpdateError], ['update-manual', caseUpdateManual], ['restart-resume', caseRestartResume], ['restart-already-done', caseRestartAlreadyDone], ['runtime-rollback', caseRuntimeRollback], ['rewind-hiding', caseRewindHiding], ['github-signing', caseGithubSigning], ['skills', caseSkills], ['picker-memory', casePickerMemory], ['picker-memory-seeded', casePickerMemorySeeded], ['picker-memory-stale', casePickerMemoryStale], ['import-preview', caseImportPreview], ['sites-links', caseSitesLinks], ['proxy-bypass', caseProxyBypass]]
+async function caseOneRequestPerSource() {
+  for (const initial of ['overview', 'files']) {
+    const seen = new Map()
+    const fixtures = { ...routes, '/rewind/api/state': { ok: true },
+      '/publish/api/list': { ok: true, sites: [] }, '/dshctl/api/state': { ok: true }, '/ssproxy/api/state': { ok: true },
+      '/browser/api/state': { ok: true }, '/rules/api/config': { ok: true }, '/purge/api/config': { ok: true },
+      '/presets/api/state': { ok: true, items: [] }, '/skills/api/state': { ok: true, items: [] }, '/github/api/state': { ok: true },
+    }
+    const panel = mountPanel(Object.fromEntries(Object.entries(fixtures).map(([key, value]) => [key, async () => {
+      seen.set(key, (seen.get(key) ?? 0) + 1)
+      if (key === '/yukari/api/overview') await new Promise(resolve => setTimeout(resolve, 30))
+      return value
+    }])), { seed: w => w.localStorage.setItem('yukari-dsh-plugin:tab', initial) })
+    await panel.renderMain()
+    const expected = initial === 'overview' ? 13 : 4
+    assert.ok(await panel.waitFor(() => seen.size >= expected && panel.container.textContent.includes('v1.0.0')))
+    await panel.tick()
+    assert.equal([...seen.values()].reduce((a, b) => a + b, 0), expected, JSON.stringify([...seen]))
+    await panel.close()
+  }
+}
+
+async function caseProgressiveTabs() {
+  let chatCalls = 0
+  let rootCalls = 0
+  let releaseRoots
+  const gate = new Promise(resolve => { releaseRoots = resolve })
+  const panel = mountPanel({
+    ...routes,
+    '/chat-manager/api/state': () => { chatCalls++; return routes['/chat-manager/api/state'] },
+    '/files/api/roots': async () => { rootCalls++; await gate; return routes['/files/api/roots'] },
+  })
+  await panel.renderMain()
+  const find = (key, selector) => panelOf(panel.window, key)?.querySelector(selector)
+  assert.ok(await panel.waitFor(() => rootCalls > 0 && find('overview', '.yk-serviceValue')?.textContent === 'cTotal'),
+    'the chat count is visible while file roots are still loading')
+  const flashes = []
+  const observer = new panel.window.MutationObserver(() => {
+    if (find('chats', '[role="status"]')?.textContent === 'loading') flashes.push('chats')
+  })
+  observer.observe(panel.container, { childList: true, subtree: true })
+  tabOf(panel.window, 'chats').click()
+  assert.ok(await panel.waitFor(() => find('chats', '.yk-wsHeader')))
+  observer.disconnect()
+  assert.deepEqual(flashes, [])
+  assert.equal(chatCalls, 1, 'first visit consumes the completed overview response')
+  find('chats', '[aria-label="refresh"]').click()
+  assert.ok(await panel.waitFor(() => chatCalls === 2), 'manual refresh still calls the host')
+  tabOf(panel.window, 'files').click()
+  assert.ok(await panel.waitFor(() => find('files', '[role="status"]')?.textContent === 'loading'),
+    'a slow request still shows its progress')
+  assert.equal(rootCalls, 1, 'the pending request is shared')
+  releaseRoots()
+  assert.ok(await panel.waitFor(() => find('files', 'select')?.value === 'w' && !find('files', '[role="status"]')))
+  await panel.close()
+}
+
+async function caseDisabledStoredTab() {
+  const panel = mountPanel({
+    ...routes,
+    '/yukari/api/overview': { ok: true, overview: { version: '1.0.0', components: { chats: {} } } },
+  }, { seed: w => w.localStorage.setItem('yukari-dsh-plugin:tab', 'files') })
+  await panel.renderMain()
+  assert.ok(await panel.waitFor(() => !tabOf(panel.window, 'files') && panelOf(panel.window, 'overview')?.hidden === false))
+  assert.equal(tabOf(panel.window, 'overview').getAttribute('aria-controls'), 'yukari-panel-overview')
+  await panel.close()
+}
+
+async function caseFileNavigation() {
+  let releaseFolder
+  const gate = new Promise(resolve => { releaseFolder = resolve })
+  const folder = { type: 'dir', name: 'src', path: 'src' }
+  const file = { type: 'file', name: 'a.txt', path: 'a.txt', size: 1 }
+  const panel = mountPanel({
+    ...routes,
+    '/files/api/roots': { ok: true, roots: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }] },
+    '/files/api/list': async url => {
+      const { searchParams } = new URL(url, 'http://localhost')
+      const inFolder = searchParams.get('path') === 'src'
+      if (inFolder) await gate
+      const entries = searchParams.get('root') === 'b' ? [] : inFolder ? [{ ...file, path: 'src/a.txt' }] : [folder, file]
+      return { ok: true, entries }
+    },
+    '/files/api/preview': { ok: true, kind: 'text', text: 'a', truncated: false },
+  }, { seed: w => w.localStorage.setItem('yukari-dsh-plugin:tab', 'files') })
+  await panel.renderMain()
+  const find = selector => panelOf(panel.window, 'files')?.querySelector(selector)
+  const previewAndSelect = async () => {
+    assert.ok(await panel.waitFor(() => find('[aria-label="a.txt"]')))
+    find('[aria-label="a.txt"]').click()
+    find('[aria-label="fPreview"]').click()
+    assert.ok(await panel.waitFor(() => find('.yk-preview') && find('.yk-toolbar .yk-btn-solid')?.disabled === false))
+  }
+  const cleared = () => !find('.yk-preview') && !find('[data-yk-file]') && find('.yk-toolbar .yk-btn-solid')?.disabled
+  await previewAndSelect()
+  find('[data-yk-file="src"] .yk-itemTitle').click()
+  assert.ok(await panel.waitFor(cleared), 'changing folder drops the preview, stale entries and selection before listing')
+  releaseFolder()
+  await previewAndSelect()
+  const workspace = find('select')
+  workspace.value = 'b'
+  workspace.dispatchEvent(new panel.window.Event('change', { bubbles: true }))
+  assert.ok(await panel.waitFor(() => cleared() && workspace.value === 'b'), 'switching workspace clears the old file too')
+  await panel.close()
+}
+
+async function caseBrowserDownloads() {
+  const downloads = []
+  const requests = []
+  let pickers = 0
+  const panel = mountPanel({
+    ...routes,
+    '/files/api/list': { ok: true, entries: [
+      { type: 'file', name: '中文.txt', path: '中文.txt', size: 4 },
+      { type: 'dir', name: 'src', path: 'src' },
+    ] },
+    '/files/api/archive/prepare': (_url, init) => {
+      requests.push([init.method, JSON.parse(init.body)])
+      return { ok: true, ticket: 'token', name: 'w.zip' }
+    },
+  }, { seed: w => w.localStorage.setItem('yukari-dsh-plugin:tab', 'files') })
+  panel.window.showSaveFilePicker = () => { pickers++; throw new Error('unexpected picker') }
+  panel.window.HTMLAnchorElement.prototype.click = function () {
+    downloads.push([this.getAttribute('href'), this.download])
+  }
+  await panel.renderMain()
+  const find = selector => panelOf(panel.window, 'files')?.querySelector(selector)
+  assert.ok(await panel.waitFor(() => find('[aria-label="fDownload"]')))
+  find('[aria-label="fDownload"]').click()
+  find('[role="checkbox"][aria-label="src"]').click()
+  assert.ok(await panel.waitFor(() => find('.yk-toolbar .yk-btn-solid')?.disabled === false))
+  find('.yk-toolbar .yk-btn-solid').click()
+  assert.ok(await panel.waitFor(() => downloads.length === 2))
+  assert.equal(pickers, 0)
+  assert.deepEqual(requests, [['POST', { root: 'w', paths: ['src'] }]])
+  assert.deepEqual(downloads, [
+    ['/files/api/download?root=w&path=' + encodeURIComponent('中文.txt'), '中文.txt'],
+    ['/files/api/archive?ticket=token', 'w.zip'],
+  ])
+  await panel.close()
+}
+
+async function caseNoRewindScans() {
+  const h = React.createElement
+  const Actions = props => h('div', {}, props.extraActions)
+  const Row = props => h('div', {}, props.actions())
+  const entry = { options: { key: 'user' }, component: () => h(Row, { actions: () => h(Actions) }) }
+  let calls = 0, scans = 0
+  const panel = mountPanel({
+    '/rewind/api/state': { ok: true },
+    '/rewind/api/cuts': () => { calls++; return { ok: true, cuts: [] } },
+  }, { chatNodes: [entry] })
+  const scope = panel.window.document.createElement('div')
+  scope.setAttribute('data-conversation-session', 'test')
+  panel.window.document.body.appendChild(scope)
+  const root = ReactDOMClient.createRoot(scope)
+  const query = scope.querySelectorAll.bind(scope)
+  scope.querySelectorAll = selector => {
+    if (selector === '[data-chat-flow-key]') scans++
+    return query(selector)
+  }
+  root.render(Array.from({ length: 100 }, (_, seq) => h('div', { key: seq, 'data-chat-flow-key': seq },
+    h(entry.component, { node: { data: { seq, content: [{ type: 'text', text: 'Hello' }] } }, inputActions: {} }))))
+  assert.ok(await panel.waitFor(() => query('[data-yk-rewind]').length === 100 && calls > 0))
+  await panel.tick()
+  assert.equal(calls, 1)
+  assert.equal(scans, 0)
+  root.unmount()
+  await panel.close()
+}
+
+const cases = [['summary-requests', caseOneRequestPerSource], ['progressive-tabs', caseProgressiveTabs], ['disabled-stored-tab', caseDisabledStoredTab], ['browser-downloads', caseBrowserDownloads], ['file-navigation', caseFileNavigation], ['no-rewind-scans', caseNoRewindScans], ['failure-retry', caseFailureRetry], ['failure-network', caseFailureNetwork], ['tabs', caseTabs], ['keep-alive', caseKeepAlive], ['confirm-focus', caseConfirmFocus], ['chat-counts', caseChatCounts], ['chat-preview', caseChatPreview], ['chat-preview-below', caseChatPreviewBelow], ['chat-preview-tap', caseChatPreviewTap], ['chat-preview-gone', caseChatPreviewGone], ['files-markdown', caseFilesMarkdown], ['file-line-limit', caseFileLineLimit], ['disabled-anchor', caseDisabledAnchor], ['probe-note', caseProbeNote], ['restart-watch', caseRestartWatch], ['update-applies', caseUpdateApplies], ['update-unknown-version', caseUpdateUnknownVersion], ['update-restarts', caseUpdateRestarts], ['update-windows', caseUpdateWindows], ['update-error', caseUpdateError], ['update-manual', caseUpdateManual], ['restart-resume', caseRestartResume], ['restart-already-done', caseRestartAlreadyDone], ['runtime-rollback', caseRuntimeRollback], ['rewind-hiding', caseRewindHiding], ['inline-checks', caseInlineChecks], ['github-signing', caseGithubSigning], ['skills', caseSkills], ['picker-memory', casePickerMemory], ['picker-memory-seeded', casePickerMemorySeeded], ['picker-memory-stale', casePickerMemoryStale], ['import-preview', caseImportPreview], ['sites-links', caseSitesLinks], ['proxy-bypass', caseProxyBypass]]
 for (const [name, run] of cases) {
   await run()
   process.stdout.write(`ok ${name}\n`)

@@ -95,9 +95,9 @@ test('normalize: isolate and intercept survive a copy, they are Loader options',
   assert.equal('note' in stray, false)
 })
 
-test('normalize: a non-list input yields an empty composition, never a throw', () => {
+test('normalize: only an omitted composition defaults to empty', () => {
   assert.deepEqual(normalizeRows(undefined), { plugins: [], notes: [] })
-  assert.deepEqual(normalizeRows({ name: 'x' }), { plugins: [], notes: [] })
+  assert.throws(() => normalizeRows({ name: 'x' }), /plugins/)
 })
 
 /* ------------------------------------------------------------------ validate */
@@ -186,7 +186,7 @@ test('store: entries survive a round trip, and the file is private', async (t) =
     { id: 'yk-blank', name: '空白', plugins: [] },
   ])
   const mode = (await stat(file)).mode & 0o777
-  assert.equal(mode, 0o600)
+  if (process.platform !== 'win32') assert.equal(mode, 0o600)
   const store = readStore(file)
   assert.equal(store.error, null)
   assert.deepEqual(store.entries.map((entry) => entry.id), ['yk-demo', 'yk-blank'])

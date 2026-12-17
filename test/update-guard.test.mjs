@@ -64,7 +64,7 @@ test('update: loopback proxy variables are cleared so the installer goes direct'
     process.env.NODE_USE_ENV_PROXY = '1'
     process.env.NO_PROXY = 'localhost'
     const cleared = releaseLocalEgress()
-    assert.deepEqual(cleared.sort(), [...names].sort())
+    assert.deepEqual(cleared.sort(), (process.platform === 'win32' ? names.slice(0, 3) : [...names]).sort())
     for (const name of names) assert.equal(process.env[name], undefined)
     assert.equal(process.env.NODE_USE_ENV_PROXY, undefined)
     assert.equal(process.env.NO_PROXY, 'localhost', 'the bypass list is harmless without proxy variables')
@@ -118,6 +118,7 @@ async function profileFixture(t) {
 function updateContext(manager, hmr = true) {
   return {
     pluginManager: manager,
+    [Symbol.for('yukari.mounted')]: { proxy: { localPort: 17890 } },
     get: (name) => (name === 'hmr' && hmr ? {} : undefined),
     logger: () => ({ warn: () => {} }),
   }
@@ -128,6 +129,8 @@ test('update: a failed direct-network preflight cancels before the old copy is r
   const { install, before } = await profileFixture(t)
   // 同版本换 commit：这条路径要先卸载，因此必须直连可用。
   const sameVersion = { ...before, latest: before.installed }
+  process.env.HTTPS_PROXY = 'http://127.0.0.1:17890'
+  process.env.HTTP_PROXY = 'http://127.0.0.1:7890'
   let removed = false
   const manager = {
     async listBundles() {
@@ -153,6 +156,8 @@ test('update: a failed direct-network preflight cancels before the old copy is r
     }),
     /direct github unavailable/,
   )
+  assert.equal(process.env.HTTPS_PROXY, 'http://127.0.0.1:17890')
+  assert.equal(process.env.HTTP_PROXY, 'http://127.0.0.1:7890')
   assert.equal(removed, false, 'nothing is uninstalled before direct access is proven')
 })
 
@@ -246,7 +251,7 @@ test('update: the direct child environment keeps everything but the proxy names'
   const env = directChildEnv()
   for (const name of names) assert.equal(env[name], undefined)
   assert.equal(env.DSH_E2E_MARKER, 'kept')
-  assert.equal(env.PATH, process.env.PATH)
+  assert.equal(env[Object.keys(env).find((key) => key.toUpperCase() === 'PATH')], process.env.PATH)
 })
 
 test('update: releasing the host policy is safe when the host module is not reachable', async () => {
@@ -305,4 +310,35 @@ test('update: a missing bundle row reports failure without a second install', as
     return true
   })
   assert.equal(installs, 0, 'the still-installed target is not replaced by a file dependency')
+})
+
+test('a manager failure restores only the released listener and keeps unrelated loopback routes', async (t) => {
+  const { updateProfile } = await import('../index.js')
+  const { install, before } = await profileFixture(t)
+  process.env.HTTP_PROXY = 'http://127.0.0.1:7890'
+  process.env.HTTPS_PROXY = 'http://127.0.0.1:17890'
+  process.env.NODE_USE_ENV_PROXY = '1'
+  const manager = {
+    listBundles: async () => [{ name: 'yukari-dsh-plugin', update: 'git', enabled: true }],
+    async updateBundle() {
+      assert.equal(process.env.HTTP_PROXY, 'http://127.0.0.1:7890')
+      assert.equal(process.env.NODE_USE_ENV_PROXY, '1')
+      assert.equal(process.env.HTTPS_PROXY, undefined)
+      throw new Error('install failed')
+    },
+  }
+  await assert.rejects(updateProfile(updateContext(manager), install, before, { preflight: async () => {} }), /install failed/)
+  assert.equal(process.env.HTTP_PROXY, 'http://127.0.0.1:7890')
+  assert.equal(process.env.HTTPS_PROXY, 'http://127.0.0.1:17890')
+})
+
+test("lock: a repeated release cannot remove the next owner's lock", async t => {
+  const home = await fixture(t)
+  const first = acquireUpdateLock(home)
+  first()
+  const second = acquireUpdateLock(home)
+  first()
+  assert.throws(() => acquireUpdateLock(home), { status: 409 })
+  second()
+  assert.equal(existsSync(path.join(home, '.update-lock', 'owner.json')), false)
 })

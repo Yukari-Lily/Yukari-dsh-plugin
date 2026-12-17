@@ -37,6 +37,7 @@ import {
   scrubTools,
 } from './lib/rewriter.js'
 import { createRetryGate } from './lib/retry-gate.js'
+import { saveFiles } from '../shared/settings.js'
 import { pickSwitches, readSettings, writeSettings } from './lib/settings.js'
 import { installStreamRetry } from './lib/stream-retry.js'
 
@@ -46,11 +47,6 @@ export const inject = ['agentPresets', 'systemPrompt', 'webServer', 'connection'
 
 /** How many recent rewrites the panel can show. */
 const RECENT_CAP = 20
-
-function shortId(id) {
-  const text = typeof id === 'string' ? id : ''
-  return text.length > 10 ? text.slice(0, 10) : text
-}
 
 /**
  * Wrap `ctx.systemPrompt.assemble`.
@@ -149,7 +145,7 @@ export function apply(ctx, config = {}) {
     stats.lastAt = new Date().toISOString()
     stats.recent.push({
       at: stats.lastAt,
-      session: shortId(id),
+      session: id,
       origin: isSubagentContext(context) ? 'subagent' : 'main',
     })
     if (stats.recent.length > RECENT_CAP) stats.recent.splice(0, stats.recent.length - RECENT_CAP)
@@ -362,7 +358,7 @@ export function apply(ctx, config = {}) {
     if (target === '') return { ok: false, reason: 'no-session' }
 
     const agent = [...(typeof agents.list === 'function' ? agents.list() : [])].find(
-      (entry) => entry?.session?.id === target || entry?.id === target || shortId(entry?.session?.id) === target,
+      (entry) => entry?.session?.id === target || entry?.id === target,
     )
     if (!agent) return { ok: false, reason: 'not-live', sessionId: target }
 
@@ -383,7 +379,7 @@ export function apply(ctx, config = {}) {
         .join('\n')
     return {
       ok: true,
-      sessionId: shortId(agent.session?.id ?? target),
+      sessionId: agent.session?.id ?? target,
       hasInject: names.includes(PURGE_SECTION) && textOf(PURGE_SECTION).includes(SENTINEL),
       // 标准模式与会话不匹配时这一段注册着但文本为空，只看段名会把「没有」报成「在」。
       hasAnchor: textOf(ANCHOR_SECTION) !== '',
@@ -446,23 +442,15 @@ export function apply(ctx, config = {}) {
           // POST /purge/api/config
           if (req.method === 'POST' && action === 'config') {
             const body = await readJsonBody(req, BODY_LIMITS.large)
-            if (typeof body.prompt === 'string') {
+            const switches = pickSwitches(body)
+            const hasPrompt = typeof body.prompt === 'string'
+            if (hasPrompt && !body.prompt.trim()) throw new Error('请填写内容或选择恢复默认。')
+            const extra = hasPrompt ? [[promptFile, body.prompt]] : []
+            if (Object.keys(switches).length) settings = writeSettings(settingsFile, switches, settings, extra)
+            else saveFiles(extra)
+            if (hasPrompt) {
               promptText = body.prompt
               isCustom = true
-              try {
-                fs.writeFileSync(promptFile, promptText, 'utf8')
-              } catch (writeError) {
-                ctx.logger?.warn?.('yukari-purge: 保存提示词失败: %s', writeError?.message)
-              }
-            }
-            const switches = pickSwitches(body)
-            if (Object.keys(switches).length > 0) {
-              try {
-                settings = writeSettings(settingsFile, switches, settings)
-              } catch (writeError) {
-                settings = { ...settings, ...switches }
-                ctx.logger?.warn?.('yukari-purge: 保存开关失败: %s', writeError?.message)
-              }
             }
             sendJson(res, 200, snapshot())
             return
@@ -470,13 +458,9 @@ export function apply(ctx, config = {}) {
 
           // POST /purge/api/reset
           if (req.method === 'POST' && action === 'reset') {
+            saveFiles([[promptFile, null]])
             promptText = DEFAULT_PROMPT
             isCustom = false
-            try {
-              if (fs.existsSync(promptFile)) fs.unlinkSync(promptFile)
-            } catch {
-              /* a read-only home keeps the in-memory default */
-            }
             sendJson(res, 200, snapshot())
             return
           }

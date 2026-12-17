@@ -4,7 +4,7 @@
 # 前提是在 npmjs.com 的包设置页把本仓库的 `.github/workflows/publish.yml` 配成
 # trusted publisher（包已存在才能配）。
 #
-# 发布前本地先跑 `node --test test/*.test.mjs`；同一次 push 的 test 工作流也会跑。
+# 必须先通过当前标签对应提交的双平台回归。
 name: publish
 
 on:
@@ -13,10 +13,16 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
+  verify:
+    uses: ./.github/workflows/test.yml
+
   publish:
+    needs: verify
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

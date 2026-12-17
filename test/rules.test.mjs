@@ -220,7 +220,8 @@ test('store: a symbolic-link target and a missing workspace are refused', async 
   const outside = await temporary(t, 'yk-rules-out-')
   const file = path.join(directory, 'rules.md')
   await writeFile(path.join(outside, 'secret.md'), 'secret')
-  await symlink(path.join(outside, 'secret.md'), file)
+  if (process.platform === 'win32') await symlink(outside, file, 'junction')
+  else await symlink(path.join(outside, 'secret.md'), file)
   assert.throws(() => assertWritable(file, { root: directory }), /符号链接/u)
   assert.throws(() => assertWritable(path.join(outside, 'rules.md'), { root: path.join(directory, 'gone') }), /工作区目录不存在/u)
 })
@@ -290,5 +291,5 @@ test('settings: defaults < row config < saved file, and the file is atomic', asy
   assert.deepEqual(saved, { global: true, project: false, tailAnchor: false })
   assert.equal(readSettings(file).tailAnchor, false)
   const mode = (await stat(file)).mode & 0o777
-  assert.equal(mode, 0o600)
+  if (process.platform !== 'win32') assert.equal(mode, 0o600)
 })

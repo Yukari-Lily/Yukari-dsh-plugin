@@ -9,12 +9,25 @@
  * @module yukari-dsh-plugin/shared/busy
  */
 
+import { appError } from './http.js'
+
 /** What the holder is doing, or null when the lock is free. */
-let holder = null
+const lock = globalThis[Symbol.for('yukari.operations')] ??= { holder: null, restarting: false }
+
+/** The acknowledgement can precede process replacement by several seconds. */
+export function reserveRestart() {
+  if (lock.restarting) throw appError('重启已经在队列里', 'restart-queued', undefined, 409)
+  lock.restarting = true
+  let active = true
+  return () => {
+    if (active) lock.restarting = false
+    active = false
+  }
+}
 
 /** Label of the operation holding the lock, or null when idle. */
 export function busyLabel() {
-  return holder
+  return lock.restarting ? '重启' : lock.holder
 }
 
 /**
@@ -24,17 +37,17 @@ export function busyLabel() {
  * @returns whatever `work` returns.
  */
 export async function runExclusive(label, work) {
-  const current = holder
+  const current = busyLabel()
   if (current !== null) {
     const error = new Error(`正在${current}，请等待完成后再试`)
     error.status = 409
     error.appCode = 'busy'
     throw error
   }
-  holder = label
+  lock.holder = label
   try {
     return await work()
   } finally {
-    holder = null
+    lock.holder = null
   }
 }

@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { MARKER_SOURCE_KIND, MARKER_TEXT, markerData, markerOptions } from '../host/rewind/lib/marker.js'
 import { cutsOf, planCut, surfaceNodes } from '../host/rewind/lib/surface.js'
-import { createSnapshotStore } from '../host/rewind/lib/store.js'
+import { createSnapshotStore, MAX_AGE_MS } from '../host/rewind/lib/store.js'
 import { createRewind } from '../host/rewind/lib/controller.js'
 
 /** 一条按顺序追加的 surface 事件。 */
@@ -223,8 +223,9 @@ test('P1-31: capture refuses symlinks, including one hiding an escape', async ()
   const outside = path.join(base, 'outside')
   await fs.mkdir(outside)
   await fs.writeFile(path.join(outside, 'x.txt'), 'secret')
-  await fs.symlink(path.join(outside, 'x.txt'), path.join(work, 'link.txt'))
-  await fs.symlink(outside, path.join(work, 'linkdir'))
+  if (process.platform === 'win32') await fs.symlink(outside, path.join(work, 'link.txt'), 'junction')
+  else await fs.symlink(path.join(outside, 'x.txt'), path.join(work, 'link.txt'))
+  await fs.symlink(outside, path.join(work, 'linkdir'), process.platform === 'win32' ? 'junction' : 'dir')
 
   assert.deepEqual(await captureFile(store, work, path.join(work, 'link.txt')), { skipped: 'symlink' })
   assert.deepEqual(await captureFile(store, work, path.join(work, 'linkdir', 'x.txt')), { skipped: 'outside-workspace' })
@@ -259,7 +260,8 @@ test('P1-31: restore refuses a target that turned into a symlink after the captu
   await fs.writeFile(file, 'before')
   await captureFile(store, work, file)
   await fs.rm(file)
-  await fs.symlink(outside, file)
+  if (process.platform === 'win32') await fs.symlink(base, file, 'junction')
+  else await fs.symlink(outside, file)
 
   const plan = await planFiles(store, work, 3)
   assert.deepEqual(plan.files, [])
@@ -531,6 +533,11 @@ test('P1-34: edit and apply_patch are captured like write', async () => {
     [edited, added, moved, removed],
   )
   assert.ok(patchReceipts.every((receipt) => receipt.stored === true))
+  assert.equal(patchReceipts[0].reused, true)
+  const retry = exec('write', { file_path: added, content: 'retry' })
+  const reused = await rewind.capture(retry)
+  assert.equal(reused[0].reused, true)
+  assert.deepEqual(await rewind.confirm(retry, reused, { isError: true }), { dropped: 0 })
 
   // 现在把文件改成"工具写过之后"的样子，回撤必须能把四种改动都退回去。
   await fs.writeFile(edited, 'after')
@@ -728,7 +735,7 @@ test('the component mounts against a minimal context', async () => {
   assert.equal(routes[0].path, '/rewind/api')
   assert.equal(typeof routes[0].handler, 'function')
   // 捕获挂在工具真正执行的位置（审批与守卫之后），而不是权限门之前。
-  assert.deepEqual(events, ['tools/execute'])
+  assert.deepEqual(events, ['api-session/removed', 'tools/execute'])
   for (const dispose of disposers) assert.equal(typeof dispose, 'function', 'every effect returns its disposer')
 
   // 真的走一遍路由：没有持久化服务时，读一个不存在的会话得到 404 JSON。
@@ -816,4 +823,217 @@ test('the marker carries the cut start so the client can derive the span', () =>
   const data = markerData({ startSeq: 7, endSeq: 9, shadowed: [7, 8, 9] })
   assert.equal(data.source.kind, MARKER_SOURCE_KIND)
   assert.equal(data.source.start, 7)
+})
+
+function transaction(work, store) {
+  const live = fakeSession('s1', [appended(0), appended(1, 'assistant/message')], { cwd: work })
+  const fsService = fakeHostFs(work)
+  const ctx = fakeCtx({ sessions: { get: () => live }, agents: { get: () => undefined }, fsService, workspaceRoot: work })
+  const request = { sessionId: 's1', seq: 0, restoreFiles: true }
+  return { request, live, fsService, ctx, rewind: createRewind({ ctx, store }) }
+}
+
+test('a preview cannot expand to new paths or overwrite changed contents', async () => {
+  const { work, store } = await storeFixture()
+  const { rewind, request, fsService } = transaction(work, store)
+  const target = path.join(work, 'late.txt')
+  const first = await rewind.plan(request)
+  await captureFile(store, work, target)
+  await fs.writeFile(target, 'new')
+  await assert.rejects(rewind.apply({ ...request, planToken: first.planToken }), { appCode: 'rewind-stale' })
+  const next = await rewind.plan(request)
+  await fs.writeFile(target, 'edited outside the agent')
+  await assert.rejects(rewind.apply({ ...request, planToken: next.planToken }), { appCode: 'rewind-stale' })
+  assert.deepEqual(fsService.calls, [])
+})
+
+test('a missed initial snapshot blocks an intermediate restore', async () => {
+  const { work, store } = await storeFixture()
+  const file = path.join(work, 'large.txt')
+  await fs.writeFile(file, Buffer.alloc(1024 * 1024 + 1))
+  await captureFile(store, work, file, 2)
+  await fs.writeFile(file, 'intermediate')
+  await captureFile(store, work, file, 4)
+  await fs.writeFile(file, 'last')
+  const plan = await planFiles(store, work, 0)
+  assert.deepEqual(plan.files, [])
+  assert.deepEqual(plan.skipped, [{ path: file, reason: 'too-large' }])
+  const result = await store.restore('s1', 0, { workspaceRoot: work, io: testIo() })
+  assert.deepEqual(result.skipped, plan.skipped)
+  assert.equal(await fs.readFile(file, 'utf8'), 'last')
+})
+
+test('only snapshots in the requested range need to be read', async () => {
+  const { root, work } = await storeFixture()
+  const target = path.join(work, 'late.txt')
+  let reads = 0
+  const fake = {
+    ...fs,
+    readdir: async () => Array.from({ length: 5001 }, (_, i) => String(i + 1).padStart(8, '0') + '-aaaaaaaaaaaaaaaa.json'),
+    readFile: async file => {
+      if (!file.endsWith('.json') || file.endsWith('.journal.json')) throw Object.assign(new Error(), { code: 'ENOENT' })
+      reads++
+      return JSON.stringify({ path: target, existed: false, root: work, anchorSeq: 5001 })
+    },
+  }
+  const plan = await planFiles(createSnapshotStore({ root, fs: fake }), work, 5000)
+  assert.equal(reads, 1)
+  assert.deepEqual(plan.files, [{ path: target, action: 'delete' }])
+})
+
+for (const mode of ['continue', 'rollback']) {
+  test('after a marker error the original operation can ' + mode + ' across reload', async () => {
+    const { work, root, store } = await storeFixture()
+    const file = path.join(work, 'saved.txt')
+    await fs.writeFile(file, 'before')
+    await captureFile(store, work, file, 1)
+    await fs.writeFile(file, 'after')
+    const { live, rewind, request, ctx, fsService } = transaction(work, store)
+    const original = live.append
+    live.append = () => { throw new Error('no marker') }
+    const { planToken } = await rewind.plan(request)
+    await assert.rejects(rewind.apply({ ...request, planToken }), /no marker/)
+    assert.equal(await store.forget('s1'), false)
+    assert.equal(await fs.readFile(file, 'utf8'), 'before')
+    live.append = original
+    const reloaded = createRewind({ ctx, store: createSnapshotStore({ root }) })
+    assert.equal((await reloaded.plan(request)).recovery, true)
+    await reloaded.resume({ ...request, mode })
+    assert.equal(await fs.readFile(file, 'utf8'), mode === 'continue' ? 'before' : 'after')
+    assert.equal(fsService.calls.length, mode === 'continue' ? 1 : 2)
+    assert.equal(live.snapshotEvents().length, mode === 'continue' ? 3 : 2)
+    assert.equal(await store.recovery('s1'), null)
+  })
+}
+
+test('flush failure after append only retries persistence, never file writes or a second marker', async t => {
+  const { base, work, store } = await storeFixture()
+  t.after(() => fs.rm(base, { recursive: true, force: true }))
+  const file = path.join(work, 'durable.txt')
+  await fs.writeFile(file, 'before')
+  await captureFile(store, work, file, 1)
+  await fs.writeFile(file, 'after')
+  const { live, rewind, request, ctx, fsService } = transaction(work, store)
+  let fail = true
+  ctx.get('sessions').flush = async () => { if (fail) throw new Error('flush interrupted') }
+  const { planToken } = await rewind.plan(request)
+  await assert.rejects(rewind.apply({ ...request, planToken }), /flush interrupted/)
+  assert.equal((await rewind.plan(request)).marked, true)
+  await assert.rejects(rewind.resume({ ...request, mode: 'rollback' }), /回撤标记/)
+  fail = false
+  const result = await rewind.resume({ ...request, mode: 'continue' })
+  assert.equal(result.cuts.length, 1)
+  assert.equal(live.snapshotEvents().length, 3)
+  assert.equal(fsService.calls.length, 1)
+  assert.equal(await store.recovery('s1'), null)
+})
+
+test('two captures at the same anchor preserve the first version', async () => {
+  const { work, store } = await storeFixture()
+  const file = path.join(work, 'same.txt')
+  await fs.writeFile(file, 'original')
+  await captureFile(store, work, file, 1)
+  await fs.writeFile(file, 'intermediate')
+  await captureFile(store, work, file, 1)
+  await fs.writeFile(file, 'final')
+  await store.restore('s1', 0, { workspaceRoot: work, io: testIo() })
+  assert.equal(await fs.readFile(file, 'utf8'), 'original')
+})
+
+test('expiration leaves no contents or paths and cannot promote an intermediate snapshot', async () => {
+  const { root, work } = await storeFixture()
+  const file = path.join(work, 'private.txt'), large = path.join(work, 'large.txt')
+  const old = Date.now() - MAX_AGE_MS - 60_000
+  const store = createSnapshotStore({ root, now: () => old })
+  await fs.writeFile(file, 'original')
+  await captureFile(store, work, file, 1)
+  await fs.writeFile(large, Buffer.alloc(1024 * 1024 + 1))
+  await captureFile(store, work, large, 2)
+  const [entry] = await store.entries('s1')
+  await fs.utimes(entry.file, new Date(old), new Date(old))
+  await fs.writeFile(file, 'intermediate')
+  await captureFile(store, work, file, 4)
+  await fs.writeFile(file, 'last')
+  const fresh = createSnapshotStore({ root })
+  await fresh.sweep()
+  await assert.rejects(fs.stat(entry.file), /ENOENT/)
+  const records = await fs.readFile(path.join(root, 's1', 'skipped.jsonl'), 'utf8')
+  assert.doesNotMatch(records, /private\.txt|large\.txt|original/)
+  const plan = await planFiles(fresh, work, 0)
+  assert.deepEqual(plan.files, [])
+  assert.equal(plan.expired, 1)
+  assert.deepEqual(plan.skipped, [{ path: file, reason: 'expired' }])
+  assert.deepEqual((await planFiles(fresh, work, 3)).files, [{ path: file, action: 'write' }])
+  await fresh.restore('s1', 0, { workspaceRoot: work, io: testIo(), expected: plan.revision })
+  assert.equal(await fs.readFile(file, 'utf8'), 'last')
+  assert.equal((await planFiles(fresh, work, 0)).expired, 0)
+})
+
+test('a sweep interrupted while saving expiry markers never drops the only original', async () => {
+  const { root, work, store } = await storeFixture()
+  const file = path.join(work, 'private.txt')
+  await fs.writeFile(file, 'before')
+  await captureFile(store, work, file)
+  const broken = createSnapshotStore({ root, now: () => Date.now() + MAX_AGE_MS + 1000,
+    fs: { ...fs, async rename(source, dest) {
+      if (dest.endsWith('skipped.jsonl')) throw new Error('disk full')
+      await fs.rename(source, dest)
+    } },
+  })
+  await broken.sweep()
+  assert.equal((await store.entries('s1')).length, 1)
+  assert.deepEqual((await planFiles(store, work, 0)).files, [{ path: file, action: 'write' }])
+})
+
+test('a multi-file restore survives a lost completion record and avoids per-file journal rewrites', async () => {
+  const { root, work, store } = await storeFixture()
+  const files = Array.from({ length: 12 }, (_, i) => path.join(work, i + '.txt'))
+  for (const file of files) {
+    await fs.writeFile(file, 'original')
+    await captureFile(store, work, file)
+    await fs.writeFile(file, 'latest')
+  }
+  let writes = 0
+  const interrupted = createSnapshotStore({ root, fs: {
+    ...fs, async rename(source, dest) {
+      if (dest.endsWith('.journal.json')) {
+        writes++
+        const state = JSON.parse(await fs.readFile(source, 'utf8'))
+        if (state.status === 'files-ready') throw new Error('lost checkpoint')
+      }
+      await fs.rename(source, dest)
+    },
+  } })
+  const io = testIo()
+  await assert.rejects(interrupted.restore('s1', 0, { workspaceRoot: work, io }), /lost checkpoint/)
+  assert.equal(io.calls.length, files.length)
+  assert.ok(writes <= 3)
+  const fresh = createSnapshotStore({ root, now: () => Date.now() + MAX_AGE_MS + 60_000 })
+  await fresh.sweep()
+  assert.equal((await fresh.entries('s1')).length, files.length)
+  const result = await fresh.restore('s1', 0, { workspaceRoot: work, io, resume: true })
+  assert.equal(result.restored, files.length)
+  assert.equal(io.calls.length, files.length, 'no write replay')
+  assert.equal(await fresh.recovery('s1'), null)
+})
+
+test('a rescue copy failure is detected before any workspace file changes', async () => {
+  const { root, work, store } = await storeFixture()
+  for (const name of ['a.txt', 'b.txt']) {
+    const file = path.join(work, name)
+    await fs.writeFile(file, 'before')
+    await captureFile(store, work, file)
+    await fs.writeFile(file, 'after')
+  }
+  const broken = createSnapshotStore({ root, fs: {
+    ...fs, async rename(source, dest) {
+      if (dest.endsWith('b.txt')) throw new Error('full rescue volume')
+      await fs.rename(source, dest)
+    },
+  } })
+  const io = testIo()
+  await assert.rejects(broken.restore('s1', 0, { workspaceRoot: work, io }), /full rescue volume/)
+  assert.deepEqual(io.calls, [])
+  const fresh = createSnapshotStore({ root })
+  assert.equal((await fresh.restore('s1', 0, { workspaceRoot: work, io, resume: true })).restored, 2)
 })

@@ -16,8 +16,10 @@
  * @module @local/dsh-control/lib/restart
  */
 import { spawn } from 'node:child_process'
-import { appendFile, mkdir, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir } from 'node:fs/promises'
 import path from 'node:path'
+import { reserveRestart } from '../../shared/busy.js'
+import { appError } from '../../shared/http.js'
 
 /** The modes the config accepts. */
 export const MODES = ['auto', 'execve', 'exit', 'command']
@@ -38,18 +40,22 @@ export function execveArgv() {
 /**
  * Pick the strategy for one restart.
  * @param {{ mode?: string, command?: string }} config - plugin config.
- * @returns {{ strategy: 'command' | 'execve' | 'exit', reason: string, argv?: string[] }} the plan.
+ * @returns {{ strategy: string, reason: string, command?: string }} Only display fields are enumerable.
  */
 export function planRestart(config = {}) {
   const mode = MODES.includes(String(config.mode ?? 'auto')) ? String(config.mode ?? 'auto') : 'auto'
   const command = String(config.command ?? '').trim()
-  const argv = execveArgv()
-  if (mode === 'command') return { strategy: 'command', reason: 'restartCommand', argv }
-  if (mode === 'execve' && canExecve) return { strategy: 'execve', reason: 're-exec in place', argv }
-  if (mode === 'exit') return { strategy: 'exit', reason: 'exit and let the supervisor restart', argv }
-  if (command !== '') return { strategy: 'command', reason: 'restartCommand', argv }
-  if (canExecve) return { strategy: 'execve', reason: 're-exec in place', argv }
-  return { strategy: 'exit', reason: 'no execve on this Node; exit and let the supervisor restart', argv }
+  if (mode === 'command' && !command) throw missingCommand()
+  if (mode === 'exit') return { strategy: 'exit', reason: 'exit and let the supervisor restart' }
+  if (command && (mode !== 'execve' || !canExecve)) {
+    return Object.defineProperty({ strategy: 'command', reason: 'restartCommand' }, 'command', { value: command })
+  }
+  if (canExecve) return { strategy: 'execve', reason: 're-exec in place' }
+  return { strategy: 'exit', reason: 'no execve on this Node; exit and let the supervisor restart' }
+}
+
+function missingCommand() {
+  return appError('请先填写自定义重启命令', 'restart-command-required', undefined, 400)
 }
 
 /**
@@ -69,37 +75,43 @@ async function journal(file, record) {
 
 /**
  * Perform the planned restart after `delayMs`.
- * @param {{ strategy: string, argv?: string[], command?: string }} plan - from {@link planRestart}.
- * @param {{ delayMs?: number, journalFile?: string, reason?: string }} options - timing and bookkeeping.
+ * @param {{ strategy: string, command?: string }} plan - from {@link planRestart}.
+ * @param {{ delayMs?: number, journalFile?: string, reason?: string, spawn?: typeof spawn }} options - timing and bookkeeping.
  * @returns {{ scheduled: true, strategy: string, delayMs: number }} acknowledgement.
  */
 export function scheduleRestart(plan, options = {}) {
   const delayMs = Number.isFinite(options.delayMs) ? Math.max(0, Number(options.delayMs)) : 800
+  if (plan.strategy === 'command' && !plan.command?.trim()) throw missingCommand()
+  const release = reserveRestart()
+  const record = (status) => {
+    if (options.journalFile) {
+      void journal(options.journalFile, { strategy: plan.strategy, reason: options.reason ?? '', pid: process.pid, status })
+    }
+  }
   const fire = () => {
     if (plan.strategy === 'command') {
-      const child = spawn('sh', ['-c', plan.command], { detached: true, stdio: 'ignore' })
-      child.unref()
+      const failed = () => { release(); record('failed') }
+      try {
+        const child = (options.spawn ?? spawn)('sh', ['-c', plan.command], { detached: true, stdio: 'ignore', windowsHide: true })
+        child.once('error', failed)
+        child.once('exit', (code) => code === 0 ? release() : failed())
+        child.unref()
+      } catch {
+        failed()
+      }
       return
     }
     if (plan.strategy === 'execve') {
       try {
-        process.execve(process.execPath, plan.argv, { ...process.env })
+        process.execve(process.execPath, execveArgv(), { ...process.env })
         return
       } catch {
-        // Fall through: an image swap that is refused still has to restart.
+        // Fall back to the configured supervisor.
       }
     }
     process.exit(0)
   }
-  if (options.journalFile !== undefined) {
-    void journal(options.journalFile, {
-      strategy: plan.strategy,
-      reason: options.reason ?? '',
-      argv: plan.argv ?? null,
-      command: plan.command ?? null,
-      pid: process.pid,
-    })
-  }
+  record('scheduled')
   setTimeout(fire, delayMs)
   return { scheduled: true, strategy: plan.strategy, delayMs }
 }

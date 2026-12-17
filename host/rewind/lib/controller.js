@@ -216,19 +216,7 @@ export function createRewind({ ctx, store }) {
     return { event, cut }
   }
 
-  /**
-   * 预览指纹：只认"回撤到哪条消息"。
-   *
-   * 回撤范围是"目标消息到 surface 末尾"，日志在确认之后继续增长是常态：回合还在
-   * 跑、助手刚落一条消息、操作者又发了一句。那些内容本来就该一起撤掉，把它们算进
-   * 指纹只会让"停掉回合再回撤"永远失败（旧实现连日志长度一起算，于是每次停回合
-   * 都会报"回撤范围与确认时不同"）。真正需要挡住的是目标本身变了：那条消息被
-   * 后来的回撤标记盖掉时，`targetOf` 会先报"这条消息已经不在当前对话里"。
-   * @param sessionId - 会话 id。
-   * @param seq - 目标消息的序号。
-   * @param events - 日志事件。
-   * @returns 指纹。
-   */
+  // Bind the target independently of the growing assistant tail.
   function signatureOf(sessionId, seq, events) {
     const target = events[seq]
     return createHash('sha256')
@@ -264,16 +252,27 @@ export function createRewind({ ctx, store }) {
     assertSessionId(sessionId)
     if (!Number.isSafeInteger(seq) || seq < 0) throw failure(400, '未指定回撤到的消息。')
     const events = await eventsOf(sessionId)
+    // The in-memory marker can precede a failed durable flush. Only retry that
+    // flush, never offer to reverse the files behind an already visible cut.
+    if (cutsOf(events).some(cut => cut.start === seq)) {
+      const journal = await store.activeJournal(sessionId, seq)
+      if (journal && ['files-ready', 'committed'].includes(journal.status)) {
+        return { recovery: true, marked: true, files: [], skipped: [] }
+      }
+    }
     const { cut } = targetOf(events, seq)
     const session = liveSession(sessionId)
     const files = await store.planRestore(sessionId, seq, { workspaceRoot: session === undefined ? undefined : workspaceRootOf(session) })
-    const signature = signatureOf(sessionId, seq, events)
-    rememberPlan(planKey(sessionId, seq), { signature, at: Date.now() })
+    const identity = signatureOf(sessionId, seq, events)
+    const signature = createHash('sha256').update(identity).update(files.revision ?? '').digest('hex')
+    rememberPlan(planKey(sessionId, seq), { signature, identity, revision: files.revision, at: Date.now() })
     return {
       startSeq: cut.startSeq,
       endSeq: cut.endSeq,
       // 面板拿它判断确认期间会话有没有变化；apply 会核对同一个值。
       planToken: signature,
+      recovery: files.recovery,
+      rollbackOnly: files.rollbackOnly,
       // 界面显示的是"撤下几条对话"，也就是区间里用户自己发的消息条数；
       // surface 节点数与屏幕上行数都不直观（一次对话可能带很多工具调用行）。
       human: humanMessages(events, cut.shadowed),
@@ -281,98 +280,105 @@ export function createRewind({ ctx, store }) {
       tail: Math.max(0, events.length - 1 - seq),
       files: files.files,
       skipped: files.skipped,
+      expired: files.expired,
       duplicates: files.duplicates,
     }
   }
 
-  /** 还原文件；没有宿主文件系统时不写任何东西，直接报错。 */
-  async function restoreFilesFor(sessionId, seq, session) {
-    const io = hostIo(session)
-    if (io === undefined) throw failure(409, '宿主文件系统不可用，无法还原文件。', 'rewind-no-fs')
-    return store.restore(sessionId, seq, { workspaceRoot: workspaceRootOf(session), io })
+  async function flush(session) {
+    await sessions.flush?.(session)
+    await persistence?.flush?.()
   }
 
-  /**
-   * 执行：按需还原文件，然后追加标记。
-   * @param request - `{ sessionId, seq, restoreFiles, planToken }`。
-   */
-  async function apply({ sessionId, seq, restoreFiles, planToken }) {
+  async function apply({ sessionId, seq, restoreFiles, planToken }, resuming = false) {
     assertSessionId(sessionId)
     if (!Number.isSafeInteger(seq) || seq < 0) throw failure(400, '未指定回撤到的消息。')
     const session = liveSession(sessionId)
-    if (session === undefined) throw failure(409, '会话没有在运行中的 Host 里加载。', 'rewind-not-loaded')
-    // 先确认目标合法再打断回合：不合法的目标不该把正在跑的回合停掉。
+    if (!session) throw failure(409, '会话没有在运行中的 Host 里加载。', 'rewind-not-loaded')
     const before = await readSessionEvents(session)
     targetOf(before, seq)
     const key = planKey(sessionId, seq)
     const stored = peekPlan(key)
-    const previewed = typeof planToken === 'string' && planToken !== ''
-    if (previewed) {
-      // 只认预览端点发出去的标识：重新算一个哈希并不能证明用户看过这个范围。
-      if (stored === undefined || stored === null || stored.signature !== planToken || signatureOf(sessionId, seq, before) !== planToken) {
-        throw failure(409, '预览已失效，请重新预览后再回撤。', 'rewind-stale')
-      }
+    const identity = signatureOf(sessionId, seq, before)
+    const stale = () => failure(409, '预览已失效，请重新预览后再回撤。', 'rewind-stale')
+    if (!resuming && (restoreFiles || planToken)) {
+      if (!stored || stored.signature !== (planToken ?? stored.signature) || stored.identity !== identity) throw stale()
     }
+
     await settle(sessionId)
-    // 停回合期间日志会继续增长（助手最后一条消息、被取消的工具结果），那正是操作者
-    // 想一起撤掉的部分。只要目标消息还在 surface 上，范围就仍然是"它到末尾"。
     const after = await readSessionEvents(session)
     const current = targetOf(after, seq)
-    if (previewed && signatureOf(sessionId, seq, after) !== planToken) {
-      throw failure(409, '目标消息已变化，请重新预览。', 'rewind-stale')
+    if (signatureOf(sessionId, seq, after) !== identity) throw stale()
+    const pending = await store.recovery(sessionId)
+    if (pending && (!resuming || pending.targetSeq !== seq)) {
+      throw failure(409, `请先处理第 ${pending.targetSeq} 条消息的还原记录。`, 'rewind-recovery')
     }
-    // 文件先还原、成功后再切对话：失败时会话保持不动，可以继续或回滚。
-    const files =
-      restoreFiles === true
-        ? await restoreFilesFor(sessionId, seq, session)
-        : { restored: 0, deleted: 0, skipped: [], failed: [], notes: [], journal: null }
-    if (files.failed.length > 0) {
-      const detail = files.failed.map((item) => `${item.path}：${item.reason}`).join('；')
-      throw failure(409, `还原文件失败（${files.failed.length} 个）：${detail}。对话未回撤，可继续或回滚已还原的文件。`, 'rewind-restore-failed', { count: files.failed.length })
+    let marker
+    const commit = async () => {
+      const latest = await readSessionEvents(session)
+      const { cut } = targetOf(latest, seq)
+      if (signatureOf(sessionId, seq, latest) !== identity || cut.endSeq !== current.cut.endSeq) throw stale()
+      marker = await session.append('user/message', markerData(cut), markerOptions(cut))
+      await flush(session)
     }
-    const marker = session.append('user/message', markerData(current.cut), markerOptions(current.cut))
+    let files = { restored: 0, deleted: 0, skipped: [], notes: [] }
+    if (restoreFiles) {
+      const io = hostIo(session)
+      if (!io) throw failure(409, '宿主文件系统不可用，无法还原文件。', 'rewind-no-fs')
+      files = await store.restore(sessionId, seq, {
+        workspaceRoot: workspaceRootOf(session), io, commit, identity,
+        expected: resuming ? undefined : stored.revision, resume: resuming,
+      })
+      if (files.failed.length) {
+        const detail = files.failed.map(item => `${item.path}：${item.reason}`).join('；')
+        throw failure(409, `还原文件失败：${detail}。可继续或回滚。`, 'rewind-restore-failed', { count: files.failed.length })
+      }
+    } else await commit()
     plans.delete(key)
     return {
-      markerSeq: marker.seq,
-      hidden: current.cut.shadowed.length,
+      markerSeq: marker.seq, hidden: current.cut.shadowed.length,
       cuts: cutsOf(await readSessionEvents(session)),
-      restored: files.restored,
-      deleted: files.deleted,
-      skipped: files.skipped,
-      notes: files.notes,
+      restored: files.restored, deleted: files.deleted, skipped: files.skipped, notes: files.notes,
     }
   }
 
-  /**
-   * 处理一次失败的还原：继续剩下的条目，或把已经写下去的内容回滚。
-   * @param request - `{ sessionId, seq, mode: 'continue' | 'rollback' }`。
-   */
+  /** A crash between append and cleanup must never append the same marker twice. */
+  async function finishMarked(sessionId, session, cuts, seq) {
+    const journal = seq === undefined ? await store.recovery(sessionId) : await store.activeJournal(sessionId, seq)
+    if (!journal || !['files-ready', 'committed'].includes(journal.status) || !cuts.some(cut => cut.start === journal.targetSeq)) return false
+    if (session) await flush(session)
+    await store.finish(sessionId, journal.targetSeq)
+    return true
+  }
+
   async function resume({ sessionId, seq, mode }) {
     assertSessionId(sessionId)
     if (!Number.isSafeInteger(seq) || seq < 0) throw failure(400, '未指定回撤到的消息。')
     const session = liveSession(sessionId)
-    if (session === undefined) throw failure(409, '会话没有在运行中的 Host 里加载。', 'rewind-not-loaded')
-    const io = hostIo(session)
-    if (io === undefined) throw failure(409, '宿主文件系统不可用，无法处理文件还原。')
-    if (mode === 'rollback') {
-      const result = await store.rollback(sessionId, seq, { io })
-      return {
-        rolledBack: result.reverted,
-        failed: result.failed,
-        notes: result.failed.map((item) => `回滚失败 ${item.path}：${item.reason}`),
+    if (!session) throw failure(409, '会话没有在运行中的 Host 里加载。', 'rewind-not-loaded')
+    const existing = cutsOf(await readSessionEvents(session))
+    if (existing.some(cut => cut.start === seq)) {
+      if (mode !== 'continue' || !await finishMarked(sessionId, session, existing, seq)) {
+        throw failure(409, '聊天回撤标记已生效，不能单独回滚文件。')
       }
+      return { cuts: existing }
     }
-    const result = await store.restore(sessionId, seq, { workspaceRoot: workspaceRootOf(session), io })
-    return { restored: result.restored, deleted: result.deleted, skipped: result.skipped, failed: result.failed, notes: result.notes }
+    if (mode === 'continue') return apply({ sessionId, seq, restoreFiles: true }, true)
+    if (mode !== 'rollback') throw failure(400, '未指定恢复操作。')
+    const io = hostIo(session)
+    if (!io) throw failure(409, '宿主文件系统不可用，无法处理文件还原。')
+    await settle(sessionId)
+    const result = await store.rollback(sessionId, seq, { io, workspaceRoot: workspaceRootOf(session) })
+    if (result.failed.length) throw failure(409, result.failed.map(item => `${item.path}：${item.reason}`).join('；'))
+    plans.delete(planKey(sessionId, seq))
+    return { rolledBack: result.reverted }
   }
 
-  /**
-   * 一个会话已经发生过的回撤区间，界面冷加载时用来隐藏被撤的行。
-   * @param sessionId - 会话 id。
-   */
   async function cuts(sessionId) {
     assertSessionId(sessionId)
-    return cutsOf(await eventsOf(sessionId))
+    const result = cutsOf(await eventsOf(sessionId))
+    if (!pending.has(sessionId) && result.length) await finishMarked(sessionId, liveSession(sessionId), result)
+    return result
   }
 
   /**
@@ -414,7 +420,7 @@ export function createRewind({ ctx, store }) {
     const anchorSeq = receipts?.find(item => item.stored)?.anchorSeq
     if (typeof sessionId !== 'string' || !Number.isSafeInteger(anchorSeq)) return { dropped: 0 }
     const targets = (Array.isArray(receipts) ? receipts : [])
-      .filter((receipt) => receipt.stored === true && receipt.existed === false)
+      .filter((receipt) => receipt.stored === true && !receipt.reused && receipt.existed === false)
       .map((receipt) => receipt.target)
     return store.confirm({ sessionId, anchorSeq, targets, failed: result?.isError === true })
   }

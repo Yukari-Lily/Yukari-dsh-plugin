@@ -27,6 +27,8 @@ const TABLE = (() => {
 
 /** 非 zip64 的 ZIP 字段全是 32 位；更大的归档只能拒绝，不能悄悄截断。 */
 const UINT32_MAX = 0xffffffff
+// 0xffff is the ZIP64 sentinel, including in our own reader.
+export const MAX_ARCHIVE_FILES = 0xfffe
 
 /** 本地文件头与中央目录记录的固定长度。 */
 const LOCAL_HEADER_BYTES = 30
@@ -199,6 +201,7 @@ async function writeFileEntry(response, entry, offset) {
     transform(chunk, _encoding, callback) {
       checksum = crc32Update(checksum, chunk)
       size += chunk.length
+      if (size > entry.info.size) return callback(new Error('归档期间文件已改变'))
       callback(null, chunk)
     },
   })
@@ -251,41 +254,44 @@ async function writeDirectoryEntry(response, entry, offset) {
   return { ...record, consumed: header.length + name.length }
 }
 
-/**
- * Write a ZIP archive of the given files to a response stream.
- *
- * The only per-entry ceiling is what a non-zip64 archive can address: files are
- * streamed, so a large one costs time, not memory. A fixed per-file cap would
- * only decide for the operator which of their own files are downloadable.
- * @param response - writable HTTP response.
- * @param entries - `{ name, path }`, where `name` is the archive path.
- * @param options - `maxTotalBytes`: the archive ceiling; defaults to the ZIP32 limit.
- * @returns the number of entries and bytes written.
- */
-export async function writeZip(response, entries, options = {}) {
+/** Validate entry names, file sizes and the ZIP32 envelope before streaming. */
+export async function planZip(entries, options = {}) {
   const maxTotalBytes = options.maxTotalBytes ?? UINT32_MAX
-  const written = []
-  let offset = 0
   let total = 0
 
   // Preflight before the first byte: a limit hit halfway through would already
   // have sent a 200 and a partial archive, which the client cannot tell from a
   // truncated one it should not have received.
+  if (entries.length > MAX_ARCHIVE_FILES) throw new Error(`ZIP 最多包含 ${MAX_ARCHIVE_FILES} 个条目（含目录）`)
+  let bound = 22 // end of central directory
   const planned = []
   for (const entry of entries) {
-    const info = await stat(entry.path)
+    const info = entry.info ?? await stat(entry.path)
+    if (!info.isDirectory() && !info.isFile()) continue
+    const length = Buffer.byteLength(entry.name) + (info.isDirectory() && !entry.name.endsWith('/') ? 1 : 0)
+    if (length > 0xffff) throw new Error('归档内的路径过长')
+    bound += LOCAL_HEADER_BYTES + CENTRAL_HEADER_BYTES + 2 * length
     if (info.isDirectory()) {
       planned.push({ ...entry, info })
       continue
     }
-    if (!info.isFile()) continue
-    if (info.size > UINT32_MAX) throw new Error(`「${entry.name}」超过 ZIP 单文件 4 GiB 上限`)
+    // Reserve descriptors and a conservative deflate upper bound for incompressible data.
+    bound += DESCRIPTOR_BYTES + info.size + Math.ceil(info.size / 1000) * 2 + 32
+    if (info.size >= UINT32_MAX) throw new Error(`「${entry.name}」超过 ZIP 单文件 4 GiB 上限`)
     total += info.size
     if (total > maxTotalBytes) throw new Error(`归档将超过 ${Math.round(maxTotalBytes / 1048576)} MB 上限`)
     planned.push({ ...entry, info })
   }
-  if (total > UINT32_MAX) throw new Error('归档超过 ZIP 单包 4 GiB 上限，请减少所选文件')
+  if (bound >= UINT32_MAX) throw new Error('计入压缩和目录开销后，归档可能超过 ZIP 单包 4 GiB 上限，请减少所选文件')
 
+  return { planned, total }
+}
+
+/** Stream a checked ZIP directly to the HTTP response, without buffering file bodies. */
+export async function writeZip(response, entries, options = {}) {
+  const { planned, total } = await planZip(entries, options)
+  const written = []
+  let offset = 0
   try {
     for (const entry of planned) {
       if (offset > UINT32_MAX) throw new Error('归档超过 ZIP 单包 4 GiB 上限，请减少所选文件')
