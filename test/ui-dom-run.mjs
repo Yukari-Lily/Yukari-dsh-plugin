@@ -391,8 +391,8 @@ async function caseFileLineLimit() {
   try {
     await panel.renderMain()
     const find = selector => panelOf(panel.window, 'files')?.querySelector(selector)
-    assert.ok(await panel.waitFor(() => find('.yk-itemTitle')?.textContent === 'long.txt'))
-    find('.yk-itemTitle').click()
+    assert.ok(await panel.waitFor(() => find('button.yk-itemTitle')?.textContent === 'long.txt'))
+    find('button.yk-itemTitle').click()
     assert.ok(await panel.waitFor(() => find('.yk-previewNote')?.textContent === 'fLineCap', { timeout: 8000 }))
     const lines = panelOf(panel.window, 'files').querySelectorAll('.yk-previewLineText')
     assert.equal(lines.length, 3000)
