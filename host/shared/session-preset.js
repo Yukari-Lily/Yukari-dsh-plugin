@@ -6,45 +6,71 @@ function service(ctx, key) {
 
 function fromEvents(header, events) {
   if (!Array.isArray(events)) throw new Error('无法读取预设选择记录')
-  return events.findLast(event => event.type === 'agent-preset/selected')?.data.agentPreset ?? header.agentPreset ?? null
+  const selected = events.findLast(event => event.type === 'agent-preset/selected')
+  if (!selected) return header.agentPreset ?? null
+  const value = selected.data?.agentPreset
+  if (typeof value !== 'string' || !value) throw new Error('预设选择记录不完整')
+  return value
 }
 
-/** Keep list rendering synchronous. A missing or stale cache is never proof an id is unused. */
-export function sessionPresets(ctx) {
+/** A cold selection is definitive once its preset was locked by the first turn. */
+function fromCache(item, snapshot) {
+  const { values, meta, asOfSeq } = snapshot ?? {}
+  const value = values?.agentPreset
+  const row = meta?.agentPreset
+  if (snapshot?.error || row?.error || row?.registered === false || (value !== null && typeof value !== 'string')) return
+  const seq = row?.seq ?? asOfSeq
+  if (!Number.isSafeInteger(seq) || seq < -1) return
+  if (Number.isSafeInteger(item.eventCount) && seq === item.eventCount - 1) return value
+  // The JSONL backend omits eventCount. The lock is monotonic, but its cache
+  // row may be newer than the preset row even within the same snapshot.
+  const lock = meta?.agentPresetSelectable
+  if (value && values.agentPresetSelectable === false && !lock?.error && lock?.registered !== false
+    && Number.isSafeInteger(lock?.seq) && lock.seq >= 0 && lock.seq <= seq) return value
+}
+
+export function sessionPresets(ctx, memory = new Map()) {
   const registry = service(ctx, 'agentPresets')
   const projections = service(ctx, 'sessionProjections')
   const sessions = service(ctx, 'sessions')
   const persistence = service(ctx, 'sessionPersistence')
 
-  function projected(item, live, strict) {
-    if (live && typeof registry?.presetForSession === 'function') return registry.presetForSession(live)
-    const snapshot = live
-      ? projections?.getProjections?.(live, ['agentPreset'])
-      : projections?.getProjectionsFromCache?.(item.header, ['agentPreset'])
-    if (!snapshot || snapshot.error || snapshot.meta?.agentPreset?.error) return undefined
-    if (strict && !live && (!Number.isSafeInteger(item.eventCount) || snapshot.asOfSeq !== item.eventCount - 1)) return undefined
-    return snapshot.values?.agentPreset
-  }
-
-  function display(header, live) {
-    try {
-      const id = projected({ header }, live, false)
-      if (id !== undefined) return id
-    } catch { /* An unavailable projection must not break the chat list. */ }
-    return header.agentPreset ?? null
-  }
-
   async function current(item) {
-    const { header } = item
+    const { header, revision } = item
     const live = sessions?.get?.(header.id) ?? item.live
-    const value = projected(item, live, true)
-    if (value !== undefined) return value
-    if (live) return fromEvents(header, await readSessionEvents(live))
+    if (live) {
+      const id = registry?.presetForSession?.(live)
+      if (id !== undefined) return id
+      const snapshot = projections?.getProjections?.(live, ['agentPreset'])
+      if (snapshot?.values?.agentPreset !== undefined && !snapshot.error && !snapshot.meta?.agentPreset?.error) {
+        return snapshot.values.agentPreset
+      }
+      return fromEvents(header, await readSessionEvents(live))
+    }
+
     if (item.eventCount === 0) return header.agentPreset ?? null
-    if (!persistence.open) throw new Error('宿主无法读取会话事件')
+    const known = memory.get(header.id)
+    if (known && known.revision === revision) return known.value
+    try {
+      const snapshot = projections?.getProjectionsFromCache?.(header, ['agentPreset', 'agentPresetSelectable'])
+      const value = fromCache(item, snapshot)
+      if (value !== undefined) return value
+    } catch { /* A missing projection can still be reconstructed from the log. */ }
+    if (!persistence?.open) throw new Error('宿主无法读取会话事件')
     const handle = await persistence.open(header.id, 'read')
-    try { return fromEvents(header, (await handle.read()).events) }
-    finally { await handle.close?.() }
+    try {
+      const value = fromEvents(header, (await handle.read()).events)
+      if (revision) memory.set(header.id, { revision, value })
+      return value
+    } finally { await handle.close?.() }
+  }
+
+  async function display(item) {
+    try { return await current(item) }
+    catch {
+      // A cold read failure must neither break listing nor display a stale initial selection.
+      return persistence?.open ? null : item.header.agentPreset ?? null
+    }
   }
 
   async function count(id) {

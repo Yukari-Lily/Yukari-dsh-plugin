@@ -280,6 +280,7 @@ export function createRewind({ ctx, store }) {
       tail: Math.max(0, events.length - 1 - seq),
       files: files.files,
       skipped: files.skipped,
+      expired: files.expired,
       duplicates: files.duplicates,
     }
   }

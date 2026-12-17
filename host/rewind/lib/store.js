@@ -100,6 +100,17 @@ function textOf(bytes) {
  */
 export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() } = {}) {
   const lastPrune = new Map()
+  // A sweep must never replace a skip log being appended to, or prune a
+  // rescue source while a new journal is being prepared for this session.
+  const operations = new Map()
+  const serialize = operation => async (key, ...args) => {
+    const id = typeof key === 'string' ? key : key.sessionId
+    const previous = operations.get(id) ?? Promise.resolve()
+    const task = previous.catch(() => {}).then(() => operation(key, ...args))
+    operations.set(id, task)
+    try { return await task }
+    finally { if (operations.get(id) === task) operations.delete(id) }
+  }
 
   const sessionDir = (sessionId) => path.join(root, assertSessionId(sessionId))
 
@@ -177,6 +188,12 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
     const id = assertSessionId(sessionId)
     if (!Number.isSafeInteger(anchorSeq) || anchorSeq < 0) return { skipped: 'no-anchor' }
     if (typeof target !== 'string' || !path.isAbsolute(target)) return { skipped: 'relative-path' }
+    target = path.resolve(target)
+    const snapshot = path.join(sessionDir(id), entryName(anchorSeq, target))
+    try {
+      await fs.lstat(snapshot)
+      return { skipped: 'duplicate' }
+    } catch (error) { if (error.code !== 'ENOENT') throw error }
     const checked = await inspect(target, workspaceRoot)
     if (!checked.ok) return recordSkip(id, anchorSeq, target, checked.reason)
     let bytes = null
@@ -199,7 +216,7 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
       existed: bytes !== null,
       data: bytes === null ? null : bytes.toString('base64'),
     }
-    await writeAtomic(fs, path.join(dir, entryName(anchorSeq, target)), JSON.stringify(entry), 0o600)
+    await writeAtomic(fs, snapshot, JSON.stringify(entry), 0o600)
     await prune(id).catch(() => {})
     return { stored: true, existed: bytes !== null }
   }
@@ -257,6 +274,11 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
     }
   }
 
+  async function writeSkips(id, records) {
+    const text = records.map(record => JSON.stringify(record)).join('\n')
+    await writeAtomic(fs, path.join(sessionDir(id), SKIP_FILE), text ? text + '\n' : '', 0o600)
+  }
+
   // Only version files that the host can restore losslessly, including on rollback.
   async function currentFile(target, root) {
     const checked = await inspect(target, root)
@@ -277,7 +299,12 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
     const skips = (await skipRecords(id)).filter(record => record.anchorSeq > seq)
     const first = new Map()
     const duplicates = new Set()
+    const expired = new Set()
     for (const record of skips) {
+      if (record.reason === 'expired' && record.key) {
+        expired.add(record.key)
+        continue
+      }
       const key = digest(record.path)
       if (!first.has(key) || record.anchorSeq < first.get(key).anchorSeq) first.set(key, record)
     }
@@ -291,12 +318,16 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
     const items = [], skipped = [], repeated = []
     for (const [key, record] of first) {
       if (!record.name) {
-        skipped.push({ path: record.path, reason: record.reason })
+        skipped.push({ path: record.path, reason: expired.delete(key) ? 'expired' : record.reason })
         continue
       }
       const entry = await readEntry(path.join(sessionDir(id), record.name))
       if (!entry || entry.anchorSeq !== record.anchorSeq) throw conflict('快照无法读取，已停止回撤。')
       const target = entry.path
+      if (expired.delete(key)) {
+        skipped.push({ path: target, reason: 'expired' })
+        continue
+      }
       if (duplicates.has(key)) repeated.push(target)
       const root = workspaceRoot ?? entry.root
       const current = await currentFile(target, root)
@@ -315,8 +346,8 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
       })
     }
     items.sort((a, b) => a.path.localeCompare(b.path))
-    const revision = hash(JSON.stringify([workspaceRoot, names, items, skipped]))
-    return { items, names, skips, skipped, duplicates: repeated, revision }
+    const revision = hash(JSON.stringify([workspaceRoot, names, items, skipped, skips]))
+    return { items, names, skips, skipped, expired: expired.size, duplicates: repeated, revision }
   }
 
   async function planRestore(sessionId, targetSeq, { workspaceRoot } = {}) {
@@ -325,6 +356,7 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
     const plan = journal ?? await prepare(id, targetSeq, workspaceRoot)
     return {
       files: plan.items.map(({ path, action }) => ({ path, action })),
+      expired: plan.expired ?? 0,
       skipped: plan.skipped ?? [], duplicates: plan.duplicates ?? [], revision: plan.revision,
       recovery: journal !== null, rollbackOnly: journal?.version === 1,
     }
@@ -369,19 +401,31 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
     return relative
   }
 
-  async function restoreItem(id, journal, item, io, signal) {
+  // Save all rescue copies before the first workspace mutation. The durable
+  // intent plus before/after hashes let a restarted process identify completed
+  // writes without serializing the whole plan after each individual file.
+  async function stageChanges(id, journal) {
+    const pending = journal.items.filter(item => item.status === 'pending')
+    if (!pending.length) return
+    for (const item of pending) {
+      const current = await currentFile(item.path, item.root)
+      if (!current.ok || current.real !== item.real || current.hash !== item.before) throw stale()
+      item.rescue = await stage(id, journal.targetSeq, item, current)
+      item.status = 'writing'
+    }
+    await writeJournal(id, journal)
+  }
+
+  async function restoreItem(id, item, io, signal) {
     const current = await currentFile(item.path, item.root)
     if (!current.ok || current.real !== item.real) throw stale()
-    if (item.status !== 'pending' && current.hash === item.after) return
+    if (current.hash === item.after) return
     if (item.status === 'done' || current.hash !== item.before) throw stale()
     if (!isEntry(item.source)) throw stale()
     const entry = await readEntry(path.join(sessionDir(id), item.source))
     if (!entry || entry.path !== item.path || entry.existed !== (item.action === 'write')) throw stale()
     const bytes = entry.existed ? Buffer.from(entry.data, 'base64') : null
     if ((bytes === null ? null : hash(bytes)) !== item.after) throw stale()
-    if (item.rescue === undefined) item.rescue = await stage(id, journal.targetSeq, item, current)
-    item.status = 'writing'
-    await writeJournal(id, journal)
     if (bytes === null) await io.remove(item.path, signal)
     else await io.write(item.path, bytes, signal)
   }
@@ -398,8 +442,8 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
     }
     if (journal.skips.length) {
       const used = new Set(journal.skips.map(record => JSON.stringify(record)))
-      const keep = (await skipRecords(id)).map(record => JSON.stringify(record)).filter(line => !used.has(line))
-      await writeAtomic(fs, path.join(dir, SKIP_FILE), keep.length ? keep.join('\n') + '\n' : '', 0o600)
+      const keep = (await skipRecords(id)).filter(record => !used.has(JSON.stringify(record)))
+      await writeSkips(id, keep)
     }
     await fs.rm(rescueDir(id, seq), { recursive: true, force: true })
     await fs.rm(journalPath(id, seq), { force: true })
@@ -429,19 +473,21 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
       // Never expand a retry to include files created after the failed transaction.
       const names = new Set(journal.names)
       if ((await namesOf(id)).some(name => isEntry(name) && anchorOf(name) > targetSeq && !names.has(name))) throw stale()
+      const skips = (await skipRecords(id)).filter(record => record.anchorSeq > targetSeq)
+      if (JSON.stringify(skips) !== JSON.stringify(journal.skips)) throw stale()
     }
     await writeJournal(id, journal)
+    await stageChanges(id, journal)
     const failed = []
     for (const item of journal.items) {
       try {
-        await restoreItem(id, journal, item, io, signal)
+        await restoreItem(id, item, io, signal)
         item.status = 'done'
         delete item.reason
       } catch (error) {
         item.reason = error instanceof Error ? error.message : String(error)
         failed.push({ path: item.path, reason: item.reason })
       }
-      await writeJournal(id, journal)
     }
     const done = journal.items.filter(item => item.status === 'done')
     const restored = done.filter(item => item.action === 'write').length
@@ -490,7 +536,6 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
         item.reason = error instanceof Error ? error.message : String(error)
         failed.push({ path: item.path, reason: item.reason })
       }
-      await writeJournal(id, journal)
     }
     journal.status = failed.length ? 'rollback-failed' : 'rolled-back'
     await writeJournal(id, journal)
@@ -522,25 +567,49 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
     if (lastPrune.size > 1024) lastPrune.delete(lastPrune.keys().next().value)
     const dir = sessionDir(id)
     if (await recovery(id)) return
+    // Keep one digest and sequence per expired path. Losing this boundary
+    // would let a more recent intermediate version masquerade as the original.
+    const expired = new Map()
+    const discard = []
+    const keep = []
+    const remember = (key, seq) => expired.set(key, Math.max(expired.get(key) ?? 0, seq))
+    let compact = false
+    for (const record of await skipRecords(id)) {
+      if (record.reason === 'expired' && record.key) remember(record.key, record.anchorSeq)
+      else if (stamp - record.time > MAX_AGE_MS) {
+        remember(digest(record.path), record.anchorSeq)
+        compact = true
+      } else keep.push(record)
+    }
     for (const name of await namesOf(id)) {
-      if (!isEntry(name) && !isJournal(name) && name !== SKIP_FILE) continue
+      if (!isEntry(name) && !isJournal(name)) continue
       const file = path.join(dir, name)
       const info = await fs.lstat(file).catch(() => null)
       if (!info?.isFile() || stamp - info.mtimeMs <= MAX_AGE_MS) continue
       if (isJournal(name)) {
         const seq = Number(name.slice(8, -13))
         await fs.rm(rescueDir(id, seq), { recursive: true, force: true })
+        await fs.rm(file, { force: true })
+      } else {
+        remember(name.slice(-21, -5), anchorOf(name))
+        discard.push(file)
       }
-      await fs.rm(file, { force: true })
+    }
+    if (compact || discard.length) {
+      for (const [key, anchorSeq] of expired) keep.push({ key, anchorSeq, reason: 'expired' })
+      // Record the boundary first. Interruption may leave extra bytes, never a false original.
+      await writeSkips(id, keep)
+      for (const file of discard) await fs.rm(file, { force: true })
     }
   }
 
+  const pruneIdle = serialize(prune)
   let cursor = 0
   async function sweep(limit = 20) {
     const dirs = await fs.readdir(root, { withFileTypes: true }).catch(() => [])
     const ids = dirs.filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
     if (cursor >= ids.length) cursor = 0
-    for (const id of ids.slice(cursor, cursor + limit)) await prune(id).catch(() => {})
+    for (const id of ids.slice(cursor, cursor + limit)) await pruneIdle(id).catch(() => {})
     cursor += limit
   }
 
@@ -582,5 +651,9 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
     return { sessions, entries: files, bytes }
   }
 
-  return { capture, confirm, entries, planRestore, restore, rollback, stats, activeJournal, finish, recovery, sweep, forget }
+  return {
+    entries, stats, activeJournal, recovery, sweep,
+    capture: serialize(capture), confirm: serialize(confirm), planRestore: serialize(planRestore),
+    restore: serialize(restore), rollback: serialize(rollback), finish: serialize(finish), forget: serialize(forget),
+  }
 }

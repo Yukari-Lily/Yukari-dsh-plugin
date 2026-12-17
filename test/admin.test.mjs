@@ -500,3 +500,45 @@ test('an unsupported durable store or failed detach never erases created files',
   assert.equal(await exists(f.created), true)
   assert.equal(await exists(f.artifact), true)
 })
+
+test('chat selection follows the live preset or the last stored choice, memoized by revision', async t => {
+  const { admin, ctx, header, events, persistence, live } = await fixture(t)
+  header.agentPreset = 'initial'
+  events.push({ type: 'agent-preset/selected', data: { agentPreset: 'chosen' } })
+  let revision = 'r1', reads = 0
+  persistence.list = async () => [{ header, revision, eventCount: events.length }]
+  persistence.open = async () => ({ read: async () => { reads++; return { events } } })
+  const selected = async () => (await admin.snapshot()).sessions[0].agentPreset
+  assert.equal(await selected(), 'chosen')
+  assert.equal(await selected(), 'chosen')
+  assert.equal(reads, 1)
+  revision = 'r2'
+  events.push({ type: 'agent-preset/selected', data: { agentPreset: 'newer' } })
+  ctx.sessionProjections = { getProjectionsFromCache: () => ({
+    values: { agentPreset: 'chosen' }, asOfSeq: events.length - 1,
+    meta: { agentPreset: { seq: events.length - 2 } },
+  }) }
+  assert.equal(await selected(), 'newer', 'an older row cannot borrow the newer snapshot watermark')
+  assert.equal(reads, 2)
+  live.add(header.id)
+  ctx.agentPresets = { presetForSession: () => 'live' }
+  assert.equal(await selected(), 'live')
+  assert.equal(reads, 2)
+})
+
+test('a locked JSONL preset needs no full history replay, but mismatched rows do', async t => {
+  const { admin, ctx, events, persistence } = await fixture(t)
+  events.push({ type: 'agent-preset/selected', data: { agentPreset: 'recorded' } })
+  let reads = 0, lockSeq = 2
+  persistence.open = async () => ({ read: async () => { reads++; return { events } } })
+  ctx.sessionProjections = { getProjectionsFromCache: () => ({
+    values: { agentPreset: 'locked', agentPresetSelectable: false }, asOfSeq: 3,
+    meta: { agentPreset: { seq: 2 }, agentPresetSelectable: { seq: lockSeq } },
+  }) }
+  const selected = async () => (await admin.snapshot()).sessions[0].agentPreset
+  assert.equal(await selected(), 'locked')
+  assert.equal(reads, 0)
+  lockSeq = 3
+  assert.equal(await selected(), 'recorded')
+  assert.equal(reads, 1)
+})

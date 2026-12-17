@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { MARKER_SOURCE_KIND, MARKER_TEXT, markerData, markerOptions } from '../host/rewind/lib/marker.js'
 import { cutsOf, planCut, surfaceNodes } from '../host/rewind/lib/surface.js'
-import { createSnapshotStore } from '../host/rewind/lib/store.js'
+import { createSnapshotStore, MAX_AGE_MS } from '../host/rewind/lib/store.js'
 import { createRewind } from '../host/rewind/lib/controller.js'
 
 /** 一条按顺序追加的 surface 事件。 */
@@ -921,4 +921,114 @@ test('flush failure after append only retries persistence, never file writes or 
   assert.equal(live.snapshotEvents().length, 3)
   assert.equal(fsService.calls.length, 1)
   assert.equal(await store.recovery('s1'), null)
+})
+
+test('two captures at the same anchor preserve the first version', async () => {
+  const { work, store } = await storeFixture()
+  const file = path.join(work, 'same.txt')
+  await fs.writeFile(file, 'original')
+  await captureFile(store, work, file, 1)
+  await fs.writeFile(file, 'intermediate')
+  await captureFile(store, work, file, 1)
+  await fs.writeFile(file, 'final')
+  await store.restore('s1', 0, { workspaceRoot: work, io: testIo() })
+  assert.equal(await fs.readFile(file, 'utf8'), 'original')
+})
+
+test('expiration leaves no contents or paths and cannot promote an intermediate snapshot', async () => {
+  const { root, work } = await storeFixture()
+  const file = path.join(work, 'private.txt'), large = path.join(work, 'large.txt')
+  const old = Date.now() - MAX_AGE_MS - 60_000
+  const store = createSnapshotStore({ root, now: () => old })
+  await fs.writeFile(file, 'original')
+  await captureFile(store, work, file, 1)
+  await fs.writeFile(large, Buffer.alloc(1024 * 1024 + 1))
+  await captureFile(store, work, large, 2)
+  const [entry] = await store.entries('s1')
+  await fs.utimes(entry.file, new Date(old), new Date(old))
+  await fs.writeFile(file, 'intermediate')
+  await captureFile(store, work, file, 4)
+  await fs.writeFile(file, 'last')
+  const fresh = createSnapshotStore({ root })
+  await fresh.sweep()
+  await assert.rejects(fs.stat(entry.file), /ENOENT/)
+  const records = await fs.readFile(path.join(root, 's1', 'skipped.jsonl'), 'utf8')
+  assert.doesNotMatch(records, /private\.txt|large\.txt|original/)
+  const plan = await planFiles(fresh, work, 0)
+  assert.deepEqual(plan.files, [])
+  assert.equal(plan.expired, 1)
+  assert.deepEqual(plan.skipped, [{ path: file, reason: 'expired' }])
+  assert.deepEqual((await planFiles(fresh, work, 3)).files, [{ path: file, action: 'write' }])
+  await fresh.restore('s1', 0, { workspaceRoot: work, io: testIo(), expected: plan.revision })
+  assert.equal(await fs.readFile(file, 'utf8'), 'last')
+  assert.equal((await planFiles(fresh, work, 0)).expired, 0)
+})
+
+test('a sweep interrupted while saving expiry markers never drops the only original', async () => {
+  const { root, work, store } = await storeFixture()
+  const file = path.join(work, 'private.txt')
+  await fs.writeFile(file, 'before')
+  await captureFile(store, work, file)
+  const broken = createSnapshotStore({ root, now: () => Date.now() + MAX_AGE_MS + 1000,
+    fs: { ...fs, async rename(source, dest) {
+      if (dest.endsWith('skipped.jsonl')) throw new Error('disk full')
+      await fs.rename(source, dest)
+    } },
+  })
+  await broken.sweep()
+  assert.equal((await store.entries('s1')).length, 1)
+  assert.deepEqual((await planFiles(store, work, 0)).files, [{ path: file, action: 'write' }])
+})
+
+test('a multi-file restore survives a lost completion record and avoids per-file journal rewrites', async () => {
+  const { root, work, store } = await storeFixture()
+  const files = Array.from({ length: 12 }, (_, i) => path.join(work, i + '.txt'))
+  for (const file of files) {
+    await fs.writeFile(file, 'original')
+    await captureFile(store, work, file)
+    await fs.writeFile(file, 'latest')
+  }
+  let writes = 0
+  const interrupted = createSnapshotStore({ root, fs: {
+    ...fs, async rename(source, dest) {
+      if (dest.endsWith('.journal.json')) {
+        writes++
+        const state = JSON.parse(await fs.readFile(source, 'utf8'))
+        if (state.status === 'files-ready') throw new Error('lost checkpoint')
+      }
+      await fs.rename(source, dest)
+    },
+  } })
+  const io = testIo()
+  await assert.rejects(interrupted.restore('s1', 0, { workspaceRoot: work, io }), /lost checkpoint/)
+  assert.equal(io.calls.length, files.length)
+  assert.ok(writes <= 3)
+  const fresh = createSnapshotStore({ root, now: () => Date.now() + MAX_AGE_MS + 60_000 })
+  await fresh.sweep()
+  assert.equal((await fresh.entries('s1')).length, files.length)
+  const result = await fresh.restore('s1', 0, { workspaceRoot: work, io, resume: true })
+  assert.equal(result.restored, files.length)
+  assert.equal(io.calls.length, files.length, 'no write replay')
+  assert.equal(await fresh.recovery('s1'), null)
+})
+
+test('a rescue copy failure is detected before any workspace file changes', async () => {
+  const { root, work, store } = await storeFixture()
+  for (const name of ['a.txt', 'b.txt']) {
+    const file = path.join(work, name)
+    await fs.writeFile(file, 'before')
+    await captureFile(store, work, file)
+    await fs.writeFile(file, 'after')
+  }
+  const broken = createSnapshotStore({ root, fs: {
+    ...fs, async rename(source, dest) {
+      if (dest.endsWith('b.txt')) throw new Error('full rescue volume')
+      await fs.rename(source, dest)
+    },
+  } })
+  const io = testIo()
+  await assert.rejects(broken.restore('s1', 0, { workspaceRoot: work, io }), /full rescue volume/)
+  assert.deepEqual(io.calls, [])
+  const fresh = createSnapshotStore({ root })
+  assert.equal((await fresh.restore('s1', 0, { workspaceRoot: work, io, resume: true })).restored, 2)
 })

@@ -370,10 +370,12 @@ function RewindButton({ t, seq, text, images, inputActions }) {
           h('div', { className: 'yk-rewindTitle' }, t('rwTitle')),
           failure && h('div', { className: 'yk-rewindHint yk-rewindError', role: 'alert' }, failure),
           (plan || !failure) && h('div', { className: 'yk-rewindHint' }, hint),
+          plan?.expired > 0 && h('div', { className: 'yk-rewindHint' }, fill(t('rwExpired'), { n: plan.expired })),
           (plan?.files.length || plan?.skipped?.length) ? h('details', { className: 'yk-rewindFiles' },
             h('summary', null, fill(t('rwChanges'), { n: plan.files.length, m: plan.skipped?.length ?? 0 })),
             ...plan.files.map(item => h('div', { key: item.path }, t(item.action === 'delete' ? 'rwDelete' : 'rwWrite'), ' · ', item.path)),
-            ...(plan.skipped ?? []).map(item => h('div', { key: item.path }, t('rwSkip'), ' · ', item.path, ' (', item.reason, ')')),
+            ...(plan.skipped ?? []).map(item => h('div', { key: item.path }, t('rwSkip'), ' · ', item.path, ' (',
+              Object.hasOwn(zh, 'rwSkip_' + item.reason) ? t('rwSkip_' + item.reason) : item.reason, ')')),
           ) : null,
           h(
             'div',

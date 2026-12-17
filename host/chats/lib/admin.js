@@ -257,6 +257,7 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
    * must not keep spending the budget that the others need.
    */
   const titleMemory = new Map()
+  const presetMemory = new Map()
 
   const titleBudget = Number.isFinite(Number(config.titleBudget)) && Number(config.titleBudget) >= 0
     ? Math.floor(Number(config.titleBudget))
@@ -443,7 +444,7 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
 
     const rows = []
     const agents = optional('agents')
-    const presets = sessionPresets(ctx)
+    const presets = sessionPresets(ctx, presetMemory)
     const pendingTitles = []
     for (const record of records) {
       const header = record.header
@@ -483,7 +484,7 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
         origin: header.origin ?? null,
         parentSession: parents.get(id) ?? null,
         delegationDepth: Number.isInteger(header.delegationDepth) ? header.delegationDepth : 0,
-        agentPreset: presets.display(header, session),
+        agentPreset: header.agentPreset ?? null,
         deleteBlocked: (item || record.persisted) && !fileBacked(item) ? 'unsupported-store'
           : live && (!session || !canDetach(store)) ? 'detach-failed' : null,
         directory,
@@ -493,14 +494,17 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
     const { found, warning } = await foldTitles(pendingTitles)
     if (warning !== null) warnings.push(warning)
 
-    // Bounded concurrency: one stat per row, at most eight in flight, so a
-    // thousand chats cost a few hundred milliseconds instead of a minute.
+    // Bound both metadata probes and any necessary cold log reads.
     let cursor = 0
     const worker = async () => {
       while (cursor < rows.length) {
         const row = rows[cursor]
         cursor += 1
         if (row.title === null) row.title = found.get(row.id) ?? null
+        const item = durable.get(row.id)
+        if (item || row.live) {
+          row.agentPreset = await presets.display(item ?? { header: { id: row.id, agentPreset: row.agentPreset } })
+        }
         const info = await pathStat(row.artifact ?? row.directory)
         row.stored = info !== null && (info.isFile || info.isDirectory)
         row.updatedAt = Math.max(row.createdAt, info?.mtimeMs ?? 0)
@@ -799,6 +803,7 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
       deleted.push(id)
       if (session !== undefined) removed.add(id)
       titleMemory.delete(id)
+      presetMemory.delete(id)
       // Forget the id immediately: a crash between removing the artifact and
       // dropping its references would otherwise leave an invisible leftover.
       await forget(id, notes)
