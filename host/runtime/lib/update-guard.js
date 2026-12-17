@@ -26,7 +26,7 @@ function alive(pid) {
 function holderOf(file) {
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8'))
-    return { pid: Number(parsed?.pid), at: typeof parsed?.at === 'string' ? parsed.at : '' }
+    return { pid: Number(parsed?.pid), token: parsed?.token }
   } catch {
     return null
   }
@@ -50,11 +50,15 @@ export function acquireUpdateLock(home, options = {}) {
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   // 先在临时文件写完整内容，再用硬链接原子发布。直接创建 owner.json 会让
   // 另一个进程在写入窗口读到空文件，并把仍在运行的持锁者误判为陈旧锁。
-  const temporary = path.join(directory, `.${process.pid}-${randomUUID()}.tmp`)
+  const token = randomUUID()
+  const temporary = path.join(directory, `.${process.pid}-${token}.tmp`)
   try {
-    writeFileSync(temporary, JSON.stringify({ pid, at: now() }), { flag: 'wx', mode: 0o600 })
+    writeFileSync(temporary, JSON.stringify({ pid, at: now(), token }), { flag: 'wx', mode: 0o600 })
     linkSync(temporary, file)
-    return () => rmSync(file, { force: true })
+    return () => {
+      // A delayed or repeated release must leave the next owner's lock alone.
+      if (holderOf(file)?.token === token) rmSync(file, { force: true })
+    }
   } catch (error) {
     if (error?.code !== 'EEXIST') throw error
     const holder = holderOf(file)

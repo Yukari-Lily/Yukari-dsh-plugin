@@ -331,3 +331,14 @@ test('a manager failure restores only the released listener and keeps unrelated 
   assert.equal(process.env.HTTP_PROXY, 'http://127.0.0.1:7890')
   assert.equal(process.env.HTTPS_PROXY, 'http://127.0.0.1:17890')
 })
+
+test("lock: a repeated release cannot remove the next owner's lock", async t => {
+  const home = await fixture(t)
+  const first = acquireUpdateLock(home)
+  first()
+  const second = acquireUpdateLock(home)
+  first()
+  assert.throws(() => acquireUpdateLock(home), { status: 409 })
+  second()
+  assert.equal(existsSync(path.join(home, '.update-lock', 'owner.json')), false)
+})
