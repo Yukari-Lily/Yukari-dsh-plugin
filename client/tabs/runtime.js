@@ -113,7 +113,7 @@ function RuntimeTab({ t, sources, onRestart }) {
             updateSupported
               ? feed?.available
                 ? h('button', { type: 'button', className: 'yk-btn yk-btn-solid', onClick: () => update(undefined), disabled }, busy === 'update' ? h(Spinner) : h(DownloadIcon), busy === 'update' ? t('rUpdating') : fill(t('rUpdateTo'), { version: feed.latest }))
-                : h('button', { type: 'button', className: 'yk-btn', onClick: check, disabled, title: busy === 'check' ? t('rChecking') : undefined },
+                : h('button', { type: 'button', className: 'yk-btn', onClick: check, disabled, 'aria-label': t('rCheck'), title: busy === 'check' ? t('rChecking') : undefined },
                     h(ActionLabel, { busy: busy === 'check', done: flash?.key === 'check' ? flash.text : '' }, h(RefreshIcon), t('rCheck')))
               : null,
             restartSupported

@@ -554,12 +554,16 @@ async function caseRestartResume() {
 async function caseInlineChecks() {
   const github = { configured: true, account: { login: 'tester', tokenType: 'fine-grained', expiresAt: '2030-01-01' }, git: { managed: false } }
   const browser = { status: 'ready', version: '1', launch: { ok: true } }
+  const runtime = { runtime: { version: '0.3.0-rc.1' }, update: { available: false } }
   let nextVerify
   let launchOk = true
   const panel = mountPanel({
     ...routes,
     '/github/api/state': { ok: true, state: github },
     '/github/api/verify': () => new Promise(resolve => { nextVerify = resolve }),
+    '/github/api/clear': { ok: false, __status: 403, error: 'clear denied' },
+    '/dshctl/api/state': { ok: true, state: runtime },
+    '/dshctl/api/check': { ok: true, state: runtime },
     '/browser/api/state': { ok: true, state: browser },
     '/browser/api/install/retry': () => ({ ok: true, state: { ...browser, launch: { ok: launchOk } } }),
   })
@@ -585,6 +589,19 @@ async function caseInlineChecks() {
       assert.equal(body.childElementCount, rows, 'feedback never adds a page-level row')
       assert.equal(verify.nextElementSibling === status, true, 'the same slot handles pending, success and failure')
     }
+    button('github', 'ghClear').click()
+    assert.ok(await panel.waitFor(() => button('github', 'ghClearConfirm')))
+    button('github', 'ghClearConfirm').click()
+    assert.ok(await panel.waitFor(() => button('github', 'ghClear')?.parentElement.textContent.includes('clear denied')))
+    assert.equal(status.textContent, '', 'a failed clear is local to the clear action')
+
+    tabOf(panel.window, 'runtime').click()
+    assert.ok(await panel.waitFor(() => button('runtime', 'rCheck')))
+    const update = button('runtime', 'rCheck')
+    update.click()
+    assert.ok(await panel.waitFor(() => update.textContent.includes('rLatestShort')))
+    assert.equal(update.getAttribute('aria-label'), 'rCheck', 'status text does not remove the accessible button name')
+
     tabOf(panel.window, 'browser').click()
     assert.ok(await panel.waitFor(() => button('browser', 'bVerify')))
     const check = button('browser', 'bVerify')

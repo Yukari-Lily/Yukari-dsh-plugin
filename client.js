@@ -1693,7 +1693,7 @@ window.__ModuleLoader__.load({
 .yk-emptyHint, .yk-overlayHint { font-size: 12px; max-width: 46ch; }
 .yk-node { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: .5px solid var(--yk-line); border-radius: var(--dsw-radius-md); }
 .yk-node .yk-itemTitleRow { min-height: 21px; flex-wrap: nowrap; }
-.yk-node .yk-chip-danger { min-width: 0; }
+.yk-node .yk-chip-danger { min-width: 0; max-width: 38%; }
 .yk-node-active { border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 35%, transparent); }
 .yk-nodeName { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .yk-radio { appearance: none; flex: none; width: 16px; height: 16px; border-radius: 50%; padding: 0; cursor: pointer; border: .5px solid var(--dsw-alias-border-l3); background: transparent; display: grid; place-items: center; }
@@ -1734,6 +1734,10 @@ window.__ModuleLoader__.load({
 @keyframes yk-spin { to { transform: rotate(360deg); } }
 @container (max-width: 720px) { .yk-serviceGrid, .yk-grid { grid-template-columns: 1fr; } .yk-settingRow { grid-template-columns: 1fr auto; } .yk-settingLabel { grid-column: 1 / -1; } .yk-rows-2col { grid-template-columns: 1fr; } .yk-updateText { max-width: 200px; } .yk-filesSplit { grid-template-columns: minmax(0, 1fr); } .yk-preview { position: static; height: auto; max-height: 60vh; } }
 @container (max-width: 480px) { .yk-form { grid-template-columns: 1fr; } .yk-navTab { padding-inline: 10px; } .yk-btnLabel, .yk-wsPath { display: none; } .yk-importBox { flex-direction: column; align-items: stretch; } .yk-head { align-items: flex-start; } .yk-updateText { max-width: 150px; } .yk-item { flex-wrap: wrap; align-items: flex-start; } .yk-itemMain { flex: 1 1 160px; } .yk-itemTitleRow { flex-wrap: wrap; row-gap: 4px; } .yk-itemActions { flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; margin-left: auto; } }
+@container (max-width: 480px) {
+  .yk-node { display: grid; grid-template-columns: 16px minmax(0, 1fr); row-gap: 4px; }
+  .yk-node > .yk-itemActions { grid-column: 2; justify-self: end; }
+}
 @media(prefers-reduced-motion: reduce) { .yk-page * { animation: none !important; transition: none !important; } }
 `
 
@@ -5739,7 +5743,10 @@ window.__ModuleLoader__.load({
           setState(payload.state)
           done(payload.state)
         } catch (error) {
-          if (alive.current && error?.name !== 'AbortError') setFailure(failureOf(error, name))
+          if (!alive.current || error?.name === 'AbortError') return
+          if (name === 'clear') setConfirmClear(false)
+          if (name === 'signOff') setConfirmSigningOff(false)
+          setFailure(failureOf(error, name))
         } finally {
           if (alive.current) setBusy('')
         }
@@ -6136,7 +6143,7 @@ window.__ModuleLoader__.load({
                 h(
                   'div',
                   { className: 'yk-actionLine' },
-                  confirmClear ? null : result('clear'),
+                  result('clear'),
                   confirmClear
                     ? null
                     : h(
@@ -6841,7 +6848,7 @@ window.__ModuleLoader__.load({
                 updateSupported
                   ? feed?.available
                     ? h('button', { type: 'button', className: 'yk-btn yk-btn-solid', onClick: () => update(undefined), disabled }, busy === 'update' ? h(Spinner) : h(DownloadIcon), busy === 'update' ? t('rUpdating') : fill(t('rUpdateTo'), { version: feed.latest }))
-                    : h('button', { type: 'button', className: 'yk-btn', onClick: check, disabled, title: busy === 'check' ? t('rChecking') : undefined },
+                    : h('button', { type: 'button', className: 'yk-btn', onClick: check, disabled, 'aria-label': t('rCheck'), title: busy === 'check' ? t('rChecking') : undefined },
                         h(ActionLabel, { busy: busy === 'check', done: flash?.key === 'check' ? flash.text : '' }, h(RefreshIcon), t('rCheck')))
                   : null,
                 restartSupported

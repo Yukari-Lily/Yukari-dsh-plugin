@@ -48,7 +48,10 @@ function GithubTab({ t, sources }) {
       setState(payload.state)
       done(payload.state)
     } catch (error) {
-      if (alive.current && error?.name !== 'AbortError') setFailure(failureOf(error, name))
+      if (!alive.current || error?.name === 'AbortError') return
+      if (name === 'clear') setConfirmClear(false)
+      if (name === 'signOff') setConfirmSigningOff(false)
+      setFailure(failureOf(error, name))
     } finally {
       if (alive.current) setBusy('')
     }
@@ -445,7 +448,7 @@ function GithubTab({ t, sources }) {
             h(
               'div',
               { className: 'yk-actionLine' },
-              confirmClear ? null : result('clear'),
+              result('clear'),
               confirmClear
                 ? null
                 : h(
