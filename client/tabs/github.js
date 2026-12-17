@@ -11,7 +11,7 @@ function GithubTab({ t, sources }) {
   const [repoFailure, setRepoFailure] = React.useState(null)
   const [confirmClear, setConfirmClear] = React.useState(false)
   const [confirmSigningOff, setConfirmSigningOff] = React.useState(false)
-  const [flash, show] = useFlash()
+  const [flash, show, clearFlash] = useFlash()
   const { signal, alive } = useAbortOnUnmount()
 
   const load = React.useCallback(async () => {
@@ -30,151 +30,80 @@ function GithubTab({ t, sources }) {
 
   React.useEffect(() => { load() }, [load])
 
-  const save = async () => {
-    const value = token.trim()
-    if (value === '' || busy !== '') return
-    setBusy('save')
+  // Keep a single operation in flight and clear its old result before retrying.
+  const run = async (name, endpoint, done, headers) => {
+    if (busy !== '') return
+    clearFlash()
+    setBusy(name)
     setFailure(null)
     try {
-      const response = await fetch(`${API.github}/token`, {
+      const payload = await request(`${API.github}/${endpoint}`, {
         method: 'POST',
-        headers: {
-          accept: 'application/json',
-          'content-type': 'application/json',
-          'x-yukari-github-token': value,
-        },
+        headers: { 'content-type': 'application/json', accept: 'application/json', ...headers },
         body: '{}',
-        cache: 'no-store',
+        signal,
       })
-      const payload = await response.json().catch(() => ({}))
-      if (!response.ok) {
-        const error = new Error(payload.error ?? `HTTP ${response.status}`)
-        error.status = response.status
-        throw error
-      }
       if (!payload?.state) throw new Error(t('ghNoState'))
       if (!alive.current) return
       setState(payload.state)
-      setToken('')
-      setReveal(false)
-      setRepoResult(null)
-      setRepoFailure(null)
-      show('save', t(payload.state.git?.managed === false ? 'ghSavedAccount' : payload.state.git?.helperInstalled ? 'ghTokenSaved' : 'ghSavedNoHelper'))
+      done(payload.state)
     } catch (error) {
-      if (alive.current) setFailure(failureOf(error, 'save'))
+      if (alive.current && error?.name !== 'AbortError') setFailure(failureOf(error, name))
     } finally {
       if (alive.current) setBusy('')
     }
   }
 
-  const verify = async () => {
-    setBusy('verify')
-    setFailure(null)
-    try {
-      const payload = await postJson(`${API.github}/verify`, {})
-      if (!payload?.state) throw new Error(t('ghNoState'))
-      if (!alive.current) return
-      setState(payload.state)
-      show('verify', t('ghVerified'))
-    } catch (error) {
-      if (alive.current) setFailure(failureOf(error, 'verify'))
-    } finally {
-      if (alive.current) setBusy('')
-    }
+  const result = (...actions) => {
+    const error = actions.includes(failure?.action) ? failure : null
+    return h(ActionStatus, {
+      busy: actions.includes(busy) && !['clear', 'signOff'].includes(busy),
+      kind: error ? 'error' : 'ok',
+      text: error ? actionError(t, error) : actions.includes(flash?.key) ? flash.text : '',
+    })
   }
 
-  const repair = async () => {
-    setBusy('repair')
-    setFailure(null)
-    try {
-      const payload = await postJson(`${API.github}/install`, {})
-      if (!payload?.state) throw new Error(t('ghNoState'))
-      if (!alive.current) return
-      setState(payload.state)
-      show('repair', t('ghRepaired'))
-    } catch (error) {
-      if (alive.current) setFailure(failureOf(error, 'repair'))
-    } finally {
-      if (alive.current) setBusy('')
-    }
+  const resetAccountFields = () => {
+    setToken('')
+    setReveal(false)
+    setRepoResult(null)
+    setRepoFailure(null)
   }
 
-  const clear = async () => {
-    setBusy('clear')
-    setFailure(null)
-    try {
-      const payload = await postJson(`${API.github}/clear`, {})
-      if (!payload?.state) throw new Error(t('ghNoState'))
-      if (!alive.current) return
-      setState(payload.state)
-      setConfirmClear(false)
-      setToken('')
-      setReveal(false)
-      setRepoResult(null)
-      setRepoFailure(null)
-    } catch (error) {
-      if (alive.current) setFailure(failureOf(error, 'clear'))
-    } finally {
-      if (alive.current) setBusy('')
-    }
+  const save = () => {
+    const value = token.trim()
+    if (value === '') return
+    return run('save', 'token', next => {
+      resetAccountFields()
+      // First connection replaces the form with the new account card.
+      show(state.configured ? 'save' : 'connect', t(next.git?.managed === false ? 'ghSavedAccount' : next.git?.helperInstalled ? 'ghTokenSaved' : 'ghSavedNoHelper'))
+    }, { 'x-yukari-github-token': value })
   }
 
-  const enableSigning = async () => {
-    setBusy('sign')
-    setFailure(null)
-    try {
-      const payload = await postJson(`${API.github}/enable-signing`, {})
-      if (!payload?.state) throw new Error(t('ghNoState'))
-      if (!alive.current) return
-      setState(payload.state)
-      if (payload.state.signing.enabled) show('sign', payload.state.signing.registered ? t('ghSignReady') : t('ghSignReadyUnregistered'))
-    } catch (error) {
-      if (alive.current) setFailure(failureOf(error, 'save'))
-    } finally {
-      if (alive.current) setBusy('')
-    }
-  }
+  const verify = () => run('verify', 'verify', () => show('verify', t('ghVerified')))
+  const repair = () => run('repair', 'install', () => show('repair', t('ghRepaired')))
+  const clear = () => run('clear', 'clear', () => {
+    setConfirmClear(false)
+    resetAccountFields()
+  })
 
-  const disableSigning = async () => {
-    setBusy('signOff')
-    setFailure(null)
-    try {
-      const payload = await postJson(`${API.github}/disable-signing`, {})
-      if (!payload?.state) throw new Error(t('ghNoState'))
-      if (!alive.current) return
-      setState(payload.state)
-      setConfirmSigningOff(false)
-      show('signOff', t('ghSignOffDone'))
-    } catch (error) {
-      if (alive.current) setFailure(failureOf(error, 'delete'))
-    } finally {
-      if (alive.current) setBusy('')
-    }
-  }
-
-  const markSigningManual = async () => {
-    setBusy('signManual')
-    setFailure(null)
-    try {
-      const payload = await postJson(`${API.github}/signing-manual`, {})
-      if (!payload?.state) throw new Error(t('ghNoState'))
-      if (!alive.current) return
-      setState(payload.state)
-      show('sign', t('ghSignManualDone'))
-    } catch (error) {
-      if (alive.current) setFailure(failureOf(error, 'save'))
-    } finally {
-      if (alive.current) setBusy('')
-    }
-  }
+  const enableSigning = () => run('sign', 'enable-signing', next => {
+    if (next.signing.enabled) show('sign', t(next.signing.registered ? 'ghSignReady' : 'ghSignReadyUnregistered'))
+  })
+  const disableSigning = () => run('signOff', 'disable-signing', () => {
+    setConfirmSigningOff(false)
+    show('signOff', t('ghSignOffDone'))
+  })
+  const markSigningManual = () => run('signManual', 'signing-manual', () => show('signManual', t('ghSignManualDone')))
 
   const checkRepo = async () => {
     const value = repo.trim()
     if (value === '' || busy !== '') return
+    clearFlash()
     setBusy('repo')
     setRepoFailure(null)
     try {
-      const payload = await postJson(`${API.github}/repo`, { repo: value })
+      const payload = await postJson(`${API.github}/repo`, { repo: value }, signal)
       if (!payload?.repo) throw new Error(t('ghNoRepo'))
       if (!alive.current) return
       setRepoResult(payload.repo)
@@ -204,7 +133,12 @@ function GithubTab({ t, sources }) {
           'aria-label': t('ghTokenLabel'),
           autoComplete: 'off',
           spellCheck: false,
-          onChange: (event) => setToken(event.target.value),
+          disabled: busy === 'save',
+          onChange: event => {
+            setToken(event.target.value)
+            if (flash?.key === 'save') clearFlash()
+            if (failure?.action === 'save') setFailure(null)
+          },
         }),
         h(
           'button',
@@ -212,16 +146,14 @@ function GithubTab({ t, sources }) {
           h(reveal ? EyeOffIcon : EyeIcon, { width: 14, height: 14 }),
           t(reveal ? 'ghHide' : 'ghShow'),
         ),
-        h(
-          'button',
-          { type: 'button', className: 'yk-btn yk-btn-solid', onClick: save, disabled: busy !== '' || token.trim() === '' },
-          busy === 'save' ? h(Spinner) : null,
-          t('ghSave'),
-        ),
       ),
       h(
         'div',
         { className: 'yk-toolbar' },
+        h('div', { className: 'yk-actionLine' },
+          h('button', { type: 'button', className: 'yk-btn yk-btn-solid', onClick: save, disabled: busy !== '' || token.trim() === '' }, t('ghSave')),
+          result('save'),
+        ),
         h(
           'a',
           { className: 'yk-link', href: 'https://github.com/settings/personal-access-tokens/new', target: '_blank', rel: 'noreferrer noopener' },
@@ -259,8 +191,7 @@ function GithubTab({ t, sources }) {
   return h(
     'div',
     { className: 'yk-body' },
-    h(Failure, { t, name: 'github', error: failure, onRetry: load }),
-    h(FlashNote, { flash, keys: ['save', 'verify', 'repair', 'sign', 'signOff'] }),
+    failure?.action === 'load' ? h(Failure, { t, name: 'github', error: failure, onRetry: load }) : null,
 
     state.configured
       ? h(
@@ -289,13 +220,9 @@ function GithubTab({ t, sources }) {
               ),
               h(
                 'div',
-                { className: 'yk-toolbar' },
-                h(
-                  'button',
-                  { type: 'button', className: 'yk-btn yk-btn-ghost', onClick: verify, disabled: busy !== '' },
-                  busy === 'verify' ? h(Spinner) : null,
-                  t('ghVerify'),
-                ),
+                { className: 'yk-actionLine' },
+                h('button', { type: 'button', className: 'yk-btn yk-btn-ghost', onClick: verify, disabled: busy !== '' }, t('ghVerify')),
+                result('verify', 'connect'),
               ),
             ),
             h(
@@ -306,7 +233,7 @@ function GithubTab({ t, sources }) {
                 action: !managed ? h(Chip, null, t('ghExternal')) : h(
                   Chip,
                   { kind: state.git.helperInstalled ? 'ok' : 'danger', dot: true },
-                  state.git.helperInstalled ? t('ghHelperOn') : t('ghHelperOff'),
+                  flash?.key === 'repair' ? h('span', { role: 'status' }, flash.text) : t(state.git.helperInstalled ? 'ghHelperOn' : 'ghHelperOff'),
                 ),
               },
               h(
@@ -320,13 +247,9 @@ function GithubTab({ t, sources }) {
               managed && !state.git.helperInstalled
                 ? h(
                     'div',
-                    { className: 'yk-toolbar' },
-                    h(
-                      'button',
-                      { type: 'button', className: 'yk-btn', onClick: repair, disabled: busy !== '' },
-                      busy === 'repair' ? h(Spinner) : null,
-                      t('ghRepair'),
-                    ),
+                    { className: 'yk-actionLine' },
+                    h('button', { type: 'button', className: 'yk-btn', onClick: repair, disabled: busy !== '' }, t('ghRepair')),
+                    result('repair'),
                   )
                 : null,
             ),
@@ -346,13 +269,9 @@ function GithubTab({ t, sources }) {
             state.signing.publicKey === null
               ? h(
                   'div',
-                  { className: 'yk-toolbar' },
-                  h(
-                    'button',
-                    { type: 'button', className: 'yk-btn yk-btn-solid', onClick: enableSigning, disabled: busy !== '' },
-                    busy === 'sign' ? h(Spinner) : null,
-                    t('ghSignEnable'),
-                  ),
+                  { className: 'yk-actionLine' },
+                  h('button', { type: 'button', className: 'yk-btn yk-btn-solid', onClick: enableSigning, disabled: busy !== '' }, t('ghSignEnable')),
+                  result('sign', 'signOff'),
                 )
               : h(
                   React.Fragment,
@@ -409,13 +328,11 @@ function GithubTab({ t, sources }) {
                           h(
                             'button',
                             { type: 'button', className: 'yk-btn', onClick: markSigningManual, disabled: busy !== '' },
-                            busy === 'signManual' ? h(Spinner) : null,
                             t('ghSignAdded'),
                           ),
                           h(
                             'button',
                             { type: 'button', className: 'yk-btn yk-btn-ghost', onClick: enableSigning, disabled: busy !== '' },
-                            busy === 'sign' ? h(Spinner) : null,
                             t('ghSignRetry'),
                           ),
                         ),
@@ -423,18 +340,17 @@ function GithubTab({ t, sources }) {
                       ),
                   h(
                     'div',
-                    { className: 'yk-toolbar' },
+                    { className: 'yk-actionLine' },
                     // 密钥已在账号上、只是本机配置没生效时，这里给一次重试；未登记的
                     // 情况由上面的「重新登记」负责，不再放第二个同样的按钮。
                     !state.signing.enabled && state.signing.registered
                       ? h(
                           'button',
                           { type: 'button', className: 'yk-btn yk-btn-solid', onClick: enableSigning, disabled: busy !== '' },
-                          busy === 'sign' ? h(Spinner) : null,
                           t('ghSignEnable'),
                         )
                       : null,
-                    h('span', { className: 'yk-grow' }),
+                    result('sign', 'signManual', 'signOff'),
                     confirmSigningOff
                       ? null
                       : h(
@@ -468,6 +384,7 @@ function GithubTab({ t, sources }) {
               h('input', {
                 className: 'yk-input yk-mono yk-fill',
                 value: repo,
+                disabled: busy === 'repo',
                 placeholder: t('ghRepoPlaceholder'),
                 'aria-label': t('ghRepoPlaceholder'),
                 spellCheck: false,
@@ -480,8 +397,7 @@ function GithubTab({ t, sources }) {
               h(
                 'button',
                 { type: 'button', className: 'yk-btn', onClick: checkRepo, disabled: busy !== '' || repo.trim() === '' },
-                busy === 'repo' ? h(Spinner) : null,
-                t('ghCheck'),
+                h(ActionLabel, { busy: busy === 'repo' }, t('ghCheck')),
               ),
             ),
             repoFailure ? h(Banner, { kind: 'error', text: repoFailure.message }) : null,
@@ -518,7 +434,7 @@ function GithubTab({ t, sources }) {
               : null,
             h('div', { className: 'yk-foot' }, t('ghRepoCheckHint')),
           ),
-          h(Disclosure, { title: t('ghReplace') }, h('div', { className: 'yk-form' }, tokenFields(false))),
+          h(Disclosure, { title: t('ghReplace') }, h('div', { className: 'yk-stack' }, tokenFields(false))),
           h(
             Card,
             {
@@ -528,8 +444,8 @@ function GithubTab({ t, sources }) {
             h('div', { className: 'yk-foot' }, t('ghClearHint')),
             h(
               'div',
-              { className: 'yk-toolbar' },
-              h('span', { className: 'yk-grow' }),
+              { className: 'yk-actionLine' },
+              confirmClear ? null : result('clear'),
               confirmClear
                 ? null
                 : h(

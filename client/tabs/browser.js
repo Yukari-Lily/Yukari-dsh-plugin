@@ -14,27 +14,32 @@ function BrowserTab({ t, sources, active }) {
   // covers that window and then stops.
   const provisioning = status === 'installing' || status === 'checking' || status === 'error'
   usePolling(() => load(true), active && provisioning ? 1500 : 0, [active, provisioning, load], { maxTicks: 60 })
-  const [flash, show] = useFlash()
+  const [flash, show, clearFlash] = useFlash()
   const [checking, setChecking] = React.useState(false)
   const retry = async () => {
+    clearFlash()
     setChecking(true)
     try {
       setFailure(null)
-      setState((await postJson(`${API.browser}/install/retry`, {})).state)
-      show('check', t('bChecked'))
+      const { state: next } = await postJson(`${API.browser}/install/retry`, {}, signal)
+      if (!alive.current) return
+      setState(next)
+      if (next?.launch?.ok === false) setFailure({ action: 'check', message: t('bLaunchFail') })
+      else if (next?.status === 'ready') show('check', t('bChecked'))
     } catch (error) {
-      setFailure(failureOf(error))
+      if (alive.current && error?.name !== 'AbortError') setFailure(failureOf(error, 'check'))
     } finally {
-      setChecking(false)
+      if (alive.current) setChecking(false)
     }
   }
   if (failure?.off) return h('div', { className: 'yk-body' }, h(OffState, { t, name: 'browser' }))
+  const checkError = failure?.action === 'check' ? failure : null
   const busy = status === 'installing' || status === 'checking'
   // The runtime reports `progress.percent`; reading `state.percent` left the bar at 5%.
   const percent = Number.isFinite(state?.progress?.percent) ? state.progress.percent : null
   return h('div', { className: 'yk-body' },
-    h(Failure, { t, name: 'browser', error: failure, onRetry: load }),
-    h(Card, { title: t('compBrowser'), icon: h(GlobeIcon, { width: 16, height: 16 }), action: h(RefreshButton, { t, onClick: load, spinning: busy }) },
+    checkError ? null : h(Failure, { t, name: 'browser', error: failure, onRetry: load }),
+    h(Card, { title: t('compBrowser'), icon: h(GlobeIcon, { width: 16, height: 16 }), action: h(RefreshButton, { t, onClick: load, spinning: busy || checking }) },
       state === null ? h(Loading, { text: t('loading') }) : h(React.Fragment, null,
         h('div', { className: 'yk-heroTitle' }, busy ? t('bInstalling') : status === 'ready' ? t('ovReady') : t('bInstall')),
         h('div', { className: 'yk-cardHint' }, t('bGuide')),
@@ -77,11 +82,11 @@ function BrowserTab({ t, sources, active }) {
         status === 'error' ? h(Banner, { kind: 'error', text: state.error }) : null,
         status === 'error' ? h('div', { className: 'yk-cardHint' }, t('bRetrying')) : null,
         !busy
-          ? h('div', { className: 'yk-toolbar' },
+          ? h('div', { className: 'yk-actionLine' },
               h('button', { type: 'button', className: 'yk-btn', onClick: retry, disabled: checking },
-                checking ? h(Spinner) : h(DownloadIcon),
+                h(DownloadIcon),
                 status === 'ready' ? t('bVerify') : t('bInstall')),
-              h(FlashNote, { flash, keys: ['check'] }),
+              h(ActionStatus, { busy: checking, kind: checkError ? 'error' : 'ok', text: checkError ? actionError(t, checkError) : flash?.text }),
             )
           : null,
       ),

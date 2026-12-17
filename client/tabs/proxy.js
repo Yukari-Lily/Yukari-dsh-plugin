@@ -195,7 +195,10 @@ function ProxyTab({ t, sources }) {
   const latency = (node) => {
     const result = node.lastTest
     if (result === null || result === undefined) return null
-    if (result.ok === false) return h(Chip, { kind: 'danger' }, result.error ? String(result.error).slice(0, 40) : t('rFail'))
+    if (result.ok === false) {
+      const text = result.error ? String(result.error) : t('rFail')
+      return h(Chip, { kind: 'danger' }, h(StatusText, { text }))
+    }
     const ms = Number(result.ms)
     return h(Chip, { kind: ms < 400 ? 'ok' : 'warn' }, `${ms}ms`)
   }
@@ -252,7 +255,7 @@ function ProxyTab({ t, sources }) {
               'div',
               { className: 'yk-cardTools' },
               nodes.length > 1
-                ? h('button', { type: 'button', className: 'yk-btn yk-btn-ghost yk-btn-sm', onClick: testAll, disabled: busy !== '' }, busy === 'test-all' ? h(Spinner, { size: 13 }) : null, busy === 'test-all' ? t('pTesting') : t('pTestAll'))
+                ? h('button', { type: 'button', className: 'yk-btn yk-btn-ghost yk-btn-sm', onClick: testAll, disabled: busy !== '' }, h(ActionLabel, { busy: busy === 'test-all' }, t('pTestAll')))
                 : null,
               h(RefreshButton, { t, onClick: load, spinning: busy === 'load' }),
             ),
@@ -314,8 +317,7 @@ function ProxyTab({ t, sources }) {
                               h(
                                 'button',
                                 { type: 'button', className: 'yk-btn yk-btn-ghost yk-btn-sm', onClick: () => test(node.id), disabled: busy !== '' },
-                                busy === `test:${node.id}` || busy === 'test-all' ? h(Spinner, { size: 13 }) : null,
-                                t('pTest'),
+                                h(ActionLabel, { busy: busy === `test:${node.id}` || busy === 'test-all' }, t('pTest')),
                               ),
                               node.active
                                 ? null

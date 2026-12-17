@@ -423,8 +423,11 @@ async function caseDisabledAnchor() {
       const tab = () => panelOf(panel.window, name)
       const trigger = () => [...tab().querySelectorAll('button')].find(button => button.textContent === label && !button.disabled)
       assert.ok(await panel.waitFor(() => tab() && trigger()), name)
+      const status = trigger().nextElementSibling
+      assert.equal(status?.getAttribute('role'), 'status')
       trigger().click()
-      assert.ok(await panel.waitFor(() => tab().textContent.includes('kProbeOk · probeAnchorOff')), name)
+      assert.ok(await panel.waitFor(() => status.textContent.includes('kProbeOk · probeAnchorOff')), name)
+      assert.equal(status.textContent.includes('ab1234567890'), true)
       assert.equal(tab().textContent.includes('probeAnchorMissing'), false)
     }
   } finally {
@@ -461,7 +464,7 @@ async function caseProbeNote() {
   assert.ok(trigger !== undefined, 'the self-check button rendered')
   await click(trigger)
   const text = panelOf(panel.window, 'purge').textContent
-  assert.ok(text.includes('gProbeFail'), 'the answer is shown as a self-check note')
+  assert.ok(trigger.nextElementSibling?.textContent.includes('gProbeFail'), 'the self-check answer is beside the button')
   assert.equal(text.includes('HTTP 200'), false, 'a self-check answer is not reported as an HTTP error')
   await panel.close()
 }
@@ -548,6 +551,55 @@ async function caseRestartResume() {
   await panel.close()
 }
 
+async function caseInlineChecks() {
+  const github = { configured: true, account: { login: 'tester', tokenType: 'fine-grained', expiresAt: '2030-01-01' }, git: { managed: false } }
+  const browser = { status: 'ready', version: '1', launch: { ok: true } }
+  let nextVerify
+  let launchOk = true
+  const panel = mountPanel({
+    ...routes,
+    '/github/api/state': { ok: true, state: github },
+    '/github/api/verify': () => new Promise(resolve => { nextVerify = resolve }),
+    '/browser/api/state': { ok: true, state: browser },
+    '/browser/api/install/retry': () => ({ ok: true, state: { ...browser, launch: { ok: launchOk } } }),
+  })
+  const button = (key, label) => [...(panelOf(panel.window, key)?.querySelectorAll('button') ?? [])].find(b => b.textContent === label)
+  try {
+    await panel.renderMain()
+    tabOf(panel.window, 'github').click()
+    assert.ok(await panel.waitFor(() => button('github', 'ghVerify')))
+    const verify = button('github', 'ghVerify')
+    const status = verify.nextElementSibling
+    const body = verify.closest('.yk-body')
+    const rows = body.childElementCount
+    assert.equal(status?.getAttribute('role'), 'status')
+    for (const success of [true, false]) {
+      nextVerify = null
+      verify.click()
+      assert.ok(await panel.waitFor(() => nextVerify && status.getAttribute('aria-busy') === 'true'))
+      assert.equal(status.textContent, '', 'retry clears old feedback immediately')
+      assert.equal(verify.textContent, 'ghVerify')
+      nextVerify(success ? { ok: true, state: github } : { ok: false, __status: 403, error: 'access denied' })
+      assert.ok(await panel.waitFor(() => !verify.disabled && status.textContent === (success ? 'ghVerified' : 'access denied')))
+      assert.equal(status.classList.contains('yk-flashNote-error'), !success)
+      assert.equal(body.childElementCount, rows, 'feedback never adds a page-level row')
+      assert.equal(verify.nextElementSibling === status, true, 'the same slot handles pending, success and failure')
+    }
+    tabOf(panel.window, 'browser').click()
+    assert.ok(await panel.waitFor(() => button('browser', 'bVerify')))
+    const check = button('browser', 'bVerify')
+    check.click()
+    assert.ok(await panel.waitFor(() => check.nextElementSibling?.textContent === 'bChecked'))
+    launchOk = false
+    check.click()
+    assert.ok(await panel.waitFor(() => check.nextElementSibling?.textContent === 'bLaunchFail'))
+    assert.equal(check.nextElementSibling.classList.contains('yk-flashNote-error'), true)
+    assert.equal(panelOf(panel.window, 'browser').textContent.includes('bChecked'), false)
+  } finally {
+    await panel.close()
+  }
+}
+
 async function caseGithubSigning() {
   // 提交签名是 Host 侧的能力，但按钮、状态与公钥都在面板上；这里确认它们真的接
   // 到了对应的接口，而不是只渲染了一张空卡片。
@@ -615,6 +667,7 @@ async function caseGithubSigning() {
   await click(button('ghSignEnable'))
   assert.ok(await panel.waitFor(() => github.textContent.includes('ghSignRegisteredYes')), 'the registration is shown')
   assert.equal(github.textContent.includes('ghSignEnable'), false, 'the enable button gives way to the key')
+  assert.equal(button('ghSignDisable').closest('.yk-card').textContent.includes('ghSignReady'), true, 'confirmation stays with the signing controls')
   assert.equal(github.querySelector('textarea')?.value ?? null, null, 'a registered key needs no manual step')
   assert.ok(github.textContent.includes('SHA256:examplefingerprint'), 'the fingerprint is shown')
   assert.ok(github.textContent.includes('Tester <tester@example.com>'), 'the global identity is shown next to the key')
@@ -1574,7 +1627,7 @@ async function caseNoRewindScans() {
   await panel.close()
 }
 
-const cases = [['summary-requests', caseOneRequestPerSource], ['progressive-tabs', caseProgressiveTabs], ['disabled-stored-tab', caseDisabledStoredTab], ['browser-downloads', caseBrowserDownloads], ['file-navigation', caseFileNavigation], ['no-rewind-scans', caseNoRewindScans], ['failure-retry', caseFailureRetry], ['failure-network', caseFailureNetwork], ['tabs', caseTabs], ['keep-alive', caseKeepAlive], ['confirm-focus', caseConfirmFocus], ['chat-counts', caseChatCounts], ['chat-preview', caseChatPreview], ['chat-preview-below', caseChatPreviewBelow], ['chat-preview-tap', caseChatPreviewTap], ['chat-preview-gone', caseChatPreviewGone], ['files-markdown', caseFilesMarkdown], ['file-line-limit', caseFileLineLimit], ['disabled-anchor', caseDisabledAnchor], ['probe-note', caseProbeNote], ['restart-watch', caseRestartWatch], ['update-applies', caseUpdateApplies], ['update-unknown-version', caseUpdateUnknownVersion], ['update-restarts', caseUpdateRestarts], ['update-windows', caseUpdateWindows], ['update-error', caseUpdateError], ['update-manual', caseUpdateManual], ['restart-resume', caseRestartResume], ['restart-already-done', caseRestartAlreadyDone], ['runtime-rollback', caseRuntimeRollback], ['rewind-hiding', caseRewindHiding], ['github-signing', caseGithubSigning], ['skills', caseSkills], ['picker-memory', casePickerMemory], ['picker-memory-seeded', casePickerMemorySeeded], ['picker-memory-stale', casePickerMemoryStale], ['import-preview', caseImportPreview], ['sites-links', caseSitesLinks], ['proxy-bypass', caseProxyBypass]]
+const cases = [['summary-requests', caseOneRequestPerSource], ['progressive-tabs', caseProgressiveTabs], ['disabled-stored-tab', caseDisabledStoredTab], ['browser-downloads', caseBrowserDownloads], ['file-navigation', caseFileNavigation], ['no-rewind-scans', caseNoRewindScans], ['failure-retry', caseFailureRetry], ['failure-network', caseFailureNetwork], ['tabs', caseTabs], ['keep-alive', caseKeepAlive], ['confirm-focus', caseConfirmFocus], ['chat-counts', caseChatCounts], ['chat-preview', caseChatPreview], ['chat-preview-below', caseChatPreviewBelow], ['chat-preview-tap', caseChatPreviewTap], ['chat-preview-gone', caseChatPreviewGone], ['files-markdown', caseFilesMarkdown], ['file-line-limit', caseFileLineLimit], ['disabled-anchor', caseDisabledAnchor], ['probe-note', caseProbeNote], ['restart-watch', caseRestartWatch], ['update-applies', caseUpdateApplies], ['update-unknown-version', caseUpdateUnknownVersion], ['update-restarts', caseUpdateRestarts], ['update-windows', caseUpdateWindows], ['update-error', caseUpdateError], ['update-manual', caseUpdateManual], ['restart-resume', caseRestartResume], ['restart-already-done', caseRestartAlreadyDone], ['runtime-rollback', caseRuntimeRollback], ['rewind-hiding', caseRewindHiding], ['inline-checks', caseInlineChecks], ['github-signing', caseGithubSigning], ['skills', caseSkills], ['picker-memory', casePickerMemory], ['picker-memory-seeded', casePickerMemorySeeded], ['picker-memory-stale', casePickerMemoryStale], ['import-preview', caseImportPreview], ['sites-links', caseSitesLinks], ['proxy-bypass', caseProxyBypass]]
 for (const [name, run] of cases) {
   await run()
   process.stdout.write(`ok ${name}\n`)

@@ -287,7 +287,7 @@ function Failure({ t, name, error, onRetry }) {
   if (error === null || error === undefined) return null
   if (error.off === true) return h(OffState, { t, name })
   const label = t(COMPONENT_LABEL[name] ?? name)
-  const reason = isNetworkFailure(error) ? t('failureNetwork') : hostText(t, error)
+  const reason = actionError(t, error)
   return h(Banner, {
     kind: 'error',
     text: fill(t('failureSubject'), { name: label, action: t(actionKeyOf(error.action)), reason }),
@@ -350,7 +350,7 @@ function Option({ checked, onChange, label, hint, danger, disabled }) {
 /**
  * Short-lived confirmation shown where the action happened (on the button
  * or next to it) instead of a banner row that pushes the page around.
- * @returns `[flash, show]`; `show(key, text)` clears itself after `ms`.
+ * @returns `[flash, show, clear]`. A new action can dismiss stale feedback immediately.
  */
 function useFlash(ms = 3200) {
   const [flash, setFlash] = React.useState(null)
@@ -364,23 +364,70 @@ function useFlash(ms = 3200) {
     },
     [ms],
   )
-  return [flash, show]
+  const clear = React.useCallback(() => {
+    clearTimeout(timer.current)
+    setFlash(null)
+  }, [])
+  return [flash, show, clear]
 }
 
 /** Button content that briefly turns into "✓ text" after its action. */
 const flashed = (flash, key, content) =>
   flash?.key === key ? h('span', { className: 'yk-flash' }, h(CheckIcon, { width: 13, height: 13 }), flash.text) : content
 
-/** Inline result text next to an action: a check for success, plain red for a problem. */
-const FlashNote = ({ flash, keys, kind }) =>
-  flash !== null && keys.includes(flash.key) && flash.text
-    ? h(
-        'span',
-        { className: kind === 'error' ? 'yk-flashNote yk-flashNote-error' : 'yk-flashNote', role: 'status' },
-        kind === 'error' ? null : h(CheckIcon, { width: 13, height: 13 }),
-        flash.text,
-      )
-    : null
+function StatusText({ text }) {
+  return h(Tooltip, { label: text, onlyWhenClipped: true, openOnClick: true, side: 'bottom', portal: true },
+    h('span', { className: 'yk-statusText', tabIndex: 0, title: primitives.Tooltip ? undefined : text }, text))
+}
+
+/** The action stays put while its neighbouring live region changes. */
+function ActionStatus({ text, kind = 'ok', busy = false }) {
+  return h(
+    'span',
+    { className: `yk-flashNote yk-flashNote-${kind}`, role: 'status', 'aria-atomic': true, 'aria-busy': busy },
+    busy ? h(Spinner, { size: 13 }) : text ? h(
+      React.Fragment,
+      null,
+      kind === 'ok' ? h(CheckIcon, { width: 13, height: 13 }) : null,
+      h(StatusText, { text }),
+    ) : null,
+  )
+}
+
+const FlashNote = ({ flash, keys }) =>
+  flash && keys.includes(flash.key) ? h(ActionStatus, { text: flash.text }) : null
+
+/** Keep the original label's width and accessible name while waiting. */
+const ActionLabel = ({ busy, done, children }) =>
+  h('span', { className: 'yk-actionLabel', 'aria-busy': busy },
+    h('span', { 'aria-hidden': Boolean(done) }, children),
+    busy ? h(Spinner, { size: 13 }) : done ? h('span', { className: 'yk-flash', role: 'status' }, h(CheckIcon), done) : null,
+  )
+
+function actionError(t, error) {
+  return isNetworkFailure(error) ? t('failureNetwork') : hostText(t, error)
+}
+
+function ProbeAction({ t, label, onClick, busy, disabled, probe, anchor, error, unavailable }) {
+  const injected = probe?.hasHead ?? probe?.hasInject
+  const complete = injected && (anchor === false || probe?.hasAnchor)
+  let text = ''
+  if (error) text = actionError(t, error)
+  else if (probe?.ok) {
+    const session = probe.sessionId?.replace(/^session-/, '').slice(0, 12) || '?'
+    const parts = [
+      t(injected ? 'kProbeOk' : 'kProbeMiss'),
+      t(anchor === false ? 'probeAnchorOff' : probe.hasAnchor ? 'probeAnchorOn' : 'probeAnchorMissing'),
+      session,
+    ]
+    if (probe.bytes) parts.push(formatBytes((probe.bytes.head ?? 0) + (probe.bytes.anchor ?? 0)))
+    text = parts.join(' · ')
+  } else if (probe) text = unavailable(probe.reason ?? 'unknown')
+  return h('div', { className: 'yk-actionLine' },
+    h('button', { type: 'button', className: 'yk-btn yk-btn-ghost yk-btn-sm', onClick, disabled }, label),
+    h(ActionStatus, { busy, text, kind: error ? 'error' : complete ? 'ok' : 'muted' }),
+  )
+}
 
 /** Collapsible "advanced settings" section at the bottom of a tab. */
 function Disclosure({ title, badge, children, defaultOpen }) {

@@ -3,7 +3,7 @@
 function RuntimeTab({ t, sources, onRestart }) {
   const [snap, setSnap] = React.useState(null)
   const [failure, setFailure] = React.useState(null)
-  const [flash, show] = useFlash()
+  const [flash, show, clearFlash] = useFlash()
   const [busy, setBusy] = React.useState('')
   const [confirmRestart, setConfirmRestart] = React.useState(false)
   const [picking, setPicking] = React.useState(false)
@@ -28,6 +28,7 @@ function RuntimeTab({ t, sources, onRestart }) {
   if (failure?.off) return h('div', { className: 'yk-body' }, h(OffState, { t, name: 'runtime' }))
 
   const run = async (name, operation) => {
+    clearFlash()
     setBusy(name)
     setFailure(null)
     try {
@@ -74,6 +75,7 @@ function RuntimeTab({ t, sources, onRestart }) {
   const missed = previous !== null && (previous.missed ?? (previous.applied === false && previous.to !== (disk?.version ?? null)))
   const strategy = snap?.restart?.strategy === 'execve' ? t('rExecve') : snap?.restart?.strategy === 'command' ? t('rCommand') : t('rExit')
   const disabled = busy !== ''
+  const checkError = failure?.action === 'check' ? failure : null
 
   return h(
     'div',
@@ -90,27 +92,29 @@ function RuntimeTab({ t, sources, onRestart }) {
             h(
               'div',
               { className: 'yk-heroSub' },
-              !updateSupported || !restartSupported
-                ? t(snap?.restart?.missingCommand && updateSupported ? 'host_restart-command-required' : 'rDshUnsupported')
-                : missed
-                  ? fill(t('rUpgradeMissed'), { version: previous.to, current: runtime?.version ?? '?' })
-                  : disk?.stale
-                    ? t('rNeedsRestart')
-                    : feed?.available
-                      ? fill(t('rUpdateReady'), { version: feed.latest })
-                      : feed?.checkedAt
-                        ? fill(t('rUpToDate'), { channel: runtime?.channel ?? '' })
-                        : t('rNotChecked'),
+              checkError || flash?.key === 'update'
+                ? h(ActionStatus, { kind: checkError ? 'error' : 'ok', text: checkError ? actionError(t, checkError) : flash.text })
+                : !updateSupported || !restartSupported
+                  ? t(snap?.restart?.missingCommand && updateSupported ? 'host_restart-command-required' : 'rDshUnsupported')
+                  : missed
+                    ? fill(t('rUpgradeMissed'), { version: previous.to, current: runtime?.version ?? '?' })
+                    : disk?.stale
+                      ? t('rNeedsRestart')
+                      : feed?.available
+                        ? fill(t('rUpdateReady'), { version: feed.latest })
+                        : feed?.checkedAt
+                          ? fill(t('rUpToDate'), { channel: runtime?.channel ?? '' })
+                          : t('rNotChecked'),
             ),
           ),
           h(
             'div',
             { className: 'yk-heroActions' },
-            h(FlashNote, { flash, keys: ['update'] }),
             updateSupported
               ? feed?.available
                 ? h('button', { type: 'button', className: 'yk-btn yk-btn-solid', onClick: () => update(undefined), disabled }, busy === 'update' ? h(Spinner) : h(DownloadIcon), busy === 'update' ? t('rUpdating') : fill(t('rUpdateTo'), { version: feed.latest }))
-                : h('button', { type: 'button', className: 'yk-btn', onClick: check, disabled }, busy === 'check' ? h(Spinner) : flash?.key === 'check' ? null : h(RefreshIcon), busy === 'check' ? t('rChecking') : flashed(flash, 'check', t('rCheck')))
+                : h('button', { type: 'button', className: 'yk-btn', onClick: check, disabled, title: busy === 'check' ? t('rChecking') : undefined },
+                    h(ActionLabel, { busy: busy === 'check', done: flash?.key === 'check' ? flash.text : '' }, h(RefreshIcon), t('rCheck')))
               : null,
             restartSupported
               ? h(
@@ -142,7 +146,7 @@ function RuntimeTab({ t, sources, onRestart }) {
         })
       : null,
 
-    h(Failure, { t, name: 'runtime', error: failure, onRetry: load }),
+    checkError ? null : h(Failure, { t, name: 'runtime', error: failure, onRetry: load }),
     snap === null && failure === null ? h(Loading, { text: t('loading') }) : null,
 
     snap !== null ? h('div', { className: 'yk-grid' },

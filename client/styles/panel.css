@@ -270,6 +270,8 @@
 .yk-emptyTitle, .yk-overlayTitle { font-size: 14px; font-weight: 500; color: var(--dsw-alias-label-primary); }
 .yk-emptyHint, .yk-overlayHint { font-size: 12px; max-width: 46ch; }
 .yk-node { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: .5px solid var(--yk-line); border-radius: var(--dsw-radius-md); }
+.yk-node .yk-itemTitleRow { min-height: 21px; flex-wrap: nowrap; }
+.yk-node .yk-chip-danger { min-width: 0; }
 .yk-node-active { border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 35%, transparent); }
 .yk-nodeName { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .yk-radio { appearance: none; flex: none; width: 16px; height: 16px; border-radius: 50%; padding: 0; cursor: pointer; border: .5px solid var(--dsw-alias-border-l3); background: transparent; display: grid; place-items: center; }
@@ -286,8 +288,18 @@
 .yk-updateStatus-warn { color: var(--dsw-alias-state-warn-primary); }
 .yk-updateStatus-error { color: var(--dsw-alias-state-error-primary); }
 .yk-flash, .yk-flashNote { display: inline-flex; align-items: center; gap: 6px; color: var(--dsw-alias-state-success-primary); }
+.yk-flashNote { min-width: 0; max-width: 100%; font-size: 12px; line-height: 18px; }
 .yk-flashNote-error { color: var(--dsw-alias-state-error-primary); }
-.yk-flashNote { font-size: 12px; }
+.yk-flashNote-muted, .yk-flashNote[aria-busy="true"] { color: var(--yk-muted); }
+.yk-flashNote > svg { flex: none; }
+.yk-statusText { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.yk-actionLine { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.yk-actionLine > .yk-flashNote { flex: 1 1 0; }
+.yk-toggleRow > .yk-actionLine, .yk-toolbar > .yk-actionLine { flex: 1 1 256px; }
+.yk-actionLabel { display: inline-grid; place-items: center; }
+.yk-actionLabel > * { grid-area: 1 / 1; }
+.yk-actionLabel > span { display: inline-flex; align-items: center; gap: 6px; }
+.yk-actionLabel[aria-busy="true"] > span, .yk-actionLabel > span[aria-hidden="true"] { opacity: 0; }
 .yk-grow { flex: 1; }
 .yk-fill { flex: 1 1 220px; min-width: 0; }
 .yk-listHead { display: flex; flex-direction: column; gap: 4px; min-width: 0; }

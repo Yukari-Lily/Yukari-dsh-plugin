@@ -1,18 +1,10 @@
 /* ----------------------------------------------------------------- rules */
 
-const shortSessionLabel = id => id ? id.replace(/^session-/, '').slice(0, 12) : '?'
-
-function probeLabel(head, anchor, requested, t) {
-  const main = head ? t('kProbeOk') : t('kProbeMiss')
-  const suffix = requested === false ? t('probeAnchorOff') : anchor ? t('probeAnchorOn') : t('probeAnchorMissing')
-  return main + ' · ' + suffix
-}
-
 function RulesTab({ t, sources }) {
   const [config, setConfig] = React.useState(null)
   const [failure, setFailure] = React.useState(null)
   const [busy, setBusy] = React.useState('')
-  const [flash, show] = useFlash()
+  const [flash, show, clearFlash] = useFlash()
   const [probe, setProbe] = React.useState(null)
   const [globalDoc, setGlobalDoc] = React.useState(null)
   const [workspaceId, setWorkspaceId] = React.useState('')
@@ -63,6 +55,8 @@ function RulesTab({ t, sources }) {
   }
 
   const run = async (name, operation) => {
+    clearFlash()
+    if (name === 'probe') setProbe(null)
     setBusy(name)
     setFailure(null)
     try {
@@ -209,8 +203,7 @@ function RulesTab({ t, sources }) {
         h(
           'button',
           { type: 'button', className: 'yk-btn yk-btn-solid', onClick: () => saveDoc(scope), disabled: disabled || !dirty },
-          busy === `save-${scope}` ? h(Spinner) : null,
-          flashed(flash, `save-${scope}`, t('save')),
+          h(ActionLabel, { busy: busy === `save-${scope}` }, t('save')),
         ),
         h('button', { type: 'button', className: 'yk-btn yk-btn-ghost', onClick: () => importDoc(scope), disabled }, t('kImport')),
         h('span', { className: 'yk-grow' }),
@@ -242,9 +235,9 @@ function RulesTab({ t, sources }) {
         : null,
       h(
         'div',
-        { key: 'note', className: 'yk-foot' },
-        h(FlashNote, { flash, keys: [`import-${scope}`, `clear-${scope}`] }),
+        { key: 'note', className: 'yk-actionLine' },
         h('span', { className: 'yk-cardNote' }, dirty ? t('kUnsaved') : fill(t('kChars'), { n: doc.draft.length })),
+        h(FlashNote, { flash, keys: [`save-${scope}`, `import-${scope}`, `clear-${scope}`] }),
       ),
     ]
   }
@@ -257,21 +250,6 @@ function RulesTab({ t, sources }) {
       dirty ? t('kUnsaved') : fill(t('kChars'), { n: (doc?.draft ?? '').length }),
     )
   }
-
-  const probeNote =
-    probe === null
-      ? null
-      : h(
-          'div',
-          { className: 'yk-foot' },
-          probe.ok === true
-            ? `${probeLabel(probe.hasHead, probe.hasAnchor, settings.tailAnchor, t)} · ${shortSessionLabel(probe.sessionId)} · ${formatBytes(
-                (probe.bytes?.head ?? 0) + (probe.bytes?.anchor ?? 0),
-              )}`
-            : probe.reason === 'no-session' || probe.reason === 'not-live'
-              ? t('kProbeNone')
-              : fill(t('kProbeFail'), { reason: probe.reason ?? 'unknown' }),
-        )
 
   const statsNote = h(
     'div',
@@ -327,7 +305,7 @@ function RulesTab({ t, sources }) {
   return h(
     'div',
     { className: 'yk-body' },
-    h(Failure, { t, name: 'rules', error: failure, onRetry: () => load(workspaceId) }),
+    failure?.action === 'probe' ? null : h(Failure, { t, name: 'rules', error: failure, onRetry: () => load(workspaceId) }),
     // 注册表不可用时注入侧会退回进程目录：不说明，用户会以为看到的就是注入的那一份。
     config?.workspacesDegraded
       ? h(Banner, { kind: 'warn', text: fill(t('kDegraded'), { reason: String(config.workspacesDegraded.message ?? config.workspacesDegraded.reason ?? '') }) })
@@ -348,14 +326,12 @@ function RulesTab({ t, sources }) {
         'div',
         { className: 'yk-toggleRow' },
         settingsChips,
-        h('span', { className: 'yk-grow' }),
-        h(
-          'button',
-          { type: 'button', className: 'yk-btn yk-btn-ghost yk-btn-sm', onClick: runProbe, disabled },
-          busy === 'probe' ? h(Spinner, { size: 13 }) : t('kProbe'),
-        ),
+        h(ProbeAction, {
+          t, label: t('kProbe'), onClick: runProbe, disabled, busy: busy === 'probe',
+          probe, anchor: settings.tailAnchor, error: failure?.action === 'probe' ? failure : null,
+          unavailable: reason => reason === 'no-session' || reason === 'not-live' ? t('kProbeNone') : fill(t('kProbeFail'), { reason }),
+        }),
       ),
-      probeNote,
       h(Disclosure, { title: t('kDetails') }, statsNote, h('div', { className: 'yk-foot' }, t('kPrecedence')), h('div', { className: 'yk-foot' }, t('kAgentsNote'))),
     ),
     h(

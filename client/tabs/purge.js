@@ -4,7 +4,7 @@ function PurgeTab({ t, sources }) {
   const [config, setConfig] = React.useState(null)
   const [prompt, setPrompt] = React.useState('')
   const [busy, setBusy] = React.useState('')
-  const [flash, show] = useFlash()
+  const [flash, show, clearFlash] = useFlash()
   const [failure, setFailure] = React.useState(null)
   const [confirmReset, setConfirmReset] = React.useState(false)
   const [probe, setProbe] = React.useState(null)
@@ -32,6 +32,8 @@ function PurgeTab({ t, sources }) {
   if (failure?.off) return h('div', { className: 'yk-body' }, h(OffState, { t, name: 'purge' }))
 
   const run = async (name, operation) => {
+    clearFlash()
+    if (name === 'probe') setProbe(null)
     setBusy(name)
     setFailure(null)
     try {
@@ -48,6 +50,7 @@ function PurgeTab({ t, sources }) {
     run('save', async () => {
       await postJson(`${API.purge}/config`, { prompt })
       setConfig((current) => ({ ...current, prompt, isCustom: true }))
+      setProbe(null)
       show('save', t('saved'))
     })
 
@@ -56,6 +59,7 @@ function PurgeTab({ t, sources }) {
       const payload = await postJson(`${API.purge}/reset`, {})
       setConfig(payload)
       setPrompt(payload.prompt ?? '')
+      setProbe(null)
       show('reset', t('gResetDone'))
     })
 
@@ -98,23 +102,12 @@ function PurgeTab({ t, sources }) {
         label,
       ),
     ),
-    h('span', { className: 'yk-grow' }),
-    h(
-      'button',
-      { type: 'button', className: 'yk-btn yk-btn-ghost yk-btn-sm', onClick: runProbe, disabled: busy !== '' },
-      busy === 'probe' ? h(Spinner, { size: 13 }) : t('gProbe'),
-    ),
+    h(ProbeAction, {
+      t, label: t('gProbe'), onClick: runProbe, disabled: busy !== '', busy: busy === 'probe',
+      probe, anchor: switches.anchor, error: failure?.action === 'probe' ? failure : null,
+      unavailable: reason => fill(t('gProbeFail'), { reason }),
+    }),
   )
-  const probeNote =
-    probe === null
-      ? null
-      : h(
-          'div',
-          { className: 'yk-foot' },
-          probe.ok === true
-            ? `${probeLabel(probe.hasInject, probe.hasAnchor, switches.anchor, t)} · ${shortSessionLabel(probe.sessionId)}`
-            : fill(t('gProbeFail'), { reason: probe.reason ?? 'unknown' }),
-        )
   const statsNote = h(
     'div',
     { className: 'yk-foot' },
@@ -128,7 +121,7 @@ function PurgeTab({ t, sources }) {
   return h(
     'div',
     { className: 'yk-body' },
-    h(Failure, { t, name: 'purge', error: failure, onRetry: load }),
+    failure?.action === 'probe' ? null : h(Failure, { t, name: 'purge', error: failure, onRetry: load }),
     config === null && busy === 'load' ? h(Loading, { text: t('loading') }) : null,
     config !== null
       ? h(
@@ -145,7 +138,6 @@ function PurgeTab({ t, sources }) {
             ),
           },
           capabilityRow,
-          probeNote,
           statsNote,
           h(
             'div',
@@ -164,10 +156,11 @@ function PurgeTab({ t, sources }) {
           h(
             'div',
             { className: 'yk-toolbar' },
-            h('button', { type: 'button', className: 'yk-btn yk-btn-solid', onClick: save, disabled: busy !== '' || (!dirty && flash?.key !== 'save') }, busy === 'save' ? h(Spinner) : null, flashed(flash, 'save', t('gSave'))),
-            h(CopyButton, { text: prompt, label: t('copy'), t }),
-            h(FlashNote, { flash, keys: ['reset'] }),
-            h('span', { className: 'yk-grow' }),
+            h('div', { className: 'yk-actionLine' },
+              h('button', { type: 'button', className: 'yk-btn yk-btn-solid', onClick: save, disabled: busy !== '' || !dirty }, h(ActionLabel, { busy: busy === 'save' }, t('gSave'))),
+              h(CopyButton, { text: prompt, label: t('copy'), t }),
+              h(FlashNote, { flash, keys: ['save', 'reset'] }),
+            ),
             confirmReset
               ? h(
                   React.Fragment,

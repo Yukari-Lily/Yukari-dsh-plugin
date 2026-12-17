@@ -1692,6 +1692,8 @@ window.__ModuleLoader__.load({
 .yk-emptyTitle, .yk-overlayTitle { font-size: 14px; font-weight: 500; color: var(--dsw-alias-label-primary); }
 .yk-emptyHint, .yk-overlayHint { font-size: 12px; max-width: 46ch; }
 .yk-node { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: .5px solid var(--yk-line); border-radius: var(--dsw-radius-md); }
+.yk-node .yk-itemTitleRow { min-height: 21px; flex-wrap: nowrap; }
+.yk-node .yk-chip-danger { min-width: 0; }
 .yk-node-active { border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 35%, transparent); }
 .yk-nodeName { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .yk-radio { appearance: none; flex: none; width: 16px; height: 16px; border-radius: 50%; padding: 0; cursor: pointer; border: .5px solid var(--dsw-alias-border-l3); background: transparent; display: grid; place-items: center; }
@@ -1708,8 +1710,18 @@ window.__ModuleLoader__.load({
 .yk-updateStatus-warn { color: var(--dsw-alias-state-warn-primary); }
 .yk-updateStatus-error { color: var(--dsw-alias-state-error-primary); }
 .yk-flash, .yk-flashNote { display: inline-flex; align-items: center; gap: 6px; color: var(--dsw-alias-state-success-primary); }
+.yk-flashNote { min-width: 0; max-width: 100%; font-size: 12px; line-height: 18px; }
 .yk-flashNote-error { color: var(--dsw-alias-state-error-primary); }
-.yk-flashNote { font-size: 12px; }
+.yk-flashNote-muted, .yk-flashNote[aria-busy="true"] { color: var(--yk-muted); }
+.yk-flashNote > svg { flex: none; }
+.yk-statusText { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.yk-actionLine { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.yk-actionLine > .yk-flashNote { flex: 1 1 0; }
+.yk-toggleRow > .yk-actionLine, .yk-toolbar > .yk-actionLine { flex: 1 1 256px; }
+.yk-actionLabel { display: inline-grid; place-items: center; }
+.yk-actionLabel > * { grid-area: 1 / 1; }
+.yk-actionLabel > span { display: inline-flex; align-items: center; gap: 6px; }
+.yk-actionLabel[aria-busy="true"] > span, .yk-actionLabel > span[aria-hidden="true"] { opacity: 0; }
 .yk-grow { flex: 1; }
 .yk-fill { flex: 1 1 220px; min-width: 0; }
 .yk-listHead { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -2444,7 +2456,7 @@ window.__ModuleLoader__.load({
       if (error === null || error === undefined) return null
       if (error.off === true) return h(OffState, { t, name })
       const label = t(COMPONENT_LABEL[name] ?? name)
-      const reason = isNetworkFailure(error) ? t('failureNetwork') : hostText(t, error)
+      const reason = actionError(t, error)
       return h(Banner, {
         kind: 'error',
         text: fill(t('failureSubject'), { name: label, action: t(actionKeyOf(error.action)), reason }),
@@ -2507,7 +2519,7 @@ window.__ModuleLoader__.load({
     /**
      * Short-lived confirmation shown where the action happened (on the button
      * or next to it) instead of a banner row that pushes the page around.
-     * @returns `[flash, show]`; `show(key, text)` clears itself after `ms`.
+     * @returns `[flash, show, clear]`. A new action can dismiss stale feedback immediately.
      */
     function useFlash(ms = 3200) {
       const [flash, setFlash] = React.useState(null)
@@ -2521,23 +2533,70 @@ window.__ModuleLoader__.load({
         },
         [ms],
       )
-      return [flash, show]
+      const clear = React.useCallback(() => {
+        clearTimeout(timer.current)
+        setFlash(null)
+      }, [])
+      return [flash, show, clear]
     }
 
     /** Button content that briefly turns into "✓ text" after its action. */
     const flashed = (flash, key, content) =>
       flash?.key === key ? h('span', { className: 'yk-flash' }, h(CheckIcon, { width: 13, height: 13 }), flash.text) : content
 
-    /** Inline result text next to an action: a check for success, plain red for a problem. */
-    const FlashNote = ({ flash, keys, kind }) =>
-      flash !== null && keys.includes(flash.key) && flash.text
-        ? h(
-            'span',
-            { className: kind === 'error' ? 'yk-flashNote yk-flashNote-error' : 'yk-flashNote', role: 'status' },
-            kind === 'error' ? null : h(CheckIcon, { width: 13, height: 13 }),
-            flash.text,
-          )
-        : null
+    function StatusText({ text }) {
+      return h(Tooltip, { label: text, onlyWhenClipped: true, openOnClick: true, side: 'bottom', portal: true },
+        h('span', { className: 'yk-statusText', tabIndex: 0, title: primitives.Tooltip ? undefined : text }, text))
+    }
+
+    /** The action stays put while its neighbouring live region changes. */
+    function ActionStatus({ text, kind = 'ok', busy = false }) {
+      return h(
+        'span',
+        { className: `yk-flashNote yk-flashNote-${kind}`, role: 'status', 'aria-atomic': true, 'aria-busy': busy },
+        busy ? h(Spinner, { size: 13 }) : text ? h(
+          React.Fragment,
+          null,
+          kind === 'ok' ? h(CheckIcon, { width: 13, height: 13 }) : null,
+          h(StatusText, { text }),
+        ) : null,
+      )
+    }
+
+    const FlashNote = ({ flash, keys }) =>
+      flash && keys.includes(flash.key) ? h(ActionStatus, { text: flash.text }) : null
+
+    /** Keep the original label's width and accessible name while waiting. */
+    const ActionLabel = ({ busy, done, children }) =>
+      h('span', { className: 'yk-actionLabel', 'aria-busy': busy },
+        h('span', { 'aria-hidden': Boolean(done) }, children),
+        busy ? h(Spinner, { size: 13 }) : done ? h('span', { className: 'yk-flash', role: 'status' }, h(CheckIcon), done) : null,
+      )
+
+    function actionError(t, error) {
+      return isNetworkFailure(error) ? t('failureNetwork') : hostText(t, error)
+    }
+
+    function ProbeAction({ t, label, onClick, busy, disabled, probe, anchor, error, unavailable }) {
+      const injected = probe?.hasHead ?? probe?.hasInject
+      const complete = injected && (anchor === false || probe?.hasAnchor)
+      let text = ''
+      if (error) text = actionError(t, error)
+      else if (probe?.ok) {
+        const session = probe.sessionId?.replace(/^session-/, '').slice(0, 12) || '?'
+        const parts = [
+          t(injected ? 'kProbeOk' : 'kProbeMiss'),
+          t(anchor === false ? 'probeAnchorOff' : probe.hasAnchor ? 'probeAnchorOn' : 'probeAnchorMissing'),
+          session,
+        ]
+        if (probe.bytes) parts.push(formatBytes((probe.bytes.head ?? 0) + (probe.bytes.anchor ?? 0)))
+        text = parts.join(' · ')
+      } else if (probe) text = unavailable(probe.reason ?? 'unknown')
+      return h('div', { className: 'yk-actionLine' },
+        h('button', { type: 'button', className: 'yk-btn yk-btn-ghost yk-btn-sm', onClick, disabled }, label),
+        h(ActionStatus, { busy, text, kind: error ? 'error' : complete ? 'ok' : 'muted' }),
+      )
+    }
 
     /** Collapsible "advanced settings" section at the bottom of a tab. */
     function Disclosure({ title, badge, children, defaultOpen }) {
@@ -3488,27 +3547,32 @@ window.__ModuleLoader__.load({
       // covers that window and then stops.
       const provisioning = status === 'installing' || status === 'checking' || status === 'error'
       usePolling(() => load(true), active && provisioning ? 1500 : 0, [active, provisioning, load], { maxTicks: 60 })
-      const [flash, show] = useFlash()
+      const [flash, show, clearFlash] = useFlash()
       const [checking, setChecking] = React.useState(false)
       const retry = async () => {
+        clearFlash()
         setChecking(true)
         try {
           setFailure(null)
-          setState((await postJson(`${API.browser}/install/retry`, {})).state)
-          show('check', t('bChecked'))
+          const { state: next } = await postJson(`${API.browser}/install/retry`, {}, signal)
+          if (!alive.current) return
+          setState(next)
+          if (next?.launch?.ok === false) setFailure({ action: 'check', message: t('bLaunchFail') })
+          else if (next?.status === 'ready') show('check', t('bChecked'))
         } catch (error) {
-          setFailure(failureOf(error))
+          if (alive.current && error?.name !== 'AbortError') setFailure(failureOf(error, 'check'))
         } finally {
-          setChecking(false)
+          if (alive.current) setChecking(false)
         }
       }
       if (failure?.off) return h('div', { className: 'yk-body' }, h(OffState, { t, name: 'browser' }))
+      const checkError = failure?.action === 'check' ? failure : null
       const busy = status === 'installing' || status === 'checking'
       // The runtime reports `progress.percent`; reading `state.percent` left the bar at 5%.
       const percent = Number.isFinite(state?.progress?.percent) ? state.progress.percent : null
       return h('div', { className: 'yk-body' },
-        h(Failure, { t, name: 'browser', error: failure, onRetry: load }),
-        h(Card, { title: t('compBrowser'), icon: h(GlobeIcon, { width: 16, height: 16 }), action: h(RefreshButton, { t, onClick: load, spinning: busy }) },
+        checkError ? null : h(Failure, { t, name: 'browser', error: failure, onRetry: load }),
+        h(Card, { title: t('compBrowser'), icon: h(GlobeIcon, { width: 16, height: 16 }), action: h(RefreshButton, { t, onClick: load, spinning: busy || checking }) },
           state === null ? h(Loading, { text: t('loading') }) : h(React.Fragment, null,
             h('div', { className: 'yk-heroTitle' }, busy ? t('bInstalling') : status === 'ready' ? t('ovReady') : t('bInstall')),
             h('div', { className: 'yk-cardHint' }, t('bGuide')),
@@ -3551,11 +3615,11 @@ window.__ModuleLoader__.load({
             status === 'error' ? h(Banner, { kind: 'error', text: state.error }) : null,
             status === 'error' ? h('div', { className: 'yk-cardHint' }, t('bRetrying')) : null,
             !busy
-              ? h('div', { className: 'yk-toolbar' },
+              ? h('div', { className: 'yk-actionLine' },
                   h('button', { type: 'button', className: 'yk-btn', onClick: retry, disabled: checking },
-                    checking ? h(Spinner) : h(DownloadIcon),
+                    h(DownloadIcon),
                     status === 'ready' ? t('bVerify') : t('bInstall')),
-                  h(FlashNote, { flash, keys: ['check'] }),
+                  h(ActionStatus, { busy: checking, kind: checkError ? 'error' : 'ok', text: checkError ? actionError(t, checkError) : flash?.text }),
                 )
               : null,
           ),
@@ -5255,7 +5319,10 @@ window.__ModuleLoader__.load({
       const latency = (node) => {
         const result = node.lastTest
         if (result === null || result === undefined) return null
-        if (result.ok === false) return h(Chip, { kind: 'danger' }, result.error ? String(result.error).slice(0, 40) : t('rFail'))
+        if (result.ok === false) {
+          const text = result.error ? String(result.error) : t('rFail')
+          return h(Chip, { kind: 'danger' }, h(StatusText, { text }))
+        }
         const ms = Number(result.ms)
         return h(Chip, { kind: ms < 400 ? 'ok' : 'warn' }, `${ms}ms`)
       }
@@ -5312,7 +5379,7 @@ window.__ModuleLoader__.load({
                   'div',
                   { className: 'yk-cardTools' },
                   nodes.length > 1
-                    ? h('button', { type: 'button', className: 'yk-btn yk-btn-ghost yk-btn-sm', onClick: testAll, disabled: busy !== '' }, busy === 'test-all' ? h(Spinner, { size: 13 }) : null, busy === 'test-all' ? t('pTesting') : t('pTestAll'))
+                    ? h('button', { type: 'button', className: 'yk-btn yk-btn-ghost yk-btn-sm', onClick: testAll, disabled: busy !== '' }, h(ActionLabel, { busy: busy === 'test-all' }, t('pTestAll')))
                     : null,
                   h(RefreshButton, { t, onClick: load, spinning: busy === 'load' }),
                 ),
@@ -5374,8 +5441,7 @@ window.__ModuleLoader__.load({
                                   h(
                                     'button',
                                     { type: 'button', className: 'yk-btn yk-btn-ghost yk-btn-sm', onClick: () => test(node.id), disabled: busy !== '' },
-                                    busy === `test:${node.id}` || busy === 'test-all' ? h(Spinner, { size: 13 }) : null,
-                                    t('pTest'),
+                                    h(ActionLabel, { busy: busy === `test:${node.id}` || busy === 'test-all' }, t('pTest')),
                                   ),
                                   node.active
                                     ? null
@@ -5636,7 +5702,7 @@ window.__ModuleLoader__.load({
       const [repoFailure, setRepoFailure] = React.useState(null)
       const [confirmClear, setConfirmClear] = React.useState(false)
       const [confirmSigningOff, setConfirmSigningOff] = React.useState(false)
-      const [flash, show] = useFlash()
+      const [flash, show, clearFlash] = useFlash()
       const { signal, alive } = useAbortOnUnmount()
 
       const load = React.useCallback(async () => {
@@ -5655,151 +5721,80 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => { load() }, [load])
 
-      const save = async () => {
-        const value = token.trim()
-        if (value === '' || busy !== '') return
-        setBusy('save')
+      // Keep a single operation in flight and clear its old result before retrying.
+      const run = async (name, endpoint, done, headers) => {
+        if (busy !== '') return
+        clearFlash()
+        setBusy(name)
         setFailure(null)
         try {
-          const response = await fetch(`${API.github}/token`, {
+          const payload = await request(`${API.github}/${endpoint}`, {
             method: 'POST',
-            headers: {
-              accept: 'application/json',
-              'content-type': 'application/json',
-              'x-yukari-github-token': value,
-            },
+            headers: { 'content-type': 'application/json', accept: 'application/json', ...headers },
             body: '{}',
-            cache: 'no-store',
+            signal,
           })
-          const payload = await response.json().catch(() => ({}))
-          if (!response.ok) {
-            const error = new Error(payload.error ?? `HTTP ${response.status}`)
-            error.status = response.status
-            throw error
-          }
           if (!payload?.state) throw new Error(t('ghNoState'))
           if (!alive.current) return
           setState(payload.state)
-          setToken('')
-          setReveal(false)
-          setRepoResult(null)
-          setRepoFailure(null)
-          show('save', t(payload.state.git?.managed === false ? 'ghSavedAccount' : payload.state.git?.helperInstalled ? 'ghTokenSaved' : 'ghSavedNoHelper'))
+          done(payload.state)
         } catch (error) {
-          if (alive.current) setFailure(failureOf(error, 'save'))
+          if (alive.current && error?.name !== 'AbortError') setFailure(failureOf(error, name))
         } finally {
           if (alive.current) setBusy('')
         }
       }
 
-      const verify = async () => {
-        setBusy('verify')
-        setFailure(null)
-        try {
-          const payload = await postJson(`${API.github}/verify`, {})
-          if (!payload?.state) throw new Error(t('ghNoState'))
-          if (!alive.current) return
-          setState(payload.state)
-          show('verify', t('ghVerified'))
-        } catch (error) {
-          if (alive.current) setFailure(failureOf(error, 'verify'))
-        } finally {
-          if (alive.current) setBusy('')
-        }
+      const result = (...actions) => {
+        const error = actions.includes(failure?.action) ? failure : null
+        return h(ActionStatus, {
+          busy: actions.includes(busy) && !['clear', 'signOff'].includes(busy),
+          kind: error ? 'error' : 'ok',
+          text: error ? actionError(t, error) : actions.includes(flash?.key) ? flash.text : '',
+        })
       }
 
-      const repair = async () => {
-        setBusy('repair')
-        setFailure(null)
-        try {
-          const payload = await postJson(`${API.github}/install`, {})
-          if (!payload?.state) throw new Error(t('ghNoState'))
-          if (!alive.current) return
-          setState(payload.state)
-          show('repair', t('ghRepaired'))
-        } catch (error) {
-          if (alive.current) setFailure(failureOf(error, 'repair'))
-        } finally {
-          if (alive.current) setBusy('')
-        }
+      const resetAccountFields = () => {
+        setToken('')
+        setReveal(false)
+        setRepoResult(null)
+        setRepoFailure(null)
       }
 
-      const clear = async () => {
-        setBusy('clear')
-        setFailure(null)
-        try {
-          const payload = await postJson(`${API.github}/clear`, {})
-          if (!payload?.state) throw new Error(t('ghNoState'))
-          if (!alive.current) return
-          setState(payload.state)
-          setConfirmClear(false)
-          setToken('')
-          setReveal(false)
-          setRepoResult(null)
-          setRepoFailure(null)
-        } catch (error) {
-          if (alive.current) setFailure(failureOf(error, 'clear'))
-        } finally {
-          if (alive.current) setBusy('')
-        }
+      const save = () => {
+        const value = token.trim()
+        if (value === '') return
+        return run('save', 'token', next => {
+          resetAccountFields()
+          // First connection replaces the form with the new account card.
+          show(state.configured ? 'save' : 'connect', t(next.git?.managed === false ? 'ghSavedAccount' : next.git?.helperInstalled ? 'ghTokenSaved' : 'ghSavedNoHelper'))
+        }, { 'x-yukari-github-token': value })
       }
 
-      const enableSigning = async () => {
-        setBusy('sign')
-        setFailure(null)
-        try {
-          const payload = await postJson(`${API.github}/enable-signing`, {})
-          if (!payload?.state) throw new Error(t('ghNoState'))
-          if (!alive.current) return
-          setState(payload.state)
-          if (payload.state.signing.enabled) show('sign', payload.state.signing.registered ? t('ghSignReady') : t('ghSignReadyUnregistered'))
-        } catch (error) {
-          if (alive.current) setFailure(failureOf(error, 'save'))
-        } finally {
-          if (alive.current) setBusy('')
-        }
-      }
+      const verify = () => run('verify', 'verify', () => show('verify', t('ghVerified')))
+      const repair = () => run('repair', 'install', () => show('repair', t('ghRepaired')))
+      const clear = () => run('clear', 'clear', () => {
+        setConfirmClear(false)
+        resetAccountFields()
+      })
 
-      const disableSigning = async () => {
-        setBusy('signOff')
-        setFailure(null)
-        try {
-          const payload = await postJson(`${API.github}/disable-signing`, {})
-          if (!payload?.state) throw new Error(t('ghNoState'))
-          if (!alive.current) return
-          setState(payload.state)
-          setConfirmSigningOff(false)
-          show('signOff', t('ghSignOffDone'))
-        } catch (error) {
-          if (alive.current) setFailure(failureOf(error, 'delete'))
-        } finally {
-          if (alive.current) setBusy('')
-        }
-      }
-
-      const markSigningManual = async () => {
-        setBusy('signManual')
-        setFailure(null)
-        try {
-          const payload = await postJson(`${API.github}/signing-manual`, {})
-          if (!payload?.state) throw new Error(t('ghNoState'))
-          if (!alive.current) return
-          setState(payload.state)
-          show('sign', t('ghSignManualDone'))
-        } catch (error) {
-          if (alive.current) setFailure(failureOf(error, 'save'))
-        } finally {
-          if (alive.current) setBusy('')
-        }
-      }
+      const enableSigning = () => run('sign', 'enable-signing', next => {
+        if (next.signing.enabled) show('sign', t(next.signing.registered ? 'ghSignReady' : 'ghSignReadyUnregistered'))
+      })
+      const disableSigning = () => run('signOff', 'disable-signing', () => {
+        setConfirmSigningOff(false)
+        show('signOff', t('ghSignOffDone'))
+      })
+      const markSigningManual = () => run('signManual', 'signing-manual', () => show('signManual', t('ghSignManualDone')))
 
       const checkRepo = async () => {
         const value = repo.trim()
         if (value === '' || busy !== '') return
+        clearFlash()
         setBusy('repo')
         setRepoFailure(null)
         try {
-          const payload = await postJson(`${API.github}/repo`, { repo: value })
+          const payload = await postJson(`${API.github}/repo`, { repo: value }, signal)
           if (!payload?.repo) throw new Error(t('ghNoRepo'))
           if (!alive.current) return
           setRepoResult(payload.repo)
@@ -5829,7 +5824,12 @@ window.__ModuleLoader__.load({
               'aria-label': t('ghTokenLabel'),
               autoComplete: 'off',
               spellCheck: false,
-              onChange: (event) => setToken(event.target.value),
+              disabled: busy === 'save',
+              onChange: event => {
+                setToken(event.target.value)
+                if (flash?.key === 'save') clearFlash()
+                if (failure?.action === 'save') setFailure(null)
+              },
             }),
             h(
               'button',
@@ -5837,16 +5837,14 @@ window.__ModuleLoader__.load({
               h(reveal ? EyeOffIcon : EyeIcon, { width: 14, height: 14 }),
               t(reveal ? 'ghHide' : 'ghShow'),
             ),
-            h(
-              'button',
-              { type: 'button', className: 'yk-btn yk-btn-solid', onClick: save, disabled: busy !== '' || token.trim() === '' },
-              busy === 'save' ? h(Spinner) : null,
-              t('ghSave'),
-            ),
           ),
           h(
             'div',
             { className: 'yk-toolbar' },
+            h('div', { className: 'yk-actionLine' },
+              h('button', { type: 'button', className: 'yk-btn yk-btn-solid', onClick: save, disabled: busy !== '' || token.trim() === '' }, t('ghSave')),
+              result('save'),
+            ),
             h(
               'a',
               { className: 'yk-link', href: 'https://github.com/settings/personal-access-tokens/new', target: '_blank', rel: 'noreferrer noopener' },
@@ -5884,8 +5882,7 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         { className: 'yk-body' },
-        h(Failure, { t, name: 'github', error: failure, onRetry: load }),
-        h(FlashNote, { flash, keys: ['save', 'verify', 'repair', 'sign', 'signOff'] }),
+        failure?.action === 'load' ? h(Failure, { t, name: 'github', error: failure, onRetry: load }) : null,
 
         state.configured
           ? h(
@@ -5914,13 +5911,9 @@ window.__ModuleLoader__.load({
                   ),
                   h(
                     'div',
-                    { className: 'yk-toolbar' },
-                    h(
-                      'button',
-                      { type: 'button', className: 'yk-btn yk-btn-ghost', onClick: verify, disabled: busy !== '' },
-                      busy === 'verify' ? h(Spinner) : null,
-                      t('ghVerify'),
-                    ),
+                    { className: 'yk-actionLine' },
+                    h('button', { type: 'button', className: 'yk-btn yk-btn-ghost', onClick: verify, disabled: busy !== '' }, t('ghVerify')),
+                    result('verify', 'connect'),
                   ),
                 ),
                 h(
@@ -5931,7 +5924,7 @@ window.__ModuleLoader__.load({
                     action: !managed ? h(Chip, null, t('ghExternal')) : h(
                       Chip,
                       { kind: state.git.helperInstalled ? 'ok' : 'danger', dot: true },
-                      state.git.helperInstalled ? t('ghHelperOn') : t('ghHelperOff'),
+                      flash?.key === 'repair' ? h('span', { role: 'status' }, flash.text) : t(state.git.helperInstalled ? 'ghHelperOn' : 'ghHelperOff'),
                     ),
                   },
                   h(
@@ -5945,13 +5938,9 @@ window.__ModuleLoader__.load({
                   managed && !state.git.helperInstalled
                     ? h(
                         'div',
-                        { className: 'yk-toolbar' },
-                        h(
-                          'button',
-                          { type: 'button', className: 'yk-btn', onClick: repair, disabled: busy !== '' },
-                          busy === 'repair' ? h(Spinner) : null,
-                          t('ghRepair'),
-                        ),
+                        { className: 'yk-actionLine' },
+                        h('button', { type: 'button', className: 'yk-btn', onClick: repair, disabled: busy !== '' }, t('ghRepair')),
+                        result('repair'),
                       )
                     : null,
                 ),
@@ -5971,13 +5960,9 @@ window.__ModuleLoader__.load({
                 state.signing.publicKey === null
                   ? h(
                       'div',
-                      { className: 'yk-toolbar' },
-                      h(
-                        'button',
-                        { type: 'button', className: 'yk-btn yk-btn-solid', onClick: enableSigning, disabled: busy !== '' },
-                        busy === 'sign' ? h(Spinner) : null,
-                        t('ghSignEnable'),
-                      ),
+                      { className: 'yk-actionLine' },
+                      h('button', { type: 'button', className: 'yk-btn yk-btn-solid', onClick: enableSigning, disabled: busy !== '' }, t('ghSignEnable')),
+                      result('sign', 'signOff'),
                     )
                   : h(
                       React.Fragment,
@@ -6034,13 +6019,11 @@ window.__ModuleLoader__.load({
                               h(
                                 'button',
                                 { type: 'button', className: 'yk-btn', onClick: markSigningManual, disabled: busy !== '' },
-                                busy === 'signManual' ? h(Spinner) : null,
                                 t('ghSignAdded'),
                               ),
                               h(
                                 'button',
                                 { type: 'button', className: 'yk-btn yk-btn-ghost', onClick: enableSigning, disabled: busy !== '' },
-                                busy === 'sign' ? h(Spinner) : null,
                                 t('ghSignRetry'),
                               ),
                             ),
@@ -6048,18 +6031,17 @@ window.__ModuleLoader__.load({
                           ),
                       h(
                         'div',
-                        { className: 'yk-toolbar' },
+                        { className: 'yk-actionLine' },
                         // 密钥已在账号上、只是本机配置没生效时，这里给一次重试；未登记的
                         // 情况由上面的「重新登记」负责，不再放第二个同样的按钮。
                         !state.signing.enabled && state.signing.registered
                           ? h(
                               'button',
                               { type: 'button', className: 'yk-btn yk-btn-solid', onClick: enableSigning, disabled: busy !== '' },
-                              busy === 'sign' ? h(Spinner) : null,
                               t('ghSignEnable'),
                             )
                           : null,
-                        h('span', { className: 'yk-grow' }),
+                        result('sign', 'signManual', 'signOff'),
                         confirmSigningOff
                           ? null
                           : h(
@@ -6093,6 +6075,7 @@ window.__ModuleLoader__.load({
                   h('input', {
                     className: 'yk-input yk-mono yk-fill',
                     value: repo,
+                    disabled: busy === 'repo',
                     placeholder: t('ghRepoPlaceholder'),
                     'aria-label': t('ghRepoPlaceholder'),
                     spellCheck: false,
@@ -6105,8 +6088,7 @@ window.__ModuleLoader__.load({
                   h(
                     'button',
                     { type: 'button', className: 'yk-btn', onClick: checkRepo, disabled: busy !== '' || repo.trim() === '' },
-                    busy === 'repo' ? h(Spinner) : null,
-                    t('ghCheck'),
+                    h(ActionLabel, { busy: busy === 'repo' }, t('ghCheck')),
                   ),
                 ),
                 repoFailure ? h(Banner, { kind: 'error', text: repoFailure.message }) : null,
@@ -6143,7 +6125,7 @@ window.__ModuleLoader__.load({
                   : null,
                 h('div', { className: 'yk-foot' }, t('ghRepoCheckHint')),
               ),
-              h(Disclosure, { title: t('ghReplace') }, h('div', { className: 'yk-form' }, tokenFields(false))),
+              h(Disclosure, { title: t('ghReplace') }, h('div', { className: 'yk-stack' }, tokenFields(false))),
               h(
                 Card,
                 {
@@ -6153,8 +6135,8 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'yk-foot' }, t('ghClearHint')),
                 h(
                   'div',
-                  { className: 'yk-toolbar' },
-                  h('span', { className: 'yk-grow' }),
+                  { className: 'yk-actionLine' },
+                  confirmClear ? null : result('clear'),
                   confirmClear
                     ? null
                     : h(
@@ -6191,19 +6173,11 @@ window.__ModuleLoader__.load({
 
     /* ----------------------------------------------------------------- rules */
 
-    const shortSessionLabel = id => id ? id.replace(/^session-/, '').slice(0, 12) : '?'
-
-    function probeLabel(head, anchor, requested, t) {
-      const main = head ? t('kProbeOk') : t('kProbeMiss')
-      const suffix = requested === false ? t('probeAnchorOff') : anchor ? t('probeAnchorOn') : t('probeAnchorMissing')
-      return main + ' · ' + suffix
-    }
-
     function RulesTab({ t, sources }) {
       const [config, setConfig] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
       const [busy, setBusy] = React.useState('')
-      const [flash, show] = useFlash()
+      const [flash, show, clearFlash] = useFlash()
       const [probe, setProbe] = React.useState(null)
       const [globalDoc, setGlobalDoc] = React.useState(null)
       const [workspaceId, setWorkspaceId] = React.useState('')
@@ -6254,6 +6228,8 @@ window.__ModuleLoader__.load({
       }
 
       const run = async (name, operation) => {
+        clearFlash()
+        if (name === 'probe') setProbe(null)
         setBusy(name)
         setFailure(null)
         try {
@@ -6400,8 +6376,7 @@ window.__ModuleLoader__.load({
             h(
               'button',
               { type: 'button', className: 'yk-btn yk-btn-solid', onClick: () => saveDoc(scope), disabled: disabled || !dirty },
-              busy === `save-${scope}` ? h(Spinner) : null,
-              flashed(flash, `save-${scope}`, t('save')),
+              h(ActionLabel, { busy: busy === `save-${scope}` }, t('save')),
             ),
             h('button', { type: 'button', className: 'yk-btn yk-btn-ghost', onClick: () => importDoc(scope), disabled }, t('kImport')),
             h('span', { className: 'yk-grow' }),
@@ -6433,9 +6408,9 @@ window.__ModuleLoader__.load({
             : null,
           h(
             'div',
-            { key: 'note', className: 'yk-foot' },
-            h(FlashNote, { flash, keys: [`import-${scope}`, `clear-${scope}`] }),
+            { key: 'note', className: 'yk-actionLine' },
             h('span', { className: 'yk-cardNote' }, dirty ? t('kUnsaved') : fill(t('kChars'), { n: doc.draft.length })),
+            h(FlashNote, { flash, keys: [`save-${scope}`, `import-${scope}`, `clear-${scope}`] }),
           ),
         ]
       }
@@ -6448,21 +6423,6 @@ window.__ModuleLoader__.load({
           dirty ? t('kUnsaved') : fill(t('kChars'), { n: (doc?.draft ?? '').length }),
         )
       }
-
-      const probeNote =
-        probe === null
-          ? null
-          : h(
-              'div',
-              { className: 'yk-foot' },
-              probe.ok === true
-                ? `${probeLabel(probe.hasHead, probe.hasAnchor, settings.tailAnchor, t)} · ${shortSessionLabel(probe.sessionId)} · ${formatBytes(
-                    (probe.bytes?.head ?? 0) + (probe.bytes?.anchor ?? 0),
-                  )}`
-                : probe.reason === 'no-session' || probe.reason === 'not-live'
-                  ? t('kProbeNone')
-                  : fill(t('kProbeFail'), { reason: probe.reason ?? 'unknown' }),
-            )
 
       const statsNote = h(
         'div',
@@ -6518,7 +6478,7 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         { className: 'yk-body' },
-        h(Failure, { t, name: 'rules', error: failure, onRetry: () => load(workspaceId) }),
+        failure?.action === 'probe' ? null : h(Failure, { t, name: 'rules', error: failure, onRetry: () => load(workspaceId) }),
         // 注册表不可用时注入侧会退回进程目录：不说明，用户会以为看到的就是注入的那一份。
         config?.workspacesDegraded
           ? h(Banner, { kind: 'warn', text: fill(t('kDegraded'), { reason: String(config.workspacesDegraded.message ?? config.workspacesDegraded.reason ?? '') }) })
@@ -6539,14 +6499,12 @@ window.__ModuleLoader__.load({
             'div',
             { className: 'yk-toggleRow' },
             settingsChips,
-            h('span', { className: 'yk-grow' }),
-            h(
-              'button',
-              { type: 'button', className: 'yk-btn yk-btn-ghost yk-btn-sm', onClick: runProbe, disabled },
-              busy === 'probe' ? h(Spinner, { size: 13 }) : t('kProbe'),
-            ),
+            h(ProbeAction, {
+              t, label: t('kProbe'), onClick: runProbe, disabled, busy: busy === 'probe',
+              probe, anchor: settings.tailAnchor, error: failure?.action === 'probe' ? failure : null,
+              unavailable: reason => reason === 'no-session' || reason === 'not-live' ? t('kProbeNone') : fill(t('kProbeFail'), { reason }),
+            }),
           ),
-          probeNote,
           h(Disclosure, { title: t('kDetails') }, statsNote, h('div', { className: 'yk-foot' }, t('kPrecedence')), h('div', { className: 'yk-foot' }, t('kAgentsNote'))),
         ),
         h(
@@ -6595,7 +6553,7 @@ window.__ModuleLoader__.load({
       const [config, setConfig] = React.useState(null)
       const [prompt, setPrompt] = React.useState('')
       const [busy, setBusy] = React.useState('')
-      const [flash, show] = useFlash()
+      const [flash, show, clearFlash] = useFlash()
       const [failure, setFailure] = React.useState(null)
       const [confirmReset, setConfirmReset] = React.useState(false)
       const [probe, setProbe] = React.useState(null)
@@ -6623,6 +6581,8 @@ window.__ModuleLoader__.load({
       if (failure?.off) return h('div', { className: 'yk-body' }, h(OffState, { t, name: 'purge' }))
 
       const run = async (name, operation) => {
+        clearFlash()
+        if (name === 'probe') setProbe(null)
         setBusy(name)
         setFailure(null)
         try {
@@ -6639,6 +6599,7 @@ window.__ModuleLoader__.load({
         run('save', async () => {
           await postJson(`${API.purge}/config`, { prompt })
           setConfig((current) => ({ ...current, prompt, isCustom: true }))
+          setProbe(null)
           show('save', t('saved'))
         })
 
@@ -6647,6 +6608,7 @@ window.__ModuleLoader__.load({
           const payload = await postJson(`${API.purge}/reset`, {})
           setConfig(payload)
           setPrompt(payload.prompt ?? '')
+          setProbe(null)
           show('reset', t('gResetDone'))
         })
 
@@ -6689,23 +6651,12 @@ window.__ModuleLoader__.load({
             label,
           ),
         ),
-        h('span', { className: 'yk-grow' }),
-        h(
-          'button',
-          { type: 'button', className: 'yk-btn yk-btn-ghost yk-btn-sm', onClick: runProbe, disabled: busy !== '' },
-          busy === 'probe' ? h(Spinner, { size: 13 }) : t('gProbe'),
-        ),
+        h(ProbeAction, {
+          t, label: t('gProbe'), onClick: runProbe, disabled: busy !== '', busy: busy === 'probe',
+          probe, anchor: switches.anchor, error: failure?.action === 'probe' ? failure : null,
+          unavailable: reason => fill(t('gProbeFail'), { reason }),
+        }),
       )
-      const probeNote =
-        probe === null
-          ? null
-          : h(
-              'div',
-              { className: 'yk-foot' },
-              probe.ok === true
-                ? `${probeLabel(probe.hasInject, probe.hasAnchor, switches.anchor, t)} · ${shortSessionLabel(probe.sessionId)}`
-                : fill(t('gProbeFail'), { reason: probe.reason ?? 'unknown' }),
-            )
       const statsNote = h(
         'div',
         { className: 'yk-foot' },
@@ -6719,7 +6670,7 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         { className: 'yk-body' },
-        h(Failure, { t, name: 'purge', error: failure, onRetry: load }),
+        failure?.action === 'probe' ? null : h(Failure, { t, name: 'purge', error: failure, onRetry: load }),
         config === null && busy === 'load' ? h(Loading, { text: t('loading') }) : null,
         config !== null
           ? h(
@@ -6736,7 +6687,6 @@ window.__ModuleLoader__.load({
                 ),
               },
               capabilityRow,
-              probeNote,
               statsNote,
               h(
                 'div',
@@ -6755,10 +6705,11 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 { className: 'yk-toolbar' },
-                h('button', { type: 'button', className: 'yk-btn yk-btn-solid', onClick: save, disabled: busy !== '' || (!dirty && flash?.key !== 'save') }, busy === 'save' ? h(Spinner) : null, flashed(flash, 'save', t('gSave'))),
-                h(CopyButton, { text: prompt, label: t('copy'), t }),
-                h(FlashNote, { flash, keys: ['reset'] }),
-                h('span', { className: 'yk-grow' }),
+                h('div', { className: 'yk-actionLine' },
+                  h('button', { type: 'button', className: 'yk-btn yk-btn-solid', onClick: save, disabled: busy !== '' || !dirty }, h(ActionLabel, { busy: busy === 'save' }, t('gSave'))),
+                  h(CopyButton, { text: prompt, label: t('copy'), t }),
+                  h(FlashNote, { flash, keys: ['save', 'reset'] }),
+                ),
                 confirmReset
                   ? h(
                       React.Fragment,
@@ -6780,7 +6731,7 @@ window.__ModuleLoader__.load({
     function RuntimeTab({ t, sources, onRestart }) {
       const [snap, setSnap] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
-      const [flash, show] = useFlash()
+      const [flash, show, clearFlash] = useFlash()
       const [busy, setBusy] = React.useState('')
       const [confirmRestart, setConfirmRestart] = React.useState(false)
       const [picking, setPicking] = React.useState(false)
@@ -6805,6 +6756,7 @@ window.__ModuleLoader__.load({
       if (failure?.off) return h('div', { className: 'yk-body' }, h(OffState, { t, name: 'runtime' }))
 
       const run = async (name, operation) => {
+        clearFlash()
         setBusy(name)
         setFailure(null)
         try {
@@ -6851,6 +6803,7 @@ window.__ModuleLoader__.load({
       const missed = previous !== null && (previous.missed ?? (previous.applied === false && previous.to !== (disk?.version ?? null)))
       const strategy = snap?.restart?.strategy === 'execve' ? t('rExecve') : snap?.restart?.strategy === 'command' ? t('rCommand') : t('rExit')
       const disabled = busy !== ''
+      const checkError = failure?.action === 'check' ? failure : null
 
       return h(
         'div',
@@ -6867,27 +6820,29 @@ window.__ModuleLoader__.load({
                 h(
                   'div',
                   { className: 'yk-heroSub' },
-                  !updateSupported || !restartSupported
-                    ? t(snap?.restart?.missingCommand && updateSupported ? 'host_restart-command-required' : 'rDshUnsupported')
-                    : missed
-                      ? fill(t('rUpgradeMissed'), { version: previous.to, current: runtime?.version ?? '?' })
-                      : disk?.stale
-                        ? t('rNeedsRestart')
-                        : feed?.available
-                          ? fill(t('rUpdateReady'), { version: feed.latest })
-                          : feed?.checkedAt
-                            ? fill(t('rUpToDate'), { channel: runtime?.channel ?? '' })
-                            : t('rNotChecked'),
+                  checkError || flash?.key === 'update'
+                    ? h(ActionStatus, { kind: checkError ? 'error' : 'ok', text: checkError ? actionError(t, checkError) : flash.text })
+                    : !updateSupported || !restartSupported
+                      ? t(snap?.restart?.missingCommand && updateSupported ? 'host_restart-command-required' : 'rDshUnsupported')
+                      : missed
+                        ? fill(t('rUpgradeMissed'), { version: previous.to, current: runtime?.version ?? '?' })
+                        : disk?.stale
+                          ? t('rNeedsRestart')
+                          : feed?.available
+                            ? fill(t('rUpdateReady'), { version: feed.latest })
+                            : feed?.checkedAt
+                              ? fill(t('rUpToDate'), { channel: runtime?.channel ?? '' })
+                              : t('rNotChecked'),
                 ),
               ),
               h(
                 'div',
                 { className: 'yk-heroActions' },
-                h(FlashNote, { flash, keys: ['update'] }),
                 updateSupported
                   ? feed?.available
                     ? h('button', { type: 'button', className: 'yk-btn yk-btn-solid', onClick: () => update(undefined), disabled }, busy === 'update' ? h(Spinner) : h(DownloadIcon), busy === 'update' ? t('rUpdating') : fill(t('rUpdateTo'), { version: feed.latest }))
-                    : h('button', { type: 'button', className: 'yk-btn', onClick: check, disabled }, busy === 'check' ? h(Spinner) : flash?.key === 'check' ? null : h(RefreshIcon), busy === 'check' ? t('rChecking') : flashed(flash, 'check', t('rCheck')))
+                    : h('button', { type: 'button', className: 'yk-btn', onClick: check, disabled, title: busy === 'check' ? t('rChecking') : undefined },
+                        h(ActionLabel, { busy: busy === 'check', done: flash?.key === 'check' ? flash.text : '' }, h(RefreshIcon), t('rCheck')))
                   : null,
                 restartSupported
                   ? h(
@@ -6919,7 +6874,7 @@ window.__ModuleLoader__.load({
             })
           : null,
 
-        h(Failure, { t, name: 'runtime', error: failure, onRetry: load }),
+        checkError ? null : h(Failure, { t, name: 'runtime', error: failure, onRetry: load }),
         snap === null && failure === null ? h(Loading, { text: t('loading') }) : null,
 
         snap !== null ? h('div', { className: 'yk-grid' },
