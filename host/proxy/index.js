@@ -66,7 +66,7 @@ export function apply(ctx, config = {}) {
     }
   }
   const controller = new ProxyController({ config, log })
-  markMounted(ctx, 'proxy', () => ({ localPort: controller.listenerPort }))
+  markMounted(ctx, 'proxy', { get localPort() { return controller.listenerPort } })
 
   ctx.effect(async () => {
     await controller.init()

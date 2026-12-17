@@ -39,3 +39,14 @@ test('the mounted record still follows the older instance property', () => {
   assert.equal(root[Symbol.for('yukari.mounted')].browser.viewportWidth, 1280)
   assert.equal(Object.keys(mountedComponents(ctx)).includes('browser'), true)
 })
+
+test('a mounted listener stays an object and reflects port changes', () => {
+  const { ctx, cleanups } = fakeContext()
+  let port = 12001
+  markMounted(ctx, 'proxy', { get localPort() { return port } })
+  assert.equal(mountedComponents(ctx).proxy.localPort, 12001)
+  port = 12002
+  assert.equal(JSON.parse(JSON.stringify(mountedComponents(ctx))).proxy.localPort, 12002)
+  cleanups[0]()
+  assert.equal(mountedComponents(ctx).proxy, null)
+})

@@ -763,3 +763,15 @@ test('scrollbar styles retry failures and do not acknowledge superseded document
   assert.equal(page.scrollbarCSS, 'light')
   assert.equal(writes, 4)
 })
+
+test('a quiet browser may publish a fresh endpoint via its owned profile', async t => {
+  const previous = 'ws://127.0.0.1:1/devtools/browser/old'
+  const fresh = 'ws://127.0.0.1:2/devtools/browser/new'
+  let reads = 0
+  const browser = await launchChromium({
+    executablePath: process.execPath, args: ['-e', 'setTimeout(() => {}, 3000)'],
+    timeoutMs: 2000, readEndpoint: () => ++reads < 3 ? previous : fresh,
+  })
+  t.after(() => browser.stop())
+  assert.equal(browser.endpoint, fresh)
+})

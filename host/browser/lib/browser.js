@@ -423,15 +423,23 @@ export class BrowserManager {
     this.#exitCleanup = () => process.off('exit', cleanup)
   }
 
+  #removeTemporary(directory) {
+    if (directory === undefined) return
+    // Windows may keep a file open briefly after the browser exits. Do not let
+    // an exit handler or cleanup error mask a more useful launch diagnostic.
+    try { rmSync(directory, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 }) }
+    catch (error) { process.emitWarning(`Could not remove temporary Chromium files: ${error.message}`) }
+  }
+
   #removeTemporaryDirectories() {
-    if (this.#ownsProfile && this.#profileDir !== undefined) rmSync(this.#profileDir, { recursive: true, force: true })
-    if (this.#ownsScreenshotDir && this.#screenshotDir !== undefined) rmSync(this.#screenshotDir, { recursive: true, force: true })
+    if (this.#ownsProfile) this.#removeTemporary(this.#profileDir)
+    if (this.#ownsScreenshotDir) this.#removeTemporary(this.#screenshotDir)
   }
 
   /** Forget the temporary profile so a failed launch leaves nothing behind. */
   #discardProfile() {
     if (!this.#ownsProfile) return
-    if (this.#profileDir !== undefined) rmSync(this.#profileDir, { recursive: true, force: true })
+    this.#removeTemporary(this.#profileDir)
     this.#profileDir = undefined
     this.#ownsProfile = false
   }
@@ -557,7 +565,10 @@ export class BrowserManager {
       ...(Array.isArray(config.arguments) ? config.arguments.filter((arg) => typeof arg === 'string') : []),
       'about:blank',
     ].filter(Boolean)
-    const launched = await this.#launchBrowser({ executablePath, args, env, timeoutMs: config.startTimeoutMs })
+    const launched = await this.#launchBrowser({
+      executablePath, args, env, timeoutMs: config.startTimeoutMs,
+      readEndpoint: () => readActivePort(userDataDir)?.endpoint,
+    })
     let client
     try {
       client = await this.#connectClient(launched.endpoint, config.startTimeoutMs)

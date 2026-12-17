@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { Writable } from 'node:stream'
 import os from 'node:os'
 import path from 'node:path'
@@ -97,7 +97,8 @@ async function mount(root, options = {}) {
 }
 
 async function workspace(t) {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'yk-files-api-'))
+  // Windows runners may spell TEMP with a short (8.3) name. The API returns canonical ids.
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'yk-files-api-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   await mkdir(path.join(root, 'src'), { recursive: true })
   await writeFile(path.join(root, 'readme.md'), '# readme\n')
@@ -137,7 +138,7 @@ test('a composition without workspaceRegistry still serves the working directory
 
   const roots = (await call('/files/api/roots')).json()
   assert.equal(roots.ok, true)
-  assert.deepEqual(roots.roots.map((entry) => entry.path), [process.cwd()])
+  assert.deepEqual(roots.roots.map((entry) => entry.path), [await realpath(process.cwd())])
 })
 
 test('a single file downloads with an attachment header', async (t) => {

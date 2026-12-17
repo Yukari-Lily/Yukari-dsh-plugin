@@ -178,7 +178,8 @@ function UpdateControl({ t, components, onRestart, onFailure }) {
 
 function YukariPanel({ t, ui }) {
   const [tab, setTab] = React.useState(readStoredTab)
-  const [overview, setOverview] = React.useState(null)
+  // undefined means the host has not answered yet. null enables the legacy fallback.
+  const [overview, setOverview] = React.useState(undefined)
   // 重启意图落盘：更新会重载客户端模块，面板整体重建一次，内存里的状态留不住。
   const [restarting, setRestarting] = React.useState(readRestart)
   // 落盘的意图还没跟当前进程核对过。核对之前不显示等待界面：安装新版本会先
@@ -195,7 +196,7 @@ function YukariPanel({ t, ui }) {
   const loadOverview = React.useCallback(async () => {
     try {
       const payload = await getJson(API.overview)
-      setOverview(payload.overview)
+      setOverview(payload.overview ?? null)
       return payload.overview
     } catch {
       setOverview(null)
@@ -356,7 +357,7 @@ function YukariPanel({ t, ui }) {
   /** 一个标签页的内容；由外层 map 负责挂载与隐藏。 */
   const renderTab = (key) =>
     key === 'overview'
-      ? h(OverviewTab, { t, components, onGo: select, ready: restartSettled })
+      ? h(OverviewTab, { t, components, onGo: select, ready: overview !== undefined })
       : key === 'chats'
         ? h(ChatsTab, { t, ui, active: current === 'chats' })
         : key === 'sites'
@@ -402,7 +403,7 @@ function YukariPanel({ t, ui }) {
         { className: 'yk-headBrand' },
         h('div', { className: 'yk-headLogo' }, h(PanelIcon, { size: 40, active: true })),
         h('h1', { className: 'yk-title' }, t('title')),
-        overview !== null ? h(Chip, { kind: 'accent' }, `v${overview.version}`) : null,
+        overview ? h(Chip, { kind: 'accent' }, `v${overview.version}`) : null,
       ),
       h(UpdateControl, { t, components, onRestart, onFailure: setUpdateError }),
     ),

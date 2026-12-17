@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, truncate, utimes, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, truncate, utimes, writeFile } from 'node:fs/promises'
 import { Writable } from 'node:stream'
 import { promisify } from 'node:util'
 import os from 'node:os'
@@ -15,7 +15,7 @@ const run = promisify(execFile)
 async function temporary(t) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'yk-files-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
-  return directory
+  return realpath(directory)
 }
 
 /** 环境里有没有 python3：有就拿它的 zipfile 做一次独立实现的交叉校验。 */
