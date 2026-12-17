@@ -1471,6 +1471,44 @@ async function caseDisabledStoredTab() {
   await panel.close()
 }
 
+async function caseFileNavigation() {
+  let releaseFolder
+  const gate = new Promise(resolve => { releaseFolder = resolve })
+  const folder = { type: 'dir', name: 'src', path: 'src' }
+  const file = { type: 'file', name: 'a.txt', path: 'a.txt', size: 1 }
+  const panel = mountPanel({
+    ...routes,
+    '/files/api/roots': { ok: true, roots: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }] },
+    '/files/api/list': async url => {
+      const { searchParams } = new URL(url, 'http://localhost')
+      const inFolder = searchParams.get('path') === 'src'
+      if (inFolder) await gate
+      const entries = searchParams.get('root') === 'b' ? [] : inFolder ? [{ ...file, path: 'src/a.txt' }] : [folder, file]
+      return { ok: true, entries }
+    },
+    '/files/api/preview': { ok: true, kind: 'text', text: 'a', truncated: false },
+  }, { seed: w => w.localStorage.setItem('yukari-dsh-plugin:tab', 'files') })
+  await panel.renderMain()
+  const find = selector => panelOf(panel.window, 'files')?.querySelector(selector)
+  const previewAndSelect = async () => {
+    assert.ok(await panel.waitFor(() => find('[aria-label="a.txt"]')))
+    find('[aria-label="a.txt"]').click()
+    find('[aria-label="fPreview"]').click()
+    assert.ok(await panel.waitFor(() => find('.yk-preview') && find('.yk-toolbar .yk-btn-solid')?.disabled === false))
+  }
+  const cleared = () => !find('.yk-preview') && !find('[data-yk-file]') && find('.yk-toolbar .yk-btn-solid')?.disabled
+  await previewAndSelect()
+  find('[data-yk-file="src"] .yk-itemTitle').click()
+  assert.ok(await panel.waitFor(cleared), 'changing folder drops the preview, stale entries and selection before listing')
+  releaseFolder()
+  await previewAndSelect()
+  const workspace = find('select')
+  workspace.value = 'b'
+  workspace.dispatchEvent(new panel.window.Event('change', { bubbles: true }))
+  assert.ok(await panel.waitFor(() => cleared() && workspace.value === 'b'), 'switching workspace clears the old file too')
+  await panel.close()
+}
+
 async function caseBrowserDownloads() {
   const downloads = []
   const requests = []
@@ -1536,7 +1574,7 @@ async function caseNoRewindScans() {
   await panel.close()
 }
 
-const cases = [['summary-requests', caseOneRequestPerSource], ['progressive-tabs', caseProgressiveTabs], ['disabled-stored-tab', caseDisabledStoredTab], ['browser-downloads', caseBrowserDownloads], ['no-rewind-scans', caseNoRewindScans], ['failure-retry', caseFailureRetry], ['failure-network', caseFailureNetwork], ['tabs', caseTabs], ['keep-alive', caseKeepAlive], ['confirm-focus', caseConfirmFocus], ['chat-counts', caseChatCounts], ['chat-preview', caseChatPreview], ['chat-preview-below', caseChatPreviewBelow], ['chat-preview-tap', caseChatPreviewTap], ['chat-preview-gone', caseChatPreviewGone], ['files-markdown', caseFilesMarkdown], ['file-line-limit', caseFileLineLimit], ['disabled-anchor', caseDisabledAnchor], ['probe-note', caseProbeNote], ['restart-watch', caseRestartWatch], ['update-applies', caseUpdateApplies], ['update-unknown-version', caseUpdateUnknownVersion], ['update-restarts', caseUpdateRestarts], ['update-windows', caseUpdateWindows], ['update-error', caseUpdateError], ['update-manual', caseUpdateManual], ['restart-resume', caseRestartResume], ['restart-already-done', caseRestartAlreadyDone], ['runtime-rollback', caseRuntimeRollback], ['rewind-hiding', caseRewindHiding], ['github-signing', caseGithubSigning], ['skills', caseSkills], ['picker-memory', casePickerMemory], ['picker-memory-seeded', casePickerMemorySeeded], ['picker-memory-stale', casePickerMemoryStale], ['import-preview', caseImportPreview], ['sites-links', caseSitesLinks], ['proxy-bypass', caseProxyBypass]]
+const cases = [['summary-requests', caseOneRequestPerSource], ['progressive-tabs', caseProgressiveTabs], ['disabled-stored-tab', caseDisabledStoredTab], ['browser-downloads', caseBrowserDownloads], ['file-navigation', caseFileNavigation], ['no-rewind-scans', caseNoRewindScans], ['failure-retry', caseFailureRetry], ['failure-network', caseFailureNetwork], ['tabs', caseTabs], ['keep-alive', caseKeepAlive], ['confirm-focus', caseConfirmFocus], ['chat-counts', caseChatCounts], ['chat-preview', caseChatPreview], ['chat-preview-below', caseChatPreviewBelow], ['chat-preview-tap', caseChatPreviewTap], ['chat-preview-gone', caseChatPreviewGone], ['files-markdown', caseFilesMarkdown], ['file-line-limit', caseFileLineLimit], ['disabled-anchor', caseDisabledAnchor], ['probe-note', caseProbeNote], ['restart-watch', caseRestartWatch], ['update-applies', caseUpdateApplies], ['update-unknown-version', caseUpdateUnknownVersion], ['update-restarts', caseUpdateRestarts], ['update-windows', caseUpdateWindows], ['update-error', caseUpdateError], ['update-manual', caseUpdateManual], ['restart-resume', caseRestartResume], ['restart-already-done', caseRestartAlreadyDone], ['runtime-rollback', caseRuntimeRollback], ['rewind-hiding', caseRewindHiding], ['github-signing', caseGithubSigning], ['skills', caseSkills], ['picker-memory', casePickerMemory], ['picker-memory-seeded', casePickerMemorySeeded], ['picker-memory-stale', casePickerMemoryStale], ['import-preview', caseImportPreview], ['sites-links', caseSitesLinks], ['proxy-bypass', caseProxyBypass]]
 for (const [name, run] of cases) {
   await run()
   process.stdout.write(`ok ${name}\n`)

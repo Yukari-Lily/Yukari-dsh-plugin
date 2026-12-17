@@ -27,6 +27,7 @@ test('the real panel renders and keeps visited tabs alive', { timeout: 120_000 }
   assert.match(stdout, /^ok progressive-tabs$/m)
   assert.match(stdout, /^ok disabled-stored-tab$/m)
   assert.match(stdout, /^ok browser-downloads$/m)
+  assert.match(stdout, /^ok file-navigation$/m)
   assert.match(stdout, /^ok no-rewind-scans$/m)
   assert.match(stdout, /^ok failure-retry$/m)
   assert.match(stdout, /^ok failure-network$/m)
