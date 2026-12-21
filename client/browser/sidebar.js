@@ -3,6 +3,8 @@ const CAST_ICONS = {
   reload: 'M20 10a8 8 0 1 0-.8 6M20 4v6h-6',
   plus: 'M5 12h14M12 5v14', minus: 'M5 12h14', close: 'M6 6l12 12M6 18 18 6',
   desktop: 'M4 4h16a1 1 0 0 1 1 1v11H3V5a1 1 0 0 1 1-1ZM12 16v4M8 20h8',
+  window: 'M12 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M14 3h7v7m0-7L10 14',
+  resume: 'M10 6H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7m0-8L11 13m0-6v6h6',
   fit: 'M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6',
   link: 'm10 14 4-4m-5 1-3 3a4 4 0 0 0 6 6l3-3m0-4 3-3a4 4 0 1 0-6-6L9 7',
 }
@@ -14,10 +16,11 @@ const CAST_ZOOM = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200]
 /** Measure the usable page area, including changes of monitor and fractional zoom. */
 function useCastSize(stage, view, desktop, zoom, send) {
   const last = React.useRef('')
+  const lastActive = React.useRef('')
   const { active, version, refused } = view ?? {}
   React.useEffect(() => {
     if (!active || refused || !stage.current || typeof ResizeObserver === 'undefined') {
-      last.current = ''
+      last.current = lastActive.current = ''
       return
     }
     const node = stage.current
@@ -33,11 +36,13 @@ function useCastSize(stage, view, desktop, zoom, send) {
       const dark = document.body.hasAttribute('data-ds-dark-theme')
       const key = [active, desktop, width, height, dpr, zoom, dark].join('/')
       if (last.current === key) return
+      const immediate = !last.current || lastActive.current !== active
       timer = setTimeout(async () => {
         last.current = key
+        lastActive.current = active
         const reply = await send('resize', { width, height, dpr, zoom: fit, desktop, dark })
         if (!reply && last.current === key) last.current = ''
-      }, last.current ? 75 : 0)
+      }, immediate ? 0 : 75)
     }
     const track = () => {
       dpi?.removeEventListener('change', track)
@@ -80,6 +85,11 @@ function castAddress(value) {
   } catch { return null }
 }
 
+function browserModeLabel(t, state) {
+  if (state.displayMode === 'virtual') return t('bVirtual')
+  return t(state.displayMode === 'headed' || state.headed ? 'bHeaded' : 'bHeadless')
+}
+
 function AgentBrowser({ t, useTabInfo }) {
   const visible = useTabInfo?.().tab.visible !== false
   const [view, setView] = React.useState()
@@ -90,29 +100,42 @@ function AgentBrowser({ t, useTabInfo }) {
   const [zoom, setZoom] = React.useState(100)
   const [menu, setMenu] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
+  const [loading, setLoading] = React.useState(0)
   const [refresh, restart] = React.useReducer(n => n + 1, 0)
   const channel = React.useRef(null)
+  const pendingAddress = React.useRef(null)
   const stage = React.useRef(null)
   const screen = React.useRef(null)
   const input = React.useRef(null)
   const address = React.useRef(null)
   const more = React.useRef(null)
+  const tabStrip = React.useRef(null)
+  const closing = React.useRef(new Set())
   const active = view?.tabs?.find(tab => tab.id === view.active)
-  const version = view?.refused ? undefined : view?.version
+  const manual = view?.manual === true
+  const hasView = !!active && !view?.refused && !manual
+  const version = view?.refused || manual || view?.painted === false ? undefined : view?.version
   const tabId = active?.id
   const url = active?.url === 'about:blank' ? '' : active?.url || ''
 
   React.useEffect(() => {
     if (!visible) { setView(undefined); return }
-    const stop = () => { channel.current?.close(); channel.current = null }
+    const stop = () => { pendingAddress.current = null; channel.current?.close(); channel.current = null }
     const resume = () => {
       stop()
       setBusy(false)
+      setLoading(0)
       if (document.visibilityState === 'hidden') return
       channel.current = openCast(screen, state => {
         setView(state)
         setOffline('')
-      }, e => setOffline(e.off ? t('bDisabled') : messageOf(e)))
+      }, e => {
+        if (pendingAddress.current) {
+          pendingAddress.current = null
+          setBusy(false)
+        }
+        setOffline(e.off ? t('bDisabled') : messageOf(e))
+      })
     }
     document.addEventListener('visibilitychange', resume)
     resume()
@@ -130,22 +153,32 @@ function AgentBrowser({ t, useTabInfo }) {
       return
     }
     if (type === 'text') setError('')
-    const navigation = ['open', 'back', 'forward', 'reload', 'select', 'new', 'start', 'close'].includes(type)
-    if (navigation) { setBusy(true); setMenu(false) }
+    if (type === 'close' && args.id) {
+      if (closing.current.has(args.id)) return
+      closing.current.add(args.id)
+    }
+    const blocking = ['start', 'window', 'resume'].includes(type)
+    const navigating = ['open', 'back', 'forward', 'reload'].includes(type)
+    const tabAction = ['select', 'new', 'close'].includes(type)
+    if (blocking) { setBusy(true); setMenu(false) }
+    else if (navigating) { setLoading(n => n + 1); setMenu(false) }
+    else if (tabAction) setMenu(false)
     try {
       if (type === 'wheel') {
         for (const key of ['deltaX', 'deltaY']) args[key] = Math.max(-10000, Math.min(10000, args[key]))
       }
       const reply = await connection.send({ type, version: view?.version, ...args })
       if (channel.current !== connection) return
-      if (type === 'copy' && reply.selection) await copy(reply.selection)
-      if (navigation) { setDraft(null); setError('') }
+      if ((type === 'copy' || type === 'cut') && reply.selection) await copy(reply.selection)
+      if (blocking || navigating || tabAction) { setDraft(null); setError('') }
       return reply
     } catch (e) {
       if (channel.current !== connection || type === 'hover' || e.status === 409 || e.name === 'AbortError') return
       setError(messageOf(e))
     } finally {
-      if (navigation && connection === channel.current) setBusy(false)
+      if (type === 'close' && args.id) closing.current.delete(args.id)
+      if (blocking && connection === channel.current) setBusy(false)
+      if (navigating && connection === channel.current) setLoading(n => Math.max(0, n - 1))
     }
   }
   const zoomBy = delta => {
@@ -156,10 +189,30 @@ function AgentBrowser({ t, useTabInfo }) {
   const { canvasProps, inputProps } = useCastInput({ stage, screen, input, address, send, version, zoomBy })
 
   React.useEffect(() => {
+    // The first document can take longer than typing a short address.
+    // Submit once against the actual tab, never against an unknown version.
+    if (view === undefined || !pendingAddress.current) return
+    const url = pendingAddress.current
+    pendingAddress.current = null
+    if (manual) { setBusy(false); return }
+    send(active ? 'open' : 'start', { url })
+  }, [view])
+  React.useEffect(() => {
     setDraft(null)
     stage.current?.parentElement.querySelector('[aria-current=true]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
     if (active?.url === 'about:blank') address.current?.focus()
   }, [tabId])
+  React.useEffect(() => {
+    const el = tabStrip.current
+    if (!el) return
+    const wheel = e => {
+      if (el.scrollWidth <= el.clientWidth || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return
+      e.preventDefault()
+      el.scrollLeft += e.deltaY
+    }
+    el.addEventListener('wheel', wheel, { passive: false })
+    return () => el.removeEventListener('wheel', wheel)
+  }, [view?.tabs?.length])
   React.useEffect(() => {
     if (!menu) return
     const dismiss = e => { if (!more.current?.contains(e.target)) setMenu(false) }
@@ -176,20 +229,33 @@ function AgentBrowser({ t, useTabInfo }) {
     if (!value || busy) return
     address.current.blur()
     const target = castAddress(value) ?? 'https://www.google.com/search?' + new URLSearchParams({ q: value })
+    if (view === undefined) {
+      if (!offline) { pendingAddress.current = target; setBusy(true) }
+      return
+    }
     send(active ? 'open' : 'start', { url: target })
   }
 
   return h('section', { className: 'yk-cast', 'aria-label': t('bAgent'), onKeyDown: e => {
-    if (e.key === 'Escape' && menu) { e.stopPropagation(); setMenu(false) }
+    if (e.key === 'Escape' && menu) {
+      e.stopPropagation()
+      setMenu(false)
+      more.current?.querySelector('button')?.focus()
+    }
   } },
     h('style', null, CAST_STYLES),
-    view?.tabs?.length > 1 && h('div', { className: 'yk-castTabs', role: 'group', 'aria-label': t('bTabs') },
-      view.tabs.map(tab => h('div', { className: 'yk-castTab', key: tab.id },
-        h('button', { type: 'button', disabled: busy, title: tab.url, 'aria-current': tab.id === tabId,
+    view?.tabs?.length > 1 && h('div', { ref: tabStrip, className: 'yk-castTabs', role: 'group', 'aria-label': t('bTabs') },
+      view.tabs.map(tab => h('div', { className: 'yk-castTab', key: tab.id,
+        onMouseDown: e => { if (e.button === 1) e.preventDefault() },
+        onAuxClick: e => { if (e.button === 1) { e.preventDefault(); send('close', { id: tab.id }) } },
+      },
+        h('button', { type: 'button',
+          title: tab.title && tab.url && tab.url !== 'about:blank' ? tab.title + '\n' + tab.url : tab.title || tab.url,
+          'aria-current': tab.id === tabId,
           onClick: () => { if (tab.id !== tabId) send('select', { id: tab.id }) },
         }, tab.url === 'about:blank' ? t('bNew') : tab.title || tab.url),
-        button('bCloseTab', 'close', () => send('close', { id: tab.id }), busy)))),
-    h('form', { className: 'yk-castBar', onSubmit: submit, 'aria-busy': busy },
+        button('bCloseTab', 'close', () => send('close', { id: tab.id }))))),
+    !manual && h('form', { className: 'yk-castBar', onSubmit: submit, 'aria-busy': busy || loading > 0 },
       button('bBack', 'back', () => send('back'), busy || !active || view.canBack === false),
       button('bForward', 'forward', () => send('forward'), busy || !active || view.canForward === false),
       button('bReload', 'reload', () => send('reload'), busy || !active),
@@ -204,28 +270,38 @@ function AgentBrowser({ t, useTabInfo }) {
             if (e.key === 'Escape') { setDraft(null); e.target.blur(); input.current?.focus({ preventScroll: true }) }
           } }),
         h('button', { type: 'submit', disabled: busy, title: t(searching ? 'bSearch' : 'bGo'), 'aria-label': t(searching ? 'bSearch' : 'bGo') }, castIcon('forward'))),
-      button('bNew', 'plus', () => send(active ? 'new' : 'start'), busy),
+      button('bNew', 'plus', () => send(active ? 'new' : 'start'), busy || view === undefined, { className: 'yk-castNew' }),
+      view?.headed && h('button', { type: 'button', className: 'yk-castWindow', title: t('bWindow'), 'aria-label': t('bWindow'),
+        disabled: busy, onClick: () => send('window') }, castIcon('window'), h('span', null, t('bWindowShort'))),
       h('div', { ref: more, className: 'yk-castMore' },
-        button('bMore', 'more', () => setMenu(!menu), false, { 'aria-expanded': menu }),
+        button('bMore', 'more', () => setMenu(!menu), view === undefined, { 'aria-expanded': menu }),
         menu && h('div', { className: 'yk-castPopup' },
+          h('div', { className: 'yk-castCompact' }, menuItem('bNew', 'plus', () => send(active ? 'new' : 'start'))),
+          view?.headed && h('div', { className: 'yk-castWindowItem' }, menuItem('bWindowShort', 'window', () => send('window'))),
           h('div', { className: 'yk-castZoom' }, h('span', null, t('bZoom')),
             button('bSmaller', 'minus', () => zoomBy(-1), zoom === CAST_ZOOM[0]),
             h('button', { type: 'button', title: t('bReset'), onClick: () => zoomBy(0) }, zoom + '%'),
             button('bLarger', 'plus', () => zoomBy(1), zoom === CAST_ZOOM.at(-1))),
           menuItem(desktop ? 'bFit' : 'bActual', desktop ? 'fit' : 'desktop', () => { setZoom(100); setDesktop(!desktop) }),
           url && menuItem('bCopyLink', 'link', () => copy(url)),
-          active && menuItem('bCloseTab', 'close', () => send('close'))))),
-    (error || offline || view?.refused) && h('div', { role: 'alert' }, offline || error || view.refused,
-      offline ? button('bReload', 'reload', restart) : error && button('bDismiss', 'close', () => setError(''))),
+          active && menuItem('bCloseTab', 'close', () => send('close')),
+          active && h('div', { className: 'yk-castInfo' },
+            h('span', null, browserModeLabel(t, view)), h('span', null, t(view.blockWebRtcApi === false ? 'bRtcUdpOnly' : 'bRtcOff')))))),
+
     h('div', { className: 'yk-castStage', ref: stage },
-      h('canvas', { ref: screen, hidden: !version, 'aria-label': active?.title || t('bAgent'),
-        'data-fit': desktop ? 'contain' : 'fill', ...canvasProps }),
-      version && h('textarea', { key: tabId, ref: input, 'aria-label': t('bInput'), autoComplete: 'off',
+      (error || offline || view?.refused) && h('div', { role: 'alert' }, h('span', null, offline || error || view.refused),
+        offline ? button('bReload', 'reload', restart) : error && button('bDismiss', 'close', () => setError(''))),
+      h('canvas', { ref: screen, hidden: !hasView, 'aria-label': active?.title || t('bAgent'),
+        ...canvasProps }),
+      hasView && h('textarea', { key: tabId, ref: input, 'aria-label': t('bInput'), autoComplete: 'off',
         autoCapitalize: 'off', spellCheck: false, ...inputProps }),
-      view === null && h('div', { className: 'yk-castEmpty' },
-        h(GlobeIcon, { width: 36, height: 36 }),
-        h('button', { type: 'button', disabled: busy, onClick: () => send('start') }, busy ? t('loading') : t('bStart'))),
-      !offline && view === undefined && t('loading')),
+      (view === null || manual) && h('div', { className: 'yk-castEmpty' },
+        h('div', { className: 'yk-castMark' }, manual ? castIcon('window') : h(GlobeIcon, { width: 28, height: 28 })),
+        h('strong', null, t(manual ? 'bManual' : 'bAgent')),
+        manual && h('p', null, t('bManualHint')),
+        h('button', { type: 'button', disabled: busy, onClick: () => send(manual ? 'resume' : 'start') },
+          castIcon(manual ? 'resume' : 'forward'), t(busy ? 'loading' : manual ? 'bResume' : 'bStart'))),
+      !offline && view === undefined && h('div', { className: 'yk-castWaiting', role: 'status' }, h(Spinner, { size: 17 }), t('loading'))),
   )
 }
 

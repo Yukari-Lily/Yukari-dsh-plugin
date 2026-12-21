@@ -78,7 +78,19 @@
         viewportWidth: 1280
         viewportHeight: 900
         settleMs: 300
-        # 不填 executablePath 时自动下载官方 Chrome for Testing 到 DSH_HOME
+        # auto 在 Windows 默认无头（无窗口、无图标、不闪窗），Linux 无桌面时可通过
+        # DSH_BROWSER_VIRTUAL_DISPLAY=1 启用虚拟屏幕，macOS/Linux 桌面优先有头。
+        # 如需 Windows 桌面独立窗口接管，可显式改为 headed；也可指定 virtual 或 headless。
+        displayMode: auto
+        # 默认保留浏览器资料（Cookie、登录态、缓存）到 DSH_HOME/browser-runtime/profile，
+        # 避免更新插件、重启或关闭浏览器时丢失。仅在可信的专用主机上使用。
+        persistProfile: true
+        # 默认保留原生 WebRTC 接口并强制禁用非代理 UDP（更贴近真实浏览器）。
+        # 如需彻底删除 RTCPeerConnection 等 JS 接口，可改为 true。
+        blockWebRtcApi: false
+        # Windows 侧栏默认使用软件合成，视频、WebGL 仍可使用显卡。原生 GPU 合成可改为 true
+        gpuCompositing: false
+        # 未指定 executablePath 时优先使用本机 Chrome，缺失时自动安装 Chrome for Testing
         # sandbox: auto 普通主机保持沙箱，root/容器内自动加 --no-sandbox
         sandbox: auto
         # 缺少系统运行库时自动从 Debian 索引下载 .deb 解压到 DSH_HOME（无需 root）
@@ -88,9 +100,14 @@
         # 也能访问面板、内网服务与本机文件，按需改回 false
         allowLocalUrls: true
         allowAnyScreenshotPath: false
+        # 默认留空：跟随连接 DSH 的用户浏览器 Accept-Language（兜底 ja-JP）；需要固定时可取消注释
+        # acceptLanguage: ja-JP,ja;q=0.9,en;q=0.8
+        # lang: ja-JP
+        # 默认启动页与新建标签页地址；留空或设为 about:blank 可恢复空白页
+        startUrl: https://www.google.com/
         # 右栏实时画面的像素密度上限：画面按观看屏幕自己的比例抓取，
-        # 这里只是封顶（1 最省流量，3 最清晰）
-        viewScale: 3
+        # 这里只是封顶（1 最省流量，2 兼顾清晰与流畅，3 最清晰）
+        viewScale: 2
 
     - id: yukari-runtime
       name: yukari-dsh-plugin/runtime

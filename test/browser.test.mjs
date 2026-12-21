@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { BrowserManager, sandboxDecision } from '../host/browser/lib/browser.js'
+import { BrowserManager, buildUserAgentOverride, normalizeAcceptLanguage, sandboxDecision } from '../host/browser/lib/browser.js'
+import { displayMode, PageSessions } from '../host/browser/lib/desktop.js'
 import { CdpClient, launchChromium } from '../host/browser/lib/cdp.js'
 import { cursorAt, pointer, styleScrollbars } from '../host/browser/lib/view.js'
 import { resolveExpression, snapshotExpression, valueExpression } from '../host/browser/lib/page-scripts.js'
@@ -39,21 +40,23 @@ function build(version, platform) {
   return { version, downloads: { chrome: [{ platform, url: `https://storage.googleapis.com/chrome-for-testing-public/${version}/${platform}/chrome-${platform}.zip` }] } }
 }
 
-/** Newest build is listed first on purpose: ranking must not trust order. */
 function metadata(platform = 'linux64') {
   return {
-    versions: [
-      build('141.0.0.0', platform),
-      build('139.0.0.0', platform),
-      { version: '140.0.0.0', downloads: { chrome: [{ platform: 'linux64', url: 'https://storage.googleapis.com/x.zip' }] } },
-    ],
+    channels: {
+      Canary: build('143.0.0.0', platform),
+      Beta: build('142.0.0.0', platform),
+      Stable: build('141.0.0.0', platform),
+    },
   }
 }
 
 function installer(t, extra = {}) {
   const home = extra.home
   const fetch = async (url) => {
-    if (url.includes('known-good')) return response(JSON.stringify(metadata(extra.archivePlatform)))
+    if (url.includes('known-good')) {
+      assert.ok(url.endsWith('/last-known-good-versions-with-downloads.json'))
+      return response(JSON.stringify(metadata(extra.archivePlatform)))
+    }
     const prefix = executableIn('', extra.platform ?? 'linux', extra.arch ?? 'x64').replace(/^\/+/, '')
     return binaryResponse(zipBuffer([{ name: prefix, data: Buffer.from('#!/bin/sh\nexit 0\n') }]))
   }
@@ -68,6 +71,12 @@ test('Chrome platform support and stable build selection', () => {
   const selected = selectChromeBuild(metadata('mac-arm64'), 'mac-arm64')
   assert.equal(selected.version, '141.0.0.0')
   assert.throws(() => selectChromeBuild(metadata(), 'win64'), /no win64 download/u)
+  const noStable = metadata()
+  delete noStable.channels.Stable
+  assert.throws(() => selectChromeBuild(noStable, 'linux64'), /Stable metadata/u)
+  const unexpected = metadata()
+  unexpected.channels.Stable.downloads.chrome[0].url = 'https://storage.googleapis.com/other/file.zip'
+  assert.throws(() => selectChromeBuild(unexpected, 'linux64'), /no linux64 download/u)
 })
 
 test('automatic install extracts into DSH_HOME and reuses the same promise', async (t) => {
@@ -198,19 +207,19 @@ class FakeRuntime {
   }
 }
 
-function pluginFixture(runtimeState = { status: 'ready', executablePath: '/tmp/chrome' }) {
+function pluginFixture(runtimeState = { status: 'ready', executablePath: '/tmp/chrome' }, config = {}) {
   const tools = new Map()
   const routes = []
   const cleanups = []
   const ctx = {
     tools: { register: (tool) => tools.set(tool.name, tool) },
-    webServer: { register: (route) => routes.push(route) },
+    webServer: { register(route) { routes.push(route); return () => { routes.length = 0 } } },
     connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
     effect: (callback) => { const cleanup = callback(); if (cleanup) cleanups.push(cleanup) },
     logger: () => ({ warn: () => {} }),
   }
   const runtime = new FakeRuntime(runtimeState)
-  apply(ctx, { executablePath: runtimeState.executablePath }, { runtime })
+  apply(ctx, { executablePath: runtimeState.executablePath, ...config }, { runtime })
   const state = async () => {
     const res = responseRecorder()
     await routes[0].handler({ url: '/browser/api/state', method: 'GET' }, res)
@@ -238,10 +247,21 @@ test('plugin mount registers all existing tools and guarded runtime endpoints', 
   const { res } = await state()
   assert.equal(res.statusCode, 200)
   assert.equal(JSON.parse(res.body).state.status, 'ready')
+  assert.equal(JSON.parse(res.body).state.persistentProfile, false)
+  assert.equal(JSON.parse(res.body).state.running, false)
   assert.equal(res.headers['cache-control'], 'no-store')
   const wrongMethod = responseRecorder()
   await route.handler({ ...req, method: 'POST' }, wrongMethod)
   assert.equal(wrongMethod.statusCode, 405)
+})
+
+test('site storage is opt-in and the close tool describes the selected profile', async t => {
+  for (const settings of [{ persistProfile: true }, { userDataDir: 'my-test-profile' }]) {
+    const { tools, state, cleanups } = pluginFixture(undefined, settings)
+    t.after(async () => { for (const stop of cleanups) await stop() })
+    assert.equal((await state()).state.persistentProfile, true)
+    assert.match(tools.get('browser_close').description, /Saved site data will remain/)
+  }
 })
 
 test('runtime API applies connection rejection before handling requests', async () => {
@@ -508,8 +528,8 @@ async function fakeBrowser(t, options = {}) {
     settleMs: 0,
     ...config,
   }, { ensureReady: async () => executable, environment: async () => ({}) }, {
-    launch: async () => {
-      const handle = { endpoint: `ws://127.0.0.1:${9000 + launched.length}/devtools/browser/x`, stop: async () => {} }
+    launch: async options => {
+      const handle = { options, endpoint: `ws://127.0.0.1:${9000 + launched.length}/devtools/browser/x`, stop: async () => {} }
       launched.push(handle)
       return handle
     },
@@ -537,6 +557,26 @@ test('closing the browser frees it and the next call starts a fresh one', async 
 
   await manager.dispose()
   assert.match(await message(manager.tabs('list')), /浏览器组件已关闭/u, 'dispose stays final')
+})
+
+test('adopted browsers also receive Browser.close during dispose', async (t) => {
+  const directory = await temporary(t)
+  const profileDir = path.join(directory, 'profile')
+  await mkdir(profileDir, { recursive: true })
+  const calls = []
+  const portFile = path.join(profileDir, 'DevToolsActivePort')
+  await writeFile(portFile, '9222\n/devtools/browser/adopted-test\n')
+  const origConnect = CdpClient.connect
+  CdpClient.connect = async () => fakeCdpClient(calls)
+  t.after(() => { CdpClient.connect = origConnect })
+  const manager = new BrowserManager({
+    userDataDir: profileDir,
+    homeDir: path.join(directory, 'home'),
+    settleMs: 0,
+  }, { ensureReady: async () => '' })
+  await manager.tabs('list')
+  await manager.dispose()
+  assert.ok(calls.some(call => call.method === 'Browser.close'), 'adopted browser must receive Browser.close on dispose')
 })
 
 test('screenshot scale rasterizes at more device pixels and restores the viewport', async (t) => {
@@ -645,15 +685,177 @@ test('the live view rasterizes at the ratio the viewing screen needs', async (t)
   assert.equal(await scaleAfter({ dpr: 3, zoom: 0.4 }), 3, 'the cap keeps rasterization affordable')
 })
 
-test('the page is presented as an ordinary desktop browser', async (t) => {
-  const { manager, calls } = await fakeBrowser(t)
-  await manager.tabs('list')
-  await manager.view(undefined, new AbortController().signal)
-  const override = calls.filter((call) => call.method === 'Emulation.setUserAgentOverride').at(-1)
-  assert.ok(override, 'the user agent is overridden before the first navigation')
-  assert.match(override.params.userAgent, /Chrome\/\d+\.0\.0\.0/)
-  assert.doesNotMatch(override.params.userAgent, /Headless/i)
-  assert.equal(override.params.platform, process.platform === 'darwin' ? 'MacIntel' : process.platform === 'win32' ? 'Win32' : 'Linux x86_64')
+test('desktop availability and explicit choices select a compatible browser', () => {
+  const mode = (platform, env = {}, config = {}, path = 'chrome') => displayMode(config, path, platform, env)
+  assert.equal(mode('win32'), 'headless')
+  assert.equal(mode('win32', { SESSIONNAME: 'Services' }), 'headless')
+  assert.equal(mode('darwin'), 'headed')
+  assert.equal(mode('linux'), 'headless')
+  assert.equal(mode('linux', { WAYLAND_DISPLAY: 'wayland-0' }), 'headed')
+  assert.equal(mode('linux', { DISPLAY: ':1' }), 'headed')
+  const container = { DSH_BROWSER_VIRTUAL_DISPLAY: '1' }
+  assert.equal(mode('linux', container), 'virtual')
+  assert.equal(mode('linux', { ...container, DISPLAY: ':0' }), 'headed')
+  assert.equal(mode('linux', container, { displayMode: 'headless' }), 'headless')
+  assert.equal(mode('linux', container, { arguments: ['--headless'] }), 'headless')
+  assert.equal(mode('linux', container, {}, '/usr/bin/chrome-headless-shell'), 'headless')
+  assert.equal(mode('linux', {}, { displayMode: 'virtual' }), 'virtual')
+  assert.equal(mode('win32', container), 'headless')
+  assert.equal(mode('win32', {}, { displayMode: 'headed' }), 'headed')
+  assert.equal(mode('win32', {}, { displayMode: 'headless' }), 'headless')
+  assert.equal(mode('win32', {}, { arguments: ['--headless=new'] }), 'headless')
+  assert.equal(mode('linux', {}, { displayMode: 'headed' }), 'headed')
+  assert.equal(mode('win32', {}, {}, 'C:/chrome-headless-shell.exe'), 'headless')
+})
+
+test('desktop Chrome uses its native identity, GPU and a restricted RTC network policy', async t => {
+  const { manager, calls, launched } = await fakeBrowser(t, { displayMode: 'headed' })
+  t.after(() => manager.dispose())
+  await manager.control({ type: 'start' })
+  const { headed, args } = launched[0].options
+  assert.equal(headed, true)
+  assert.equal(args.some(arg => /headless|^--disable-gpu$|force-device-scale|run-all-compositor/.test(arg)), false)
+  assert.equal(args.includes('--disable-gpu-compositing'), process.platform === 'win32')
+  assert.equal(args.includes('--no-startup-window'), process.platform === 'win32')
+  assert.ok(args.includes('--disable-blink-features=AutomationControlled'))
+  assert.ok(args.includes('--force-webrtc-ip-handling-policy'))
+  assert.ok(args.includes('--webrtc-ip-handling-policy=disable_non_proxied_udp'))
+  assert.ok(args.includes('--lang=ja-JP'))
+  assert.equal(calls.some(call => call.method === 'Page.addScriptToEvaluateOnNewDocument'), false)
+  assert.equal(calls.some(call => call.method === 'Emulation.setUserAgentOverride'), false)
+})
+
+test('opt-in blockWebRtcApi deletes peer APIs in pages and subframes', async t => {
+  const { manager, calls } = await fakeBrowser(t, { displayMode: 'headed', blockWebRtcApi: true })
+  t.after(() => manager.dispose())
+  await manager.control({ type: 'start' })
+  assert.ok(calls.some(call => call.method === 'Page.addScriptToEvaluateOnNewDocument'))
+  assert.ok(calls.some(call => call.method === 'Target.setAutoAttach' && call.params?.filter?.[0]?.type === 'iframe'))
+})
+
+test('headless mode strips HeadlessChrome and sends matching Client Hints without wiping userAgentData', async t => {
+  const override = buildUserAgentOverride(
+    {
+      product: 'Chrome/159.0.8154.59',
+      userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36',
+    },
+    '',
+    { headless: true, platform: 'linux', acceptLanguage: 'zh-CN,zh;q=0.9,en;q=0.8' },
+  )
+  assert.equal(override.userAgent, 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36')
+  assert.equal(override.acceptLanguage, 'zh-CN,zh,en')
+  assert.equal(override.platform, 'Linux x86_64')
+  assert.equal(override.userAgentMetadata.platform, 'Linux')
+  assert.ok(override.userAgentMetadata.brands.some(b => b.brand === 'Google Chrome' && b.version === '159'))
+  assert.ok(override.userAgentMetadata.fullVersionList.some(b => b.brand === 'Google Chrome' && b.version === '159.0.8154.59'))
+
+  const edgeOverride = buildUserAgentOverride(
+    {
+      product: 'Edg/132.0.2957.115',
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/132.0.0.0 Safari/537.36 Edg/132.0.0.0',
+    },
+    '',
+    { headless: true, platform: 'win32', acceptLanguage: 'ja-JP,ja,en' },
+  )
+  assert.doesNotMatch(edgeOverride.userAgent, /Headless(Chrome|Edg)/i)
+  assert.ok(edgeOverride.userAgentMetadata.brands.some(b => b.brand === 'Microsoft Edge' && b.version === '132'))
+
+  const { manager, calls, launched } = await fakeBrowser(t, { displayMode: 'headless', userAgent: 'Example/1' })
+  t.after(() => manager.dispose())
+  await manager.control({ type: 'start' })
+  const { headed, args } = launched[0].options
+  assert.equal(headed, false)
+  assert.ok(args.includes('--headless=new'))
+  assert.equal(args.includes('--run-all-compositor-stages-before-draw'), false)
+  assert.ok(args.includes('--disable-blink-features=AutomationControlled'))
+  assert.ok(args.includes('--force-webrtc-ip-handling-policy'))
+  assert.deepEqual(calls.find(c => c.method === 'Emulation.setUserAgentOverride').params, { userAgent: 'Example/1' })
+  const view = await manager.view(undefined, AbortSignal.timeout(2000))
+  await assert.rejects(manager.control({ type: 'window', version: view.version }), /没有可用/)
+})
+
+test('CdpClient failSession rejects hung session commands immediately and PageSessions retries after failure', async () => {
+  const socket = new FakeSocket()
+  const client = new CdpClient(socket)
+  const pendingPage = client.send('Page.enable', {}, 's-1', 60000)
+  const other = client.send('Runtime.evaluate', { expression: '1' }, 's-2', 60000)
+  client.failSession('s-1', '目标已分离')
+  await assert.rejects(pendingPage, /Page\.enable: 目标已分离/u)
+  const otherMsg = socket.sent.find(m => m.sessionId === 's-2')
+  socket.emit('message', { data: JSON.stringify({ id: otherMsg.id, result: { result: { value: 1 } } }) })
+  assert.deepEqual(await other, { result: { value: 1 } })
+
+  let attempts = 0
+  const fakeClient = {
+    async send(method) {
+      if (method === 'Target.attachToTarget') return { sessionId: attempts === 0 ? 'bad-s' : 'good-s' }
+      if (method === 'Page.enable' && attempts++ === 0) throw new Error('Page.enable timed out')
+      return {}
+    },
+  }
+  const sessions = new PageSessions(fakeClient, { blockWebRtcApi: false })
+  await assert.rejects(sessions.attach('tab-1'), /无法初始化浏览器页面/u)
+  assert.equal(await sessions.attach('tab-1'), 'good-s')
+})
+
+test('client Accept-Language is validated and followed before and after launch unless pinned', async t => {
+  assert.equal(normalizeAcceptLanguage('ja-JP,ja;q=0.9,en;q=0.8'), 'ja-JP,ja,en')
+  assert.equal(normalizeAcceptLanguage('bad\r\nheader'), undefined)
+
+  const { manager, calls, launched } = await fakeBrowser(t, { displayMode: 'virtual' })
+  t.after(() => manager.dispose())
+  manager.noteClientLanguage('ja-JP,ja;q=0.9,en-US;q=0.8')
+  await manager.control({ type: 'start' })
+  assert.ok(launched[0].options.args.includes('--lang=ja-JP'))
+  assert.equal(launched[0].options.args.includes('--password-store=basic'), process.platform === 'linux')
+
+  manager.noteClientLanguage('en-US,en;q=0.9')
+  await new Promise(resolve => setImmediate(resolve))
+  const override = calls.findLast(c => c.method === 'Emulation.setUserAgentOverride')?.params
+  assert.equal(override?.acceptLanguage, 'en-US,en')
+  assert.ok(override?.userAgentMetadata?.brands?.some(b => b.brand === 'Google Chrome'))
+
+  const pinned = await fakeBrowser(t, { displayMode: 'virtual', acceptLanguage: 'zh-CN,zh;q=0.9' })
+  t.after(() => pinned.manager.dispose())
+  pinned.manager.noteClientLanguage('fr-FR,fr;q=0.9')
+  await pinned.manager.control({ type: 'start' })
+  assert.ok(pinned.launched[0].options.args.includes('--lang=zh-CN'))
+})
+
+test('PageSessions deduplicates concurrent attach and event prepare calls on the same session', async () => {
+  let enables = 0
+  const fakeClient = {
+    async send(method) {
+      if (method === 'Page.enable') {
+        enables++
+        await new Promise(resolve => setTimeout(resolve, 20))
+      }
+      if (method === 'Target.attachToTarget') return { sessionId: 'same-s' }
+      return {}
+    },
+  }
+  const sessions = new PageSessions(fakeClient, { blockWebRtcApi: false })
+  sessions.event('Target.attachedToTarget', { sessionId: 'same-s', targetInfo: { targetId: 't1', type: 'page' }, waitingForDebugger: true })
+  const [a, b] = await Promise.all([sessions.attach('t1'), sessions.attach('t1')])
+  assert.equal(a, 'same-s')
+  assert.equal(b, 'same-s')
+  assert.equal(enables, 1)
+})
+
+test('the Windows installation probe never opens the personal profile', async () => {
+  let profile
+  const launch = await probeLaunch('chrome.exe', {
+    platform: 'win32',
+    execFile: async (_, args) => {
+      profile = args.find(value => value.startsWith('--user-data-dir=')).slice('--user-data-dir='.length)
+      assert.ok(existsSync(profile))
+      assert.ok(args.includes('--headless=new'))
+      assert.equal(args.at(-1), 'about:blank')
+      return { stdout: '<html></html>' }
+    },
+  })
+  assert.equal(launch.ok, true)
+  assert.ok(profile && !existsSync(profile))
 })
 
 test('live input pipelines wheel events and waits for both replies before a multi-step edit', async t => {
@@ -774,4 +976,185 @@ test('a quiet browser may publish a fresh endpoint via its owned profile', async
   })
   t.after(() => browser.stop())
   assert.equal(browser.endpoint, fresh)
+})
+
+test('a late still cannot restore the previous viewport over a newer resize', { timeout: 5000 }, async t => {
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let version, taking = false, raced = false
+  const { manager, calls } = await fakeBrowser(t, { displayMode: 'headless', onConnect(client) {
+    const send = client.send.bind(client)
+    client.send = async (method, params) => {
+      if (method === 'Page.captureScreenshot') {
+        taking = true
+        started.resolve()
+        await release.promise
+        taking = false
+      }
+      if (method === 'Emulation.setDeviceMetricsOverride' && taking) raced = true
+      return send(method, params)
+    }
+  } })
+  t.after(() => manager.dispose())
+  await manager.control({ type: 'start' })
+  const poll = async () => {
+    while (!taking) {
+      const view = await manager.view(undefined, AbortSignal.timeout(2000), state => { version = state.version })
+      if (view.frame || view.changed) return
+    }
+  }
+  const pending = poll()
+  await started.promise
+  const resize = manager.control({ type: 'resize', version, width: 410, height: 620, dpr: 1.5, zoom: 1 })
+  await new Promise(resolve => setImmediate(resolve))
+  release.resolve()
+  await Promise.all([pending, resize])
+  assert.equal(raced, false)
+  assert.equal(calls.filter(c => c.method === 'Page.captureScreenshot').length, 1)
+  assert.equal(calls.findLast(c => c.method === 'Emulation.setDeviceMetricsOverride').params.width, 410)
+})
+
+test('interactive start and new tab default to google.com while agent tabs stay blank and startUrl overrides', async t => {
+  const { manager, calls } = await fakeBrowser(t, { displayMode: 'headless' })
+  t.after(() => manager.dispose())
+  await manager.control({ type: 'start' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls.find(c => c.method === 'Page.navigate')?.params?.url, 'https://www.google.com/')
+
+  await manager.control({ type: 'new' })
+  assert.equal(calls.findLast(c => c.method === 'Target.createTarget')?.params?.url, 'https://www.google.com/')
+
+  await manager.tabs('new')
+  assert.equal(calls.findLast(c => c.method === 'Target.createTarget')?.params?.url, 'about:blank')
+
+  const blank = await fakeBrowser(t, { displayMode: 'headless', startUrl: '' })
+  t.after(() => blank.manager.dispose())
+  await blank.manager.control({ type: 'start' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(blank.calls.some(c => c.method === 'Page.navigate'), false)
+  await blank.manager.control({ type: 'new' })
+  assert.equal(blank.calls.findLast(c => c.method === 'Target.createTarget')?.params?.url, 'about:blank')
+
+  const custom = await fakeBrowser(t, { displayMode: 'headless', startUrl: 'https://example.org/' })
+  t.after(() => custom.manager.dispose())
+  await custom.manager.control({ type: 'start' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(custom.calls.find(c => c.method === 'Page.navigate')?.params?.url, 'https://example.org/')
+
+  const blocked = await fakeBrowser(t, { displayMode: 'headless', startUrl: 'http://127.0.0.1:8080/', allowLocalUrls: false })
+  t.after(() => blocked.manager.dispose())
+  await blocked.manager.control({ type: 'start' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(blocked.calls.some(c => c.method === 'Page.navigate'), false)
+
+  const existing = await fakeBrowser(t, {
+    displayMode: 'headless',
+    onConnect(client) {
+      const send = client.send.bind(client)
+      client.send = async (method, params) => {
+        if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'page-1', url: 'https://example.com/' } }
+        return send(method, params)
+      }
+    },
+  })
+  t.after(() => existing.manager.dispose())
+  await existing.manager.control({ type: 'start' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(existing.calls.some(c => c.method === 'Page.navigate'), false)
+})
+
+test('tabs keep stable order, open next to opener, close to neighbor and bypass stale view checks', async t => {
+  let targets = [
+    { targetId: 't1', type: 'page', title: 'One', url: 'https://one.test/' },
+    { targetId: 't2', type: 'page', title: 'Two', url: 'https://two.test/' },
+    { targetId: 't3', type: 'page', title: 'Three', url: 'https://three.test/' },
+  ]
+  let client
+  const { manager, calls } = await fakeBrowser(t, {
+    displayMode: 'headed',
+    onConnect(c) {
+      client = c
+      const send = c.send.bind(c)
+      c.send = async (method, params = {}) => {
+        if (method === 'Target.getTargets') {
+          calls.push({ method, params })
+          return { targetInfos: [...targets].reverse() }
+        }
+        if (method === 'Target.attachToTarget') {
+          calls.push({ method, params })
+          return { sessionId: `s-${params.targetId}` }
+        }
+        if (method === 'Target.closeTarget') {
+          calls.push({ method, params })
+          targets = targets.filter(info => info.targetId !== params.targetId)
+          // Simulate Chromium emitting targetDestroyed before closeTarget resolves.
+          c.handlers.event('Target.targetDestroyed', { targetId: params.targetId })
+          return { success: true }
+        }
+        return send(method, params)
+      }
+    },
+  })
+  t.after(() => manager.dispose())
+  // Initial list locks reversed snapshot order [t3, t2, t1].
+  const initial = (await manager.tabs('list')).tabs.map(tab => tab.index + ':' + tab.url)
+  assert.deepEqual(initial, ['0:https://three.test/', '1:https://two.test/', '2:https://one.test/'])
+
+  // Reverse targets again; order must stay [t3, t2, t1].
+  targets = [targets[2], targets[0], targets[1]]
+  assert.deepEqual((await manager.tabs('list')).tabs.map(tab => tab.url), [
+    'https://three.test/', 'https://two.test/', 'https://one.test/',
+  ])
+
+  // Popup opened from t2 inserts right after t2 -> [t3, t2, p1, t1].
+  targets.push({ targetId: 'p1', type: 'page', title: 'Pop', url: 'https://pop.test/' })
+  client.handlers.event('Target.targetCreated', { targetInfo: { targetId: 'p1', type: 'page', openerId: 't2', url: 'https://pop.test/' } })
+  assert.deepEqual((await manager.tabs('list')).tabs.map(tab => tab.url), [
+    'https://three.test/', 'https://two.test/', 'https://pop.test/', 'https://one.test/',
+  ])
+
+  // Interactive select with a stale version succeeds and skips summary evaluation.
+  const evalBefore = calls.filter(c => c.method === 'Runtime.evaluate').length
+  await manager.control({ type: 'select', id: 't2', version: 'stale-version' })
+  assert.equal((await manager.tabs('list')).tabs.find(tab => tab.active)?.url, 'https://two.test/')
+  const evalAfterFirst = calls.filter(c => c.method === 'Runtime.evaluate').slice(evalBefore)
+  assert.equal(evalAfterFirst.length, 1, 'only first attach measures nativeScale')
+  assert.equal(evalAfterFirst[0].params.expression, 'window.devicePixelRatio')
+
+  // Closing active t2 selects its right neighbor p1 (not index 0 = t3) and reuses cached nativeScale.
+  const evalBeforeClose = calls.filter(c => c.method === 'Runtime.evaluate').length
+  await manager.control({ type: 'close', id: 't2', version: 'stale-version' })
+  assert.equal(calls.filter(c => c.method === 'Runtime.evaluate').length, evalBeforeClose)
+  const afterCloseActive = (await manager.tabs('list')).tabs
+  assert.deepEqual(afterCloseActive.map(tab => tab.url), ['https://three.test/', 'https://pop.test/', 'https://one.test/'])
+  assert.equal(afterCloseActive.find(tab => tab.active)?.url, 'https://pop.test/')
+
+  // Closing inactive t3 keeps p1 active without changing focus.
+  await manager.control({ type: 'close', id: 't3', version: 'stale-version' })
+  assert.equal((await manager.tabs('list')).tabs.find(tab => tab.active)?.url, 'https://pop.test/')
+
+  // Self-closing active p1 (window.close()) moves to remaining neighbor t1.
+  targets = targets.filter(info => info.targetId !== 'p1')
+  client.handlers.event('Target.targetDestroyed', { targetId: 'p1' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal((await manager.tabs('list')).tabs.find(tab => tab.active)?.url, 'https://one.test/')
+
+  // Non-interactive tabs('close') omits the closed tab even if getTargets lags.
+  const lagTargets = [{ targetId: 'x1', type: 'page', title: 'A', url: 'https://a.test/' }, { targetId: 'x2', type: 'page', title: 'B', url: 'https://b.test/' }]
+  const lag = await fakeBrowser(t, {
+    displayMode: 'headed',
+    onConnect(c) {
+      const send = c.send.bind(c)
+      c.send = async (method, params = {}) => {
+        if (method === 'Target.getTargets') return { targetInfos: lagTargets }
+        if (method === 'Target.closeTarget') return { success: true }
+        return send(method, params)
+      }
+    },
+  })
+  t.after(() => lag.manager.dispose())
+  await lag.manager.tabs('new')
+  assert.equal(lag.calls.findLast(c => c.method === 'Target.createTarget')?.params?.background, true)
+  const closed = await lag.manager.tabs('close', 1)
+  assert.deepEqual(closed.tabs.map(tab => tab.url), ['https://a.test/'])
 })

@@ -5,6 +5,7 @@ on:
     branches: ['**']
   pull_request:
   workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -32,7 +33,15 @@ jobs:
           chrome=$(command -v google-chrome)
           test -x "$chrome"
           echo "YUKARI_TEST_CHROME=$chrome" >> "$GITHUB_ENV"
+          if ! test -x /usr/bin/xvfb-run || ! command -v xauth; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends xvfb xauth
+          fi
+          echo "YUKARI_TEST_VIRTUAL=1" >> "$GITHUB_ENV"
       - run: npm test
+      - name: Compare server displays
+        if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch'
+        run: node scripts/measure-browser.mjs
       - name: Worktree must stay clean
         shell: bash
         run: |

@@ -13,7 +13,8 @@ function openCast(screen, onView, onFailure) {
   }
   const receive = next => {
     state = next
-    if (!next || next.refused || next.version === painted) publish(next)
+    if (!next || next.refused || next.manual || next.version === painted) publish(next)
+    else if (live && !polling) publish({ ...next, painted: false })
   }
   // Decode off the React path. Only the newest pending frame is useful.
   // Match the action version to the pixels the user actually sees.
@@ -28,7 +29,7 @@ function openCast(screen, onView, onFailure) {
     try {
       const bitmap = await createImageBitmap(blob)
       const canvas = screen.current
-      if (!canvas || signal.aborted || source !== (live ?? polling) || !state || state.refused || version !== state.version) {
+      if (!canvas || signal.aborted || source !== (live ?? polling) || !state || state.refused || state.manual || version !== state.version) {
         bitmap.close()
         return
       }
@@ -82,7 +83,7 @@ function openCast(screen, onView, onFailure) {
             draw(new Blob([bytes]), () => {}, source)
           }
         }
-        pollTimer = setTimeout(poll, !view || view.refused ? 900 : 0)
+        pollTimer = setTimeout(poll, !view || view.refused || view.manual ? 900 : 0)
       } catch (error) {
         if (source.signal.aborted) return
         lastMeta = undefined
@@ -151,8 +152,8 @@ function openCast(screen, onView, onFailure) {
         target.close()
       }, ms)
     }
-    arm(3500)
-    target.onopen = () => { if (socket === target && !live) arm(8000) }
+    arm(6000)
+    target.onopen = () => { if (socket === target && !live) arm(15000) }
     target.onmessage = event => {
       if (signal.aborted || socket !== target) return
       if (typeof event.data !== 'string') {
@@ -165,7 +166,7 @@ function openCast(screen, onView, onFailure) {
       if ('view' in message) {
         metadata = message.view
         if (live === target) receive(metadata)
-        else if (!metadata || metadata.refused) activate()
+        else if (!metadata || metadata.refused || metadata.manual) activate()
         return
       }
       const call = pending.get(message.id)

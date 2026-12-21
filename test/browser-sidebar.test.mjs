@@ -9,7 +9,7 @@ globalThis.document = bootstrap.window.document
 const { mountPanel } = await import('./ui-dom-harness.mjs')
 bootstrap.window.close()
 
-async function sidebar(t, routes = {}) {
+async function sidebar(t, routes = {}, ready = true) {
   let socket, visible = true, drawn = 0, acknowledgements = 0
   const actions = []
   const registry = { register: () => () => {} }
@@ -50,8 +50,10 @@ async function sidebar(t, routes = {}) {
   await render()
   assert.ok(await waitFor(() => socket))
   assert.equal(socket.url, 'ws://127.0.0.1/browser/api/live')
-  socket.receive({ view: null })
-  assert.ok(await waitFor(() => container.textContent.includes('bStart')))
+  if (ready) {
+    socket.receive({ view: null })
+    assert.ok(await waitFor(() => container.textContent.includes('bStart')))
+  }
   assert.equal(actions.length, 0)
   return { ...panel, socket, currentSocket: () => socket, actions, render, hide: () => { visible = false },
     drawn: () => drawn, acknowledgements: () => acknowledgements }
@@ -208,4 +210,98 @@ test('reconnect keeps HTTP input ordered until the first live frame and ignores 
   assert.equal(http.length, 1)
   assert.deepEqual(actions.filter(a => a.type === 'text').map(a => a.text), ['next'])
   assert.ok(container.querySelector('textarea'))
+})
+
+test('desktop handoff hides page input immediately and reconnects without a frame', async t => {
+  const { container, actions, socket, waitFor, currentSocket, tick } = await sidebar(t)
+  const state = { headed: true, active: 'tab', version: 'v1', tabs: [{ id: 'tab', url: 'https://example.org' }] }
+  socket.receive({ view: state })
+  socket.receive(new Blob())
+  const find = key => container.querySelector('[aria-label="' + key + '"]')
+  assert.ok(await waitFor(() => find('bWindow')))
+  find('bWindow').click()
+  assert.ok(await waitFor(() => actions.some(a => a.type === 'window' && a.version === 'v1')))
+  socket.receive({ view: { manual: true, version: 'window' } })
+  assert.ok(await waitFor(() => container.textContent.includes('bResume')))
+  assert.equal(container.querySelector('canvas').hidden, true)
+  assert.equal(container.querySelector('textarea'), null)
+  assert.equal(container.querySelector('input[name=address]'), null)
+  socket.close()
+  assert.ok(await waitFor(() => currentSocket() !== socket))
+  currentSocket().receive({ view: { manual: true, version: 'reconnected' } })
+  await tick()
+  container.querySelector('.yk-castEmpty button').click()
+  assert.ok(await waitFor(() => actions.some(a => a.type === 'resume' && a.version === 'reconnected')))
+  currentSocket().receive({ view: { ...state, headed: false, version: 'v2' } })
+  currentSocket().receive(new Blob())
+  assert.ok(await waitFor(() => container.querySelector('textarea')))
+  assert.equal(find('bWindow'), null)
+  assert.equal(container.querySelector('canvas').hidden, false)
+})
+
+test('an address submitted during startup waits for the actual tab and navigates once', async t => {
+  const { socket, actions, window, container, tick, waitFor } = await sidebar(t, {}, false)
+  const field = container.querySelector('input[name=address]')
+  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(field, 'example.org')
+  field.dispatchEvent(new window.InputEvent('input', { bubbles: true }))
+  await tick()
+  field.form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+  await tick()
+  assert.equal(actions.length, 0)
+  const view = { active: 'tab', version: 'initial', tabs: [{ id: 'tab', url: 'https://example.net' }] }
+  socket.receive({ view })
+  socket.receive(new Blob())
+  assert.ok(await waitFor(() => actions.some(action => action.type === 'open')))
+  socket.receive({ view })
+  await tick()
+  assert.deepEqual(actions.filter(a => ['open', 'start'].includes(a.type)), [
+    { type: 'open', version: 'initial', url: 'https://example.org/' },
+  ])
+})
+
+test('a server display reports its real mode without offering an unreachable window', async t => {
+  const { container, actions, socket, waitFor } = await sidebar(t)
+  const view = { displayMode: 'virtual', headed: false, active: 'a', version: 'a', tabs: [{ id: 'a', url: 'https://example.org/' }] }
+  socket.receive({ view })
+  socket.receive(new Blob())
+  assert.ok(await waitFor(() => container.querySelector('textarea')))
+  container.querySelector('[aria-label="bMore"]').click()
+  assert.ok(await waitFor(() => container.textContent.includes('bVirtual')))
+  assert.equal(container.querySelector('[aria-label="bWindow"]'), null)
+  assert.doesNotMatch(container.textContent, /bWindowShort|bHeadless/)
+  assert.match(container.textContent, /bRtcOff/)
+  assert.equal(actions.some(a => a.type === 'window'), false)
+})
+
+test('live tab switch updates the tab bar immediately while keeping input gated until pixels arrive', async t => {
+  const { window, container, actions, socket, waitFor, tick } = await sidebar(t)
+  const tabs = [
+    { id: 'a', url: 'https://a.test/', title: 'Tab A' },
+    { id: 'b', url: 'https://b.test/', title: 'Tab B' },
+  ]
+  socket.receive({ view: { active: 'a', version: 'v1', tabs } })
+  socket.receive(new Blob())
+  assert.ok(await waitFor(() => container.querySelector('[aria-current=true]')?.textContent === 'Tab A'))
+
+  socket.receive({ view: { active: 'b', version: 'v2', tabs } })
+  assert.ok(await waitFor(() => container.querySelector('[aria-current=true]')?.textContent === 'Tab B'))
+  assert.equal(container.querySelector('input[name=address]').value, 'https://b.test/')
+  assert.equal(container.querySelector('canvas').hidden, false)
+  // Clicks on the canvas must not dispatch against the unpainted tab version.
+  const downBefore = actions.filter(a => a.type === 'down').length
+  container.querySelector('canvas').dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }))
+  await tick()
+  assert.equal(actions.filter(a => a.type === 'down').length, downBefore)
+
+  // Clicking another tab works without waiting for a prior frame.
+  container.querySelectorAll('.yk-castTab button:first-child')[0].click()
+  assert.ok(await waitFor(() => actions.some(a => a.type === 'select' && a.id === 'a')))
+
+  // Middle-click closes a tab and Ctrl+X dispatches cut once painted.
+  container.querySelectorAll('.yk-castTab')[1].dispatchEvent(new window.MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }))
+  assert.ok(await waitFor(() => actions.some(a => a.type === 'close' && a.id === 'b')))
+  socket.receive(new Blob())
+  await waitFor(() => container.querySelector('textarea'))
+  container.querySelector('textarea').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'x', ctrlKey: true, bubbles: true, cancelable: true }))
+  assert.ok(await waitFor(() => actions.some(a => a.type === 'cut')))
 })

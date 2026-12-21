@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { createServer } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { WebSocket } from 'ws'
+import { CdpClient, launchChromium } from '../host/browser/lib/cdp.js'
 import { BrowserManager } from '../host/browser/lib/browser.js'
 import { registerLive } from '../host/browser/lib/live.js'
 import { BrowserView } from '../host/browser/lib/view.js'
@@ -91,6 +95,8 @@ test('a resized view rejects late compositor frames and preserves same-document 
   assert.deepEqual(await waiting, { changed: true })
   assert.equal(cast.accepts(page, old), false)
   assert.equal(cast.current(old), cast.version, 'shortcuts can cross a same-page resize')
+  cast.invalidate()
+  assert.equal(cast.current(old), cast.version, 'fast toolbar actions survive consecutive resizes')
   emit(800)
   emit(500)
   const next = await cast.next(cast.version, undefined, signal)
@@ -149,7 +155,7 @@ test('motion preserves device pixels, ignores late frames and restores a lossles
   emit(png)
   const read = () => cast.next(version, undefined, signal)
   assert.equal((await read()).frame.data, jpeg.toString('base64'))
-  await delay(240)
+  await delay(580)
   assert.deepEqual(formats(), ['png', 'jpeg', 'png'])
   emit(png)
   emit(jpeg)
@@ -160,7 +166,7 @@ test('motion preserves device pixels, ignores late frames and restores a lossles
   emit(busy)
   cast.motion()
   cast.reset()
-  await delay(200)
+  await delay(580)
   assert.equal(formats().at(-1), 'jpeg', 'an idle timer never restarts the previous page')
 })
 
@@ -218,15 +224,17 @@ test('runtimes without JPEG support continue streaming in PNG', async t => {
   assert.ok(state.frame.data.startsWith('B'))
 })
 
-const real = { skip: !process.env.YUKARI_TEST_CHROME, timeout: 30000 }
+const real = { skip: !process.env.YUKARI_TEST_CHROME, timeout: 45000 }
 
-function liveBrowser(t) {
+function liveBrowser(t, displayMode = 'headless', dependencies, extraConfig = {}) {
   const browser = new BrowserManager({
+    displayMode,
     executablePath: process.env.YUKARI_TEST_CHROME, viewportWidth: 1280, viewportHeight: 900,
-    startTimeoutMs: 10000, navigationTimeoutMs: 5000, allowLocalUrls: true, settleMs: 0,
-  })
+    startTimeoutMs: 30000, navigationTimeoutMs: 5000, allowLocalUrls: true, settleMs: 0,
+    ...extraConfig,
+  }, undefined, dependencies)
   t.after(() => browser.dispose())
-  const signal = AbortSignal.timeout(20000)
+  const signal = AbortSignal.timeout(40000)
   const read = async (after, predicate = () => true) => {
     while (!signal.aborted) {
       const view = await browser.view(after, signal)
@@ -342,4 +350,258 @@ test('Chromium draws draggable sidebar scrollbars on both axes and restores them
   await read(undefined, v => v.version !== version)
   await check('rgb(229, 229, 229)')
   await assert.rejects(send('wheel', { x: 0.5, y: 0.5, deltaX: 0, deltaY: 10 }), { status: 409 })
+})
+
+test('headless Chrome hides automation markers and preserves Client Hints and WebRTC APIs by default', real, async t => {
+  const { browser } = liveBrowser(t, 'headless')
+  let seenAcceptLanguage = ''
+  const server = createServer((req, res) => {
+    if (req.url === '/lang') seenAcceptLanguage = String(req.headers['accept-language'] ?? '')
+    res.setHeader('Content-Type', 'text/html')
+    if (req.url === '/frame') {
+      res.end(`<script>parent.postMessage({
+        ua: navigator.userAgent,
+        langs: navigator.languages,
+        brands: navigator.userAgentData?.brands?.map(b => b.brand) ?? []
+      }, '*')</script>`)
+      return
+    }
+    res.end(`<title>identity</title><script>window.fres=null; onmessage=e=>window.fres=e.data</script>
+      <iframe src="http://localhost:${server.address().port}/frame"></iframe>`)
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  await browser.open('http://127.0.0.1:' + server.address().port + '/')
+  for (let i = 0; i < 40 && !await browser.evaluate('!!window.fres'); i++) await delay(50)
+  const info = await browser.evaluate(`(async () => ({
+    ua: navigator.userAgent,
+    webdriver: navigator.webdriver,
+    languages: navigator.languages,
+    screen: [screen.width, screen.height],
+    rtc: typeof RTCPeerConnection,
+    brands: navigator.userAgentData?.brands?.map(b => b.brand) ?? [],
+    platform: (await navigator.userAgentData?.getHighEntropyValues(['platform']))?.platform ?? '',
+    frame: window.fres,
+  }))()`)
+  assert.doesNotMatch(info.ua, /HeadlessChrome/i)
+  assert.equal(info.webdriver, false)
+  assert.deepEqual(info.screen, [1920, 1080])
+  assert.equal(info.rtc, 'function')
+  assert.ok(info.brands.includes('Google Chrome'))
+  assert.ok(info.platform.length > 0)
+  assert.doesNotMatch(info.frame.ua, /HeadlessChrome/i)
+  assert.deepEqual(info.frame.langs, info.languages)
+  assert.ok(info.frame.brands.includes('Google Chrome'))
+  browser.noteClientLanguage('ja-JP,ja;q=0.9,en-US;q=0.8')
+  await delay(50)
+  await browser.open('http://127.0.0.1:' + server.address().port + '/lang')
+  const langInfo = await browser.evaluate(`(async () => ({
+    languages: navigator.languages,
+    brands: navigator.userAgentData?.brands?.map(b => b.brand) ?? [],
+  }))()`)
+  assert.deepEqual(langInfo.languages, ['ja-JP', 'ja', 'en-US'])
+  assert.match(seenAcceptLanguage, /^ja-JP,ja;q=0\.9,en-US;q=0\.8$/)
+  assert.ok(langInfo.brands.includes('Google Chrome'))
+})
+
+test('opt-in blockWebRtcApi disables peer APIs before the first script in a page, cross-site frame and popup', real, async t => {
+  const { browser } = liveBrowser(t, 'headless', undefined, { blockWebRtcApi: true })
+  const probe = `<script>
+    window.rtc = ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel'].some(k => {
+      try { new window[k](); return true } catch { return typeof window[k] === 'function' }
+    })
+  </script>`
+  const server = createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html')
+    if (req.url === '/frame') return res.end(probe + '<script>parent.postMessage({frame: rtc}, "*")</script>')
+    if (req.url === '/popup') return res.end(probe + '<script>opener.postMessage({popup: rtc}, "*")</script>')
+    res.end(probe + `<script>window.results = {main: rtc}; onmessage = e => Object.assign(results, e.data)</script>
+      <iframe src="http://localhost:${server.address().port}/frame"></iframe>`)
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  await browser.open('http://127.0.0.1:' + server.address().port + '/')
+  await browser.evaluate("window.open('/popup', '_blank'); true")
+  for (let i = 0; i < 100 && !await browser.evaluate("'popup' in results && 'frame' in results"); i++) await delay(30)
+  assert.deepEqual(await browser.evaluate('results'), { main: false, frame: false, popup: false })
+  assert.equal(await browser.evaluate(`(() => {
+    const f = document.createElement('iframe')
+    document.body.append(f)
+    return typeof f.contentWindow.RTCPeerConnection
+  })()`), 'undefined')
+  assert.equal(await browser.evaluate('typeof WebSocket'), 'function')
+})
+
+test('headed Chrome refits standalone window, allows agent collaboration and returns to sidebar on close', {
+  ...real, skip: real.skip || process.env.YUKARI_TEST_HEADED !== '1',
+}, async t => {
+  let client
+  const { browser, read } = liveBrowser(t, 'headed', {
+    connect: async (...args) => (client = await CdpClient.connect(...args)),
+  })
+  // Paint the new position explicitly. Clicking an empty area after blur
+  // need not repaint anything, and identical frames are intentionally dropped.
+  const html = '<!doctype html><meta charset="utf-8"><input id=q value="原值"><output id=coords></output>' +
+    '<script>onpointerdown=e=>{window.last=[e.clientX,e.clientY];coords.textContent=last.join(",")}</script>'
+  const pageUrl = 'data:text/html,' + encodeURIComponent(html)
+  await browser.open(pageUrl)
+  const first = await read()
+  assert.equal(first.headed, true)
+  const size = { width: 343, height: 612, dpr: 2, zoom: 1 }
+  await browser.control({ type: 'resize', ...size, version: first.version })
+  const state = await read(first.frame.id, v => v.version !== first.version)
+  const check = async view => {
+    assert.equal(view.fallback, false, 'the hidden window must keep streaming')
+    const bytes = Buffer.from(view.frame.data, 'base64')
+    const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20)
+    // A 1.5x monitor paints whole DIPs. One physical pixel of rounding is expected.
+    assert.ok(Math.abs(width - 686) <= 1 && Math.abs(height - 1224) <= 1, `unexpected frame ${width} × ${height}`)
+    assert.deepEqual(await browser.evaluate('[innerWidth, innerHeight]'), [343, 612])
+  }
+  await check(state)
+  const point = { type: 'click', x: 83 / 343, y: 21 / 612, version: state.version }
+  await browser.control(point)
+  assert.deepEqual(await browser.evaluate('last.map(Math.round)'), [83, 21])
+  await browser.evaluate('q.value="切换前"; q.blur(); true')
+  await browser.control({ type: 'window', version: state.version })
+  const manual = await browser.view(undefined, AbortSignal.timeout(2000))
+  assert.deepEqual(Object.keys(manual).sort(), ['manual', 'version'])
+  assert.ok(manual.manual)
+  // Sidebar canvas input stays rejected while hidden, but agent tools collaborate freely.
+  await assert.rejects(browser.control(point), { status: 409 })
+  await assert.rejects(browser.control({ type: 'resume', version: state.version }), { status: 409 })
+  const snap = await browser.run(() => browser.snapshot())
+  assert.ok(snap.url.startsWith('data:text/html'))
+  const { bounds } = await client.send('Browser.getWindowForTarget', { targetId: state.active })
+  assert.notEqual(bounds.windowState, 'minimized')
+  const { sessionId } = await client.send('Target.attachToTarget', { targetId: state.active, flatten: true })
+  const { result } = await client.send('Runtime.evaluate', {
+    expression: '[innerWidth,innerHeight,q.value,typeof RTCPeerConnection]', returnByValue: true,
+  }, sessionId)
+  assert.ok(result.value[0] > 800, `standalone window should fill width, got ${result.value[0]}`)
+  assert.deepEqual(result.value.slice(2), ['切换前', 'function'])
+  await client.send('Runtime.evaluate', { expression: 'q.value="窗口编辑"; true' }, sessionId)
+  await client.send('Target.detachFromTarget', { sessionId })
+  await browser.control({ type: 'resume', version: manual.version })
+  const restored = await read()
+  assert.equal(restored.active, state.active)
+  assert.notEqual(restored.version, state.version)
+  await check(restored)
+  assert.equal(await browser.evaluate('q.value'), '窗口编辑')
+  assert.deepEqual(await browser.evaluate('[document.visibilityState, document.hasFocus()]'), ['visible', true],
+    'returning to the sidebar must restore focus emulation so the hidden page stays responsive')
+  const shot = await browser.screenshot({})
+  assert.ok(shot.bytes > 0, 'screenshot must succeed on a minimized headed window without timing out')
+  await browser.control({ ...point, version: restored.version, y: 72 / 612 })
+  assert.deepEqual(await browser.evaluate('last.map(Math.round)'), [83, 72])
+  const painted = await read(restored.frame.id)
+  assert.equal(painted.fallback, false)
+
+  // Second handoff from an already-normal hidden window must still clear setVisibleSize.
+  await browser.control({ type: 'window', version: painted.version })
+  const manual2 = await browser.view(undefined, AbortSignal.timeout(2000))
+  assert.ok(manual2.manual)
+  const dims2 = await browser.evaluate('[innerWidth, innerHeight]')
+  assert.ok(dims2[0] > 800 && dims2[0] > dims2[1], `second handoff stayed portrait: ${dims2}`)
+
+  // Closing the standalone window returns to the sidebar and keeps the browser running with the tab restored.
+  await client.send('Target.closeTarget', { targetId: painted.active })
+  let back
+  for (let i = 0; i < 80; i++) {
+    const v = await browser.view(undefined, AbortSignal.timeout(2000))
+    if (v && !v.manual && v.active) { back = v; break }
+    await delay(50)
+  }
+  assert.ok(back, 'closing the standalone window should automatically return to the sidebar')
+  assert.equal(browser.running, true, 'closing the standalone window must keep the browser alive')
+  assert.notEqual(back.active, painted.active)
+  assert.equal(back.tabs.find(tab => tab.id === back.active).url, pageUrl)
+  assert.equal(await browser.evaluate('typeof RTCPeerConnection'), 'function')
+})
+
+test('viewer disconnect releases the stream while the agent keeps working on the same tab', real, async t => {
+  const virtual = process.platform === 'linux' && process.env.YUKARI_TEST_VIRTUAL === '1'
+  let handle, stopped = false
+  const { browser, read } = liveBrowser(t, virtual ? 'virtual' : 'headless', {
+    launch: async options => {
+      if (virtual) {
+        assert.ok(options.headed && options.virtual)
+        assert.equal(options.args.some(arg => arg.startsWith('--headless')), false)
+      }
+      return (handle = await launchChromium(options))
+    },
+    connect: async (...args) => {
+      const client = await CdpClient.connect(...args)
+      const send = client.send.bind(client)
+      client.send = (method, ...rest) => {
+        if (method === 'Page.stopScreencast') stopped = true
+        return send(method, ...rest)
+      }
+      return client
+    },
+  })
+  const html = '<input id=q><button id=go onclick="document.title=q.value">confirm</button>'
+  await browser.open('data:text/html,' + encodeURIComponent(html))
+  const { connect, lifetime } = await fixture(t, browser)
+  const ws = connect()
+  const first = await new Promise((resolve, reject) => {
+    let state
+    ws.on('error', reject)
+    ws.on('message', (data, binary) => {
+      if (binary) resolve(state)
+      else state = JSON.parse(data).view
+    })
+  })
+  assert.equal(first.displayMode, virtual ? 'virtual' : 'headless')
+  assert.equal(first.headed, false, 'a server display must not offer local takeover')
+  if (virtual) {
+    assert.deepEqual(await browser.evaluate('[screen.width,screen.height]'), [1920, 1080])
+    await assert.rejects(browser.control({ type: 'window', version: first.version }), /没有可用/)
+  }
+  const closed = once(ws, 'close')
+  lifetime.abort()
+  await closed
+  stopped = false
+  for (let i = 0; !stopped && i < 90; i++) await delay(100)
+  assert.ok(stopped, 'the inactive sidebar must stop capturing frames')
+  assert.ok(browser.running)
+  await browser.run(() => browser.type({ selector: '#q' }, 'done'))
+  await browser.run(() => browser.click({ selector: '#go' }))
+  assert.equal((await browser.run(() => browser.snapshot())).title, 'done')
+  assert.equal(await browser.evaluate('typeof RTCPeerConnection'), 'function')
+  const back = await read()
+  assert.equal(back.active, first.active)
+  assert.equal(back.tabs.find(tab => tab.id === first.active).title, 'done')
+  await browser.control({ type: 'close', version: back.version, id: back.active })
+  if (virtual) {
+    for (let i = 0; handle.process.exitCode === null && i < 100; i++) await delay(50)
+    assert.notEqual(handle.process.exitCode, null, 'the display wrapper must exit with its last window')
+  }
+})
+
+test('an explicitly retained profile keeps local site data across a clean stop', real, async t => {
+  const server = createServer((_req, res) => res.end('<title>storage</title>'))
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const userDataDir = await mkdtemp(path.join(tmpdir(), 'retained-profile-'))
+  const browser = new BrowserManager({
+    executablePath: process.env.YUKARI_TEST_CHROME,
+    displayMode: process.env.YUKARI_TEST_VIRTUAL === '1' ? 'virtual' : 'headless',
+    viewportWidth: 800, viewportHeight: 600, userDataDir, startTimeoutMs: 30000,
+    navigationTimeoutMs: 5000, allowLocalUrls: true, settleMs: 0,
+  })
+  t.after(async () => {
+    await browser.dispose()
+    server.close()
+    await rm(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  })
+  const url = 'http://127.0.0.1:' + server.address().port
+  await browser.open(url)
+  await browser.evaluate('localStorage.setItem("fixture", "kept")')
+  await browser.close()
+  assert.equal(browser.running, false)
+  await browser.open(url)
+  assert.equal(await browser.evaluate('localStorage.getItem("fixture")'), 'kept')
 })

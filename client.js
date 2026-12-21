@@ -114,7 +114,28 @@ window.__ModuleLoader__.load({
       bSearch: '用 Google 搜索',
       bGo: '前往',
       bInput: '向当前网页输入文字',
-      bGuide: '在对话右侧栏新建标签，选择「Agent 浏览器」即可查看和操作当前页面。',
+      bWindow: '在桌面窗口接管',
+      bWindowShort: '窗口接管',
+      bManual: '已切到桌面窗口',
+      bManualHint: '请在运行 DSH 的电脑上继续操作。智能体仍可协同操控；点击「返回侧栏」或直接关闭独立窗口都会回到侧栏。',
+      bResume: '返回侧栏',
+      bMode: '运行环境',
+      bHeaded: '桌面窗口',
+      bHeadless: '无头模式',
+      bVirtual: '有头 · 虚拟屏幕',
+      bVirtualGuide: '浏览器运行在服务器上。关掉本地网页不会关闭浏览器，重新打开右栏即可继续。',
+      bProfile: '网站数据',
+      bUaDefault: '使用浏览器默认值',
+      bUaHint: '对这台 DSH 的共享浏览器生效。已打开的网页可在刷新后使用新值。',
+      bUaReset: '恢复默认',
+      bUaRestored: '已恢复默认',
+      bRemembered: '保存在 DSH 端',
+      bTemporary: '临时，结束浏览器后清除',
+      bRtcOff: 'WebRTC 已关闭',
+      bRtcUdpOnly: 'WebRTC 非代理 UDP 已禁用',
+      bWindowGuide: '登录或验证时，点地址栏右侧的「窗口接管」，完成后返回侧栏。',
+      bHeadlessGuide: '当前使用无头模式。窗口接管需要在有图形桌面的主机上运行完整的 Chrome。',
+      bGuide: '点击对话右栏的「+」，选择「Agent 浏览器」。',
       compRuntime: '运行状态',
 
       upCheck: '检查更新',
@@ -665,6 +686,7 @@ window.__ModuleLoader__.load({
       'host_restart-queued': '重启已经在队列里。',
       'host_runtime-update-unsupported': '当前平台不提供 dsh 自更新，请使用客户端自身的更新入口。',
       'host_runtime-restart-unsupported': '当前平台不支持从面板重启 dsh，请使用客户端自身的重启入口。',
+      'host_browser-user-agent': '请输入单行 User-Agent，最多 512 个可打印的 ASCII 字符。',
       'host_browser-retry-failed': '浏览器准备失败，可稍后重试。',
       bLaunchOk: '启动正常',
       bLibraries: '已自动补齐 {n} 个运行库包（解压至 DSH_HOME，无需 root）',
@@ -803,7 +825,28 @@ window.__ModuleLoader__.load({
       bSearch: 'Search Google',
       bGo: 'Go',
       bInput: 'Type on the current page',
-      bGuide: 'Open a new tab in the right sidebar of a chat and choose Agent Browser to see and control the page.',
+      bWindow: 'Take over in a desktop window',
+      bWindowShort: 'Take over',
+      bManual: 'Desktop window active',
+      bManualHint: 'Continue on the computer running DSH. The agent can keep collaborating; return here or close the window to resume in the sidebar.',
+      bResume: 'Return to sidebar',
+      bMode: 'Browser mode',
+      bHeaded: 'Desktop window',
+      bHeadless: 'Headless',
+      bVirtual: 'Virtual display',
+      bVirtualGuide: 'The browser runs on the server. Closing this page leaves it running. Reopen the sidebar to reconnect.',
+      bProfile: 'Site data',
+      bUaDefault: 'Use the browser default',
+      bUaHint: 'Applies to the shared browser on this DSH host. Reload open pages to use the new value.',
+      bUaReset: 'Reset',
+      bUaRestored: 'Default restored',
+      bRemembered: 'Saved on the DSH host',
+      bTemporary: 'Cleared when the browser stops',
+      bRtcOff: 'WebRTC off',
+      bRtcUdpOnly: 'WebRTC UDP restricted',
+      bWindowGuide: 'Choose Take over beside the address bar to sign in or complete a check. Return to the same tab when you are done.',
+      bHeadlessGuide: 'This browser runs headless. Window control requires a full Chrome installation on a host with a desktop.',
+      bGuide: 'Select + in the right sidebar and choose Agent Browser.',
       compRuntime: 'Status',
 
       upCheck: 'Check for updates',
@@ -1356,6 +1399,7 @@ window.__ModuleLoader__.load({
       'host_restart-queued': 'A restart is already queued.',
       'host_runtime-update-unsupported': 'This platform does not update dsh itself; use the client’s own update entry.',
       'host_runtime-restart-unsupported': 'This platform does not restart dsh from the panel; use the client’s own controls.',
+      'host_browser-user-agent': 'Enter a single line of up to 512 printable ASCII characters.',
       'host_browser-retry-failed': 'Preparing the browser failed; try again later.',
 
       bLaunchOk: 'Launching normally',
@@ -2885,45 +2929,77 @@ window.__ModuleLoader__.load({
     }
 
     const CAST_STYLES = `
-.yk-cast { position:relative; display:flex; flex-direction:column; min-width:0; min-height:0; width:100%; height:100%; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); font-size:13px; --line:var(--dsw-alias-border-l2); --muted:var(--dsw-alias-label-tertiary); --hover:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,currentColor 7%,transparent)); container-type:inline-size; }
+.yk-cast { position:relative; display:flex; flex-direction:column; min-width:0; min-height:0; width:100%; height:100%; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); font-size:13px; --accent:var(--dsw-alias-state-business-primary,#538fef); --line:var(--dsw-alias-border-l2); --muted:var(--dsw-alias-label-tertiary); --hover:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,currentColor 7%,transparent)); container-type:size; }
 .yk-cast * { box-sizing:border-box; }
 .yk-castBar,.yk-castTabs,.yk-castUrl,.yk-castZoom,.yk-castTab { display:flex; align-items:center; }
-.yk-castBar { position:relative; gap:2px; padding:5px 6px; border-bottom:.5px solid var(--line); }
+.yk-castBar { position:relative; gap:2px; padding:6px 7px; flex:none; border-bottom:.5px solid var(--line); }
 .yk-cast button,.yk-cast input { background:transparent; color:inherit; font:inherit; border:0; margin:0; padding:0; }
 .yk-cast button { display:inline-flex; align-items:center; justify-content:center; height:28px; min-width:28px; border-radius:7px; color:var(--dsw-alias-label-secondary); cursor:pointer; }
 .yk-cast button:hover:not(:disabled),.yk-cast button[aria-expanded=true] { background:var(--hover); color:inherit; }
 .yk-cast button:active:not(:disabled) { transform:scale(.96); }
 .yk-cast button:disabled { opacity:.36; cursor:default; }
 .yk-cast button:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary); outline-offset:-2px; }
-.yk-castUrl { height:28px; gap:5px; padding-left:9px; min-width:0; flex:1; margin:0 3px; border-radius:9px; background:color-mix(in srgb,currentColor 5%,transparent); border:.5px solid transparent; }
+.yk-castUrl { height:30px; gap:6px; padding-left:10px; min-width:0; flex:1; margin:0 4px; border-radius:10px; background:color-mix(in srgb,currentColor 5%,transparent); border:1px solid transparent; }
+.yk-castUrl:hover { background:var(--hover); }
 .yk-castUrl>svg { color:var(--muted); flex:none; }
-.yk-castUrl:focus-within { border-color:var(--dsw-alias-state-business-primary); background:var(--dsw-alias-bg-base); }
+.yk-castUrl:focus-within { border-color:var(--accent); background:var(--dsw-alias-bg-base); box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 12%,transparent); }
+.yk-castUrl:focus-within svg { color:var(--accent); }
 .yk-castUrl input { min-width:0; flex:1; height:100%; outline:none; font-size:12px; padding-right:6px; text-overflow:ellipsis; }
 .yk-castUrl input:focus { text-overflow:clip; }
 .yk-castUrl button { display:none; height:24px; min-width:24px; margin-right:2px; }
 .yk-castUrl:focus-within button { display:flex; }
+.yk-castWindow span,.yk-castCompact { display:none; }
 .yk-castTabs { flex:none; overflow:auto; scrollbar-width:none; gap:3px; padding:4px 6px 0; }
 .yk-castTab { flex:1; max-width:210px; min-width:95px; color:var(--muted); border-radius:7px; padding-right:3px; }
 .yk-castTab:has([aria-current=true]) { background:var(--hover); color:inherit; }
+.yk-castTab button:last-child:not(:focus-visible) { color:var(--muted); }
+.yk-castTab button:last-child:hover:not(:disabled) { color:inherit; }
 .yk-castTab button:first-child { flex:1; display:block; padding:0 8px; height:26px; text-overflow:ellipsis; overflow:hidden; text-align:left; font-size:12px; white-space:nowrap; color:inherit; }
 .yk-castTab button:last-child { min-width:20px; height:20px; }
+@media (hover:hover) {
+  .yk-castTab:not(:hover):not(:focus-within):not(:has([aria-current=true])) button:last-child { display:none; }
+}
 .yk-castMore { position:relative; }
-.yk-castPopup { position:absolute; z-index:5; top:calc(100% + 5px); right:0; min-width:205px; padding:5px; background:var(--dsw-alias-bg-base); box-shadow:0 5px 24px #0002; border:.5px solid var(--line); border-radius:12px; }
-.yk-castPopup>button { width:100%; justify-content:flex-start; gap:9px; padding:0 9px; height:32px; }
+.yk-castPopup { position:absolute; z-index:5; top:calc(100% + 5px); right:0; min-width:min(210px, calc(100cqw - 12px)); max-height:max(90px, calc(100cqh - 82px)); overflow:auto; scrollbar-width:thin; padding:5px; background:var(--dsw-alias-bg-base); box-shadow:0 5px 24px #0002; border:.5px solid var(--line); border-radius:12px; }
+.yk-castPopup>button,.yk-castCompact button,.yk-castWindowItem button { width:100%; justify-content:flex-start; gap:9px; padding:0 9px; height:32px; }
+.yk-castInfo { display:flex; justify-content:space-between; gap:14px; border-top:.5px solid var(--line); margin-top:4px; padding:9px 9px 5px; font-size:11px; color:var(--muted); }
 .yk-castZoom { padding:3px 3px 6px 9px; border-bottom:.5px solid var(--line); margin-bottom:4px; }
 .yk-castZoom span { margin-right:auto; }
 .yk-castZoom button:nth-child(3) { min-width:46px; font-variant-numeric:tabular-nums; }
 .yk-castStage { position:relative; display:flex; flex:1; align-items:center; justify-content:center; min-width:0; min-height:0; overflow:hidden; overscroll-behavior:contain; container-type:size; }
-.yk-castStage canvas { display:block; width:100%; height:100%; touch-action:none; user-select:none; }
-.yk-castStage canvas[data-fit=contain] { width:min(100cqw, calc(100cqh * var(--aspect))); height:auto; }
+/* The old frame may outlive a resize. Keep it proportional until the next frame lands. */
+.yk-castStage canvas { display:block; width:min(100cqw, calc(100cqh * var(--aspect, 2))); height:auto; touch-action:none; user-select:none; }
 .yk-castStage [hidden] { display:none; }
 .yk-castStage textarea { position:absolute; top:0; left:0; width:1px; height:1px; padding:0; border:0; opacity:0; pointer-events:none; font-size:16px; }
-.yk-castEmpty { display:flex; flex-direction:column; gap:12px; align-items:center; color:var(--muted); }
-.yk-castEmpty button { background:var(--hover); color:var(--dsw-alias-label-primary); padding:0 14px; height:32px; }
-.yk-cast [role=alert] { padding:8px 12px; overflow-wrap:anywhere; color:var(--dsw-alias-state-error,#db4949); }
+.yk-castEmpty { display:flex; flex-direction:column; align-items:center; text-align:center; padding:16px 22px; max-width:324px; max-height:100%; overflow:auto; scrollbar-width:thin; }
+.yk-castWaiting { display:flex; align-items:center; gap:8px; color:var(--muted); }
+.yk-castWaiting svg { animation:yk-castSpin 1s linear infinite; }
+@keyframes yk-castSpin { to { transform:rotate(360deg); } }
+.yk-castMark { flex:none; width:56px; height:56px; display:grid; place-items:center; border-radius:17px; color:var(--accent); background:color-mix(in srgb,var(--accent) 10%,transparent); }
+.yk-castMark svg { width:28px; height:28px; }
+.yk-castEmpty strong { margin-top:14px; font-size:15px; font-weight:600; }
+.yk-castEmpty p { margin:6px 0 0; font-size:13px; line-height:1.6; color:var(--dsw-alias-label-secondary); text-wrap:pretty; }
+.yk-castEmpty button { flex:none; margin-top:16px; gap:7px; background:var(--hover); color:var(--dsw-alias-label-primary); padding:0 16px; height:34px; border-radius:10px; }
+.yk-castEmpty button:hover:not(:disabled) { background:color-mix(in srgb,var(--accent) 14%,transparent); color:var(--accent); }
+.yk-cast [role=alert] { position:absolute; z-index:3; top:8px; inset-inline:8px; display:flex; align-items:center; justify-content:space-between; gap:6px; padding:6px 8px 6px 12px; border:.5px solid var(--line); border-radius:10px; box-shadow:0 3px 14px #0001; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-state-error,#db4949); }
+.yk-cast [role=alert] span { overflow-wrap:anywhere; max-height:40cqh; overflow:auto; }
 .yk-castBar[aria-busy=true]::after { content:''; position:absolute; bottom:0; left:0; height:2px; background:var(--dsw-alias-state-business-primary); width:100%; transform-origin:left; animation:yk-castLoad 7s ease-out forwards; }
 @keyframes yk-castLoad { from { transform:scaleX(.06); } to { transform:scaleX(.92); } }
-@container (max-width:320px) { .yk-castBar { gap:0; padding-inline:3px; } .yk-castBar>button { min-width:25px; } .yk-castUrl>svg { display:none; } }
+@container (min-width:580px) {
+  .yk-castBar .yk-castWindow { gap:5px; padding:0 7px; }
+  .yk-castWindow span { display:inline; font-size:12px; }
+  .yk-castWindowItem { display:none; }
+}
+@container (max-width:400px) {
+  .yk-castBar { gap:0; padding-inline:4px; }
+  .yk-castBar>button { min-width:26px; }
+  .yk-castUrl { margin:0 2px; padding-left:7px; }
+  .yk-castBar .yk-castNew { display:none; }
+  .yk-castCompact { display:block; }
+}
+@container (max-width:320px) { .yk-castUrl>svg { display:none; } }
+@container (max-height:220px) { .yk-castMark { display:none; } .yk-castEmpty strong { margin:0; } }
+@media (prefers-reduced-motion:reduce) { .yk-castWaiting svg,.yk-castBar[aria-busy=true]::after { animation:none; } }
 `
 
     /** One visible sidebar owns one cancellable stream and its ordered command channel. */
@@ -2941,7 +3017,8 @@ window.__ModuleLoader__.load({
       }
       const receive = next => {
         state = next
-        if (!next || next.refused || next.version === painted) publish(next)
+        if (!next || next.refused || next.manual || next.version === painted) publish(next)
+        else if (live && !polling) publish({ ...next, painted: false })
       }
       // Decode off the React path. Only the newest pending frame is useful.
       // Match the action version to the pixels the user actually sees.
@@ -2956,7 +3033,7 @@ window.__ModuleLoader__.load({
         try {
           const bitmap = await createImageBitmap(blob)
           const canvas = screen.current
-          if (!canvas || signal.aborted || source !== (live ?? polling) || !state || state.refused || version !== state.version) {
+          if (!canvas || signal.aborted || source !== (live ?? polling) || !state || state.refused || state.manual || version !== state.version) {
             bitmap.close()
             return
           }
@@ -3010,7 +3087,7 @@ window.__ModuleLoader__.load({
                 draw(new Blob([bytes]), () => {}, source)
               }
             }
-            pollTimer = setTimeout(poll, !view || view.refused ? 900 : 0)
+            pollTimer = setTimeout(poll, !view || view.refused || view.manual ? 900 : 0)
           } catch (error) {
             if (source.signal.aborted) return
             lastMeta = undefined
@@ -3079,8 +3156,8 @@ window.__ModuleLoader__.load({
             target.close()
           }, ms)
         }
-        arm(3500)
-        target.onopen = () => { if (socket === target && !live) arm(8000) }
+        arm(6000)
+        target.onopen = () => { if (socket === target && !live) arm(15000) }
         target.onmessage = event => {
           if (signal.aborted || socket !== target) return
           if (typeof event.data !== 'string') {
@@ -3093,7 +3170,7 @@ window.__ModuleLoader__.load({
           if ('view' in message) {
             metadata = message.view
             if (live === target) receive(metadata)
-            else if (!metadata || metadata.refused) activate()
+            else if (!metadata || metadata.refused || metadata.manual) activate()
             return
           }
           const call = pending.get(message.id)
@@ -3262,8 +3339,8 @@ window.__ModuleLoader__.load({
           return
         }
         if (shortcut && ['=', '+', '-', '0'].includes(key)) return down && zoomBy(key === '0' ? 0 : key === '-' ? -1 : 1)
-        if (shortcut && ['c', 'a', 'z', 'y'].includes(key)) {
-          const action = key === 'c' ? 'copy' : key === 'a' ? 'selectAll' : e.shiftKey || key === 'y' ? 'redo' : 'undo'
+        if (shortcut && ['c', 'x', 'a', 'z', 'y'].includes(key)) {
+          const action = key === 'c' ? 'copy' : key === 'x' ? 'cut' : key === 'a' ? 'selectAll' : e.shiftKey || key === 'y' ? 'redo' : 'undo'
           return down && send(action)
         }
         if (e.altKey && ['ArrowLeft', 'ArrowRight'].includes(e.key)) return down && send(e.key === 'ArrowLeft' ? 'back' : 'forward')
@@ -3293,6 +3370,8 @@ window.__ModuleLoader__.load({
       reload: 'M20 10a8 8 0 1 0-.8 6M20 4v6h-6',
       plus: 'M5 12h14M12 5v14', minus: 'M5 12h14', close: 'M6 6l12 12M6 18 18 6',
       desktop: 'M4 4h16a1 1 0 0 1 1 1v11H3V5a1 1 0 0 1 1-1ZM12 16v4M8 20h8',
+      window: 'M12 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M14 3h7v7m0-7L10 14',
+      resume: 'M10 6H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7m0-8L11 13m0-6v6h6',
       fit: 'M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6',
       link: 'm10 14 4-4m-5 1-3 3a4 4 0 0 0 6 6l3-3m0-4 3-3a4 4 0 1 0-6-6L9 7',
     }
@@ -3304,10 +3383,11 @@ window.__ModuleLoader__.load({
     /** Measure the usable page area, including changes of monitor and fractional zoom. */
     function useCastSize(stage, view, desktop, zoom, send) {
       const last = React.useRef('')
+      const lastActive = React.useRef('')
       const { active, version, refused } = view ?? {}
       React.useEffect(() => {
         if (!active || refused || !stage.current || typeof ResizeObserver === 'undefined') {
-          last.current = ''
+          last.current = lastActive.current = ''
           return
         }
         const node = stage.current
@@ -3323,11 +3403,13 @@ window.__ModuleLoader__.load({
           const dark = document.body.hasAttribute('data-ds-dark-theme')
           const key = [active, desktop, width, height, dpr, zoom, dark].join('/')
           if (last.current === key) return
+          const immediate = !last.current || lastActive.current !== active
           timer = setTimeout(async () => {
             last.current = key
+            lastActive.current = active
             const reply = await send('resize', { width, height, dpr, zoom: fit, desktop, dark })
             if (!reply && last.current === key) last.current = ''
-          }, last.current ? 75 : 0)
+          }, immediate ? 0 : 75)
         }
         const track = () => {
           dpi?.removeEventListener('change', track)
@@ -3370,6 +3452,11 @@ window.__ModuleLoader__.load({
       } catch { return null }
     }
 
+    function browserModeLabel(t, state) {
+      if (state.displayMode === 'virtual') return t('bVirtual')
+      return t(state.displayMode === 'headed' || state.headed ? 'bHeaded' : 'bHeadless')
+    }
+
     function AgentBrowser({ t, useTabInfo }) {
       const visible = useTabInfo?.().tab.visible !== false
       const [view, setView] = React.useState()
@@ -3380,29 +3467,42 @@ window.__ModuleLoader__.load({
       const [zoom, setZoom] = React.useState(100)
       const [menu, setMenu] = React.useState(false)
       const [busy, setBusy] = React.useState(false)
+      const [loading, setLoading] = React.useState(0)
       const [refresh, restart] = React.useReducer(n => n + 1, 0)
       const channel = React.useRef(null)
+      const pendingAddress = React.useRef(null)
       const stage = React.useRef(null)
       const screen = React.useRef(null)
       const input = React.useRef(null)
       const address = React.useRef(null)
       const more = React.useRef(null)
+      const tabStrip = React.useRef(null)
+      const closing = React.useRef(new Set())
       const active = view?.tabs?.find(tab => tab.id === view.active)
-      const version = view?.refused ? undefined : view?.version
+      const manual = view?.manual === true
+      const hasView = !!active && !view?.refused && !manual
+      const version = view?.refused || manual || view?.painted === false ? undefined : view?.version
       const tabId = active?.id
       const url = active?.url === 'about:blank' ? '' : active?.url || ''
 
       React.useEffect(() => {
         if (!visible) { setView(undefined); return }
-        const stop = () => { channel.current?.close(); channel.current = null }
+        const stop = () => { pendingAddress.current = null; channel.current?.close(); channel.current = null }
         const resume = () => {
           stop()
           setBusy(false)
+          setLoading(0)
           if (document.visibilityState === 'hidden') return
           channel.current = openCast(screen, state => {
             setView(state)
             setOffline('')
-          }, e => setOffline(e.off ? t('bDisabled') : messageOf(e)))
+          }, e => {
+            if (pendingAddress.current) {
+              pendingAddress.current = null
+              setBusy(false)
+            }
+            setOffline(e.off ? t('bDisabled') : messageOf(e))
+          })
         }
         document.addEventListener('visibilitychange', resume)
         resume()
@@ -3420,22 +3520,32 @@ window.__ModuleLoader__.load({
           return
         }
         if (type === 'text') setError('')
-        const navigation = ['open', 'back', 'forward', 'reload', 'select', 'new', 'start', 'close'].includes(type)
-        if (navigation) { setBusy(true); setMenu(false) }
+        if (type === 'close' && args.id) {
+          if (closing.current.has(args.id)) return
+          closing.current.add(args.id)
+        }
+        const blocking = ['start', 'window', 'resume'].includes(type)
+        const navigating = ['open', 'back', 'forward', 'reload'].includes(type)
+        const tabAction = ['select', 'new', 'close'].includes(type)
+        if (blocking) { setBusy(true); setMenu(false) }
+        else if (navigating) { setLoading(n => n + 1); setMenu(false) }
+        else if (tabAction) setMenu(false)
         try {
           if (type === 'wheel') {
             for (const key of ['deltaX', 'deltaY']) args[key] = Math.max(-10000, Math.min(10000, args[key]))
           }
           const reply = await connection.send({ type, version: view?.version, ...args })
           if (channel.current !== connection) return
-          if (type === 'copy' && reply.selection) await copy(reply.selection)
-          if (navigation) { setDraft(null); setError('') }
+          if ((type === 'copy' || type === 'cut') && reply.selection) await copy(reply.selection)
+          if (blocking || navigating || tabAction) { setDraft(null); setError('') }
           return reply
         } catch (e) {
           if (channel.current !== connection || type === 'hover' || e.status === 409 || e.name === 'AbortError') return
           setError(messageOf(e))
         } finally {
-          if (navigation && connection === channel.current) setBusy(false)
+          if (type === 'close' && args.id) closing.current.delete(args.id)
+          if (blocking && connection === channel.current) setBusy(false)
+          if (navigating && connection === channel.current) setLoading(n => Math.max(0, n - 1))
         }
       }
       const zoomBy = delta => {
@@ -3446,10 +3556,30 @@ window.__ModuleLoader__.load({
       const { canvasProps, inputProps } = useCastInput({ stage, screen, input, address, send, version, zoomBy })
 
       React.useEffect(() => {
+        // The first document can take longer than typing a short address.
+        // Submit once against the actual tab, never against an unknown version.
+        if (view === undefined || !pendingAddress.current) return
+        const url = pendingAddress.current
+        pendingAddress.current = null
+        if (manual) { setBusy(false); return }
+        send(active ? 'open' : 'start', { url })
+      }, [view])
+      React.useEffect(() => {
         setDraft(null)
         stage.current?.parentElement.querySelector('[aria-current=true]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
         if (active?.url === 'about:blank') address.current?.focus()
       }, [tabId])
+      React.useEffect(() => {
+        const el = tabStrip.current
+        if (!el) return
+        const wheel = e => {
+          if (el.scrollWidth <= el.clientWidth || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return
+          e.preventDefault()
+          el.scrollLeft += e.deltaY
+        }
+        el.addEventListener('wheel', wheel, { passive: false })
+        return () => el.removeEventListener('wheel', wheel)
+      }, [view?.tabs?.length])
       React.useEffect(() => {
         if (!menu) return
         const dismiss = e => { if (!more.current?.contains(e.target)) setMenu(false) }
@@ -3466,20 +3596,33 @@ window.__ModuleLoader__.load({
         if (!value || busy) return
         address.current.blur()
         const target = castAddress(value) ?? 'https://www.google.com/search?' + new URLSearchParams({ q: value })
+        if (view === undefined) {
+          if (!offline) { pendingAddress.current = target; setBusy(true) }
+          return
+        }
         send(active ? 'open' : 'start', { url: target })
       }
 
       return h('section', { className: 'yk-cast', 'aria-label': t('bAgent'), onKeyDown: e => {
-        if (e.key === 'Escape' && menu) { e.stopPropagation(); setMenu(false) }
+        if (e.key === 'Escape' && menu) {
+          e.stopPropagation()
+          setMenu(false)
+          more.current?.querySelector('button')?.focus()
+        }
       } },
         h('style', null, CAST_STYLES),
-        view?.tabs?.length > 1 && h('div', { className: 'yk-castTabs', role: 'group', 'aria-label': t('bTabs') },
-          view.tabs.map(tab => h('div', { className: 'yk-castTab', key: tab.id },
-            h('button', { type: 'button', disabled: busy, title: tab.url, 'aria-current': tab.id === tabId,
+        view?.tabs?.length > 1 && h('div', { ref: tabStrip, className: 'yk-castTabs', role: 'group', 'aria-label': t('bTabs') },
+          view.tabs.map(tab => h('div', { className: 'yk-castTab', key: tab.id,
+            onMouseDown: e => { if (e.button === 1) e.preventDefault() },
+            onAuxClick: e => { if (e.button === 1) { e.preventDefault(); send('close', { id: tab.id }) } },
+          },
+            h('button', { type: 'button',
+              title: tab.title && tab.url && tab.url !== 'about:blank' ? tab.title + '\n' + tab.url : tab.title || tab.url,
+              'aria-current': tab.id === tabId,
               onClick: () => { if (tab.id !== tabId) send('select', { id: tab.id }) },
             }, tab.url === 'about:blank' ? t('bNew') : tab.title || tab.url),
-            button('bCloseTab', 'close', () => send('close', { id: tab.id }), busy)))),
-        h('form', { className: 'yk-castBar', onSubmit: submit, 'aria-busy': busy },
+            button('bCloseTab', 'close', () => send('close', { id: tab.id }))))),
+        !manual && h('form', { className: 'yk-castBar', onSubmit: submit, 'aria-busy': busy || loading > 0 },
           button('bBack', 'back', () => send('back'), busy || !active || view.canBack === false),
           button('bForward', 'forward', () => send('forward'), busy || !active || view.canForward === false),
           button('bReload', 'reload', () => send('reload'), busy || !active),
@@ -3494,28 +3637,38 @@ window.__ModuleLoader__.load({
                 if (e.key === 'Escape') { setDraft(null); e.target.blur(); input.current?.focus({ preventScroll: true }) }
               } }),
             h('button', { type: 'submit', disabled: busy, title: t(searching ? 'bSearch' : 'bGo'), 'aria-label': t(searching ? 'bSearch' : 'bGo') }, castIcon('forward'))),
-          button('bNew', 'plus', () => send(active ? 'new' : 'start'), busy),
+          button('bNew', 'plus', () => send(active ? 'new' : 'start'), busy || view === undefined, { className: 'yk-castNew' }),
+          view?.headed && h('button', { type: 'button', className: 'yk-castWindow', title: t('bWindow'), 'aria-label': t('bWindow'),
+            disabled: busy, onClick: () => send('window') }, castIcon('window'), h('span', null, t('bWindowShort'))),
           h('div', { ref: more, className: 'yk-castMore' },
-            button('bMore', 'more', () => setMenu(!menu), false, { 'aria-expanded': menu }),
+            button('bMore', 'more', () => setMenu(!menu), view === undefined, { 'aria-expanded': menu }),
             menu && h('div', { className: 'yk-castPopup' },
+              h('div', { className: 'yk-castCompact' }, menuItem('bNew', 'plus', () => send(active ? 'new' : 'start'))),
+              view?.headed && h('div', { className: 'yk-castWindowItem' }, menuItem('bWindowShort', 'window', () => send('window'))),
               h('div', { className: 'yk-castZoom' }, h('span', null, t('bZoom')),
                 button('bSmaller', 'minus', () => zoomBy(-1), zoom === CAST_ZOOM[0]),
                 h('button', { type: 'button', title: t('bReset'), onClick: () => zoomBy(0) }, zoom + '%'),
                 button('bLarger', 'plus', () => zoomBy(1), zoom === CAST_ZOOM.at(-1))),
               menuItem(desktop ? 'bFit' : 'bActual', desktop ? 'fit' : 'desktop', () => { setZoom(100); setDesktop(!desktop) }),
               url && menuItem('bCopyLink', 'link', () => copy(url)),
-              active && menuItem('bCloseTab', 'close', () => send('close'))))),
-        (error || offline || view?.refused) && h('div', { role: 'alert' }, offline || error || view.refused,
-          offline ? button('bReload', 'reload', restart) : error && button('bDismiss', 'close', () => setError(''))),
+              active && menuItem('bCloseTab', 'close', () => send('close')),
+              active && h('div', { className: 'yk-castInfo' },
+                h('span', null, browserModeLabel(t, view)), h('span', null, t(view.blockWebRtcApi === false ? 'bRtcUdpOnly' : 'bRtcOff')))))),
+
         h('div', { className: 'yk-castStage', ref: stage },
-          h('canvas', { ref: screen, hidden: !version, 'aria-label': active?.title || t('bAgent'),
-            'data-fit': desktop ? 'contain' : 'fill', ...canvasProps }),
-          version && h('textarea', { key: tabId, ref: input, 'aria-label': t('bInput'), autoComplete: 'off',
+          (error || offline || view?.refused) && h('div', { role: 'alert' }, h('span', null, offline || error || view.refused),
+            offline ? button('bReload', 'reload', restart) : error && button('bDismiss', 'close', () => setError(''))),
+          h('canvas', { ref: screen, hidden: !hasView, 'aria-label': active?.title || t('bAgent'),
+            ...canvasProps }),
+          hasView && h('textarea', { key: tabId, ref: input, 'aria-label': t('bInput'), autoComplete: 'off',
             autoCapitalize: 'off', spellCheck: false, ...inputProps }),
-          view === null && h('div', { className: 'yk-castEmpty' },
-            h(GlobeIcon, { width: 36, height: 36 }),
-            h('button', { type: 'button', disabled: busy, onClick: () => send('start') }, busy ? t('loading') : t('bStart'))),
-          !offline && view === undefined && t('loading')),
+          (view === null || manual) && h('div', { className: 'yk-castEmpty' },
+            h('div', { className: 'yk-castMark' }, manual ? castIcon('window') : h(GlobeIcon, { width: 28, height: 28 })),
+            h('strong', null, t(manual ? 'bManual' : 'bAgent')),
+            manual && h('p', null, t('bManualHint')),
+            h('button', { type: 'button', disabled: busy, onClick: () => send(manual ? 'resume' : 'start') },
+              castIcon(manual ? 'resume' : 'forward'), t(busy ? 'loading' : manual ? 'bResume' : 'bStart'))),
+          !offline && view === undefined && h('div', { className: 'yk-castWaiting', role: 'status' }, h(Spinner, { size: 17 }), t('loading'))),
       )
     }
 
@@ -3535,13 +3688,57 @@ window.__ModuleLoader__.load({
       })
     }
 
+    function BrowserUserAgent({ t, value, fallback, onSaved }) {
+      const [draft, setDraft] = React.useState(null)
+      const [busy, setBusy] = React.useState(false)
+      const [failure, setFailure] = React.useState(null)
+      const [flash, show, clear] = useFlash()
+      const { signal, alive } = useAbortOnUnmount()
+      const text = draft ?? value
+      const save = async userAgent => {
+        clear()
+        setFailure(null)
+        setBusy(true)
+        try {
+          const { state } = await postJson(`${API.browser}/user-agent`, { userAgent }, signal)
+          if (!alive.current) return
+          onSaved(state)
+          setDraft(null)
+          show('save', t(state.userAgent ? 'saved' : 'bUaRestored'))
+        } catch (error) {
+          if (alive.current && error?.name !== 'AbortError') setFailure(failureOf(error))
+        } finally {
+          if (alive.current) setBusy(false)
+        }
+      }
+      return h(Card, { title: 'User-Agent' },
+        h('textarea', {
+          className: 'yk-input yk-textarea yk-mono', 'aria-label': 'User-Agent', rows: 3,
+          value: text, disabled: busy, placeholder: fallback || t('bUaDefault'), spellCheck: false, autoComplete: 'off',
+          onChange: event => { clear(); setFailure(null); setDraft(event.target.value) },
+        }),
+        h('div', { className: 'yk-cardHint' }, t('bUaHint')),
+        h('div', { className: 'yk-actionLine' },
+          h('button', { type: 'button', className: 'yk-btn yk-btn-solid', disabled: busy || text === value, onClick: () => save(text) }, t('save')),
+          h('button', { type: 'button', className: 'yk-btn yk-btn-ghost', disabled: busy || !value && !text, onClick: () => save('') }, t('bUaReset')),
+          h(ActionStatus, { busy, kind: failure ? 'error' : 'ok', text: failure ? actionError(t, failure) : flash?.text }),
+        ),
+      )
+    }
+
     function BrowserTab({ t, sources, active }) {
       const [state, setState] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
       const { signal, alive } = useAbortOnUnmount()
+      const revision = React.useRef(0)
       const load = React.useCallback(async (quiet = false) => {
-        try { const payload = await sources.read('browser', signal); if (alive.current) { setState(payload.state); setFailure(null) } }
-        catch (error) { if (!quiet && alive.current && error?.name !== 'AbortError') setFailure(failureOf(error)) }
+        const current = revision.current
+        try {
+          const payload = await sources.read('browser', signal)
+          if (alive.current && current === revision.current) { setState(payload.state); setFailure(null) }
+        } catch (error) {
+          if (!quiet && alive.current && current === revision.current && error?.name !== 'AbortError') setFailure(failureOf(error))
+        }
       }, [])
       React.useEffect(() => { load() }, [load])
       const status = state?.status
@@ -3560,7 +3757,7 @@ window.__ModuleLoader__.load({
           setFailure(null)
           const { state: next } = await postJson(`${API.browser}/install/retry`, {}, signal)
           if (!alive.current) return
-          setState(next)
+          setState(current => ({ ...next, userAgent: current?.userAgent ?? next.userAgent }))
           if (next?.launch?.ok === false) setFailure({ action: 'check', message: t('bLaunchFail') })
           else if (next?.status === 'ready') show('check', t('bChecked'))
         } catch (error) {
@@ -3573,27 +3770,30 @@ window.__ModuleLoader__.load({
       const checkError = failure?.action === 'check' ? failure : null
       const busy = status === 'installing' || status === 'checking'
       // The runtime reports `progress.percent`; reading `state.percent` left the bar at 5%.
+      const installed = /^(Chromium|Google Chrome(?: for Testing)?) (\d+\.\d+\.\d+\.\d+)\b/.exec(state?.launch?.detail ?? '')
+      const modeGuide = state?.displayMode === 'virtual' ? 'bVirtualGuide' : state?.displayMode === 'headed' ? 'bWindowGuide' : 'bHeadlessGuide'
       const percent = Number.isFinite(state?.progress?.percent) ? state.progress.percent : null
       return h('div', { className: 'yk-body' },
         checkError ? null : h(Failure, { t, name: 'browser', error: failure, onRetry: load }),
         h(Card, { title: t('compBrowser'), icon: h(GlobeIcon, { width: 16, height: 16 }), action: h(RefreshButton, { t, onClick: load, spinning: busy || checking }) },
           state === null ? h(Loading, { text: t('loading') }) : h(React.Fragment, null,
-            h('div', { className: 'yk-heroTitle' }, busy ? t('bInstalling') : status === 'ready' ? t('ovReady') : t('bInstall')),
-            h('div', { className: 'yk-cardHint' }, t('bGuide')),
-            state?.version ? h('div', { className: 'yk-cardHint' }, `Chrome for Testing ${state.version}`) : null,
+            h('div', { className: 'yk-toolbar' },
+              h(Chip, { kind: status === 'ready' && state.launch?.ok !== false ? 'ok' : 'warn', dot: true },
+                busy ? t('bInstalling') : state.launch?.ok === false ? t('bLaunchFail') : status === 'ready' ? t(state.launch?.ok ? 'bLaunchOk' : 'ovReady') : t('bInstall')),
+              status === 'ready' && h(Chip, null, t(state.blockWebRtcApi === false ? 'bRtcUdpOnly' : 'bRtcOff'))),
+            state.displayMode && h('div', { className: 'yk-rows' },
+              h(Row, { label: t('bMode'), value: browserModeLabel(t, state) }),
+              (state.version || installed) && h(Row, { label: state.version ? 'Chrome for Testing' : installed[1], value: state.version || installed[2], mono: true }),
+              typeof state.persistentProfile === 'boolean' && h(Row, { label: t('bProfile'), value: t(state.persistentProfile ? 'bRemembered' : 'bTemporary') })),
+            h('div', { className: 'yk-cardHint' }, t('bGuide'), state.displayMode && ' ' + t(modeGuide)),
             state?.libraries
               ? h('div', { className: 'yk-cardHint' }, fill(t('bLibraries'), { n: state.libraries.packages }))
               : null,
-            status === 'ready' && state?.launch
-              ? state.launch.ok
-                ? h(Chip, { kind: 'ok', dot: true }, t('bLaunchOk'))
-                : h(React.Fragment, null,
-                    h('div', { className: 'yk-toolbar' },
-                      h(Chip, { kind: 'danger', dot: true }, t('bLaunchFail')),
-                      state.launch.missing?.length > 0
-                        ? h(Chip, { kind: 'warn' }, fill(t('bMissingLibs'), { n: state.launch.missing.length }))
-                        : null,
-                    ),
+            status === 'ready' && state.launch?.ok === false
+              ? h(React.Fragment, null,
+                    state.launch.missing?.length > 0
+                      ? h(Chip, { kind: 'warn' }, fill(t('bMissingLibs'), { n: state.launch.missing.length }))
+                      : null,
                     h(Banner, { kind: 'warn', text: t('bLaunchFailHint') }),
                     state.launch.missing?.length > 0
                       ? h('div', { className: 'yk-mono yk-libs' }, state.launch.missing.slice(0, 8).join(', ') + (state.launch.missing.length > 8 ? ` +${state.launch.missing.length - 8}` : ''))
@@ -3621,13 +3821,17 @@ window.__ModuleLoader__.load({
             !busy
               ? h('div', { className: 'yk-actionLine' },
                   h('button', { type: 'button', className: 'yk-btn', onClick: retry, disabled: checking },
-                    h(DownloadIcon),
+                    h(status === 'ready' ? RefreshIcon : DownloadIcon),
                     status === 'ready' ? t('bVerify') : t('bInstall')),
                   h(ActionStatus, { busy: checking, kind: checkError ? 'error' : 'ok', text: checkError ? actionError(t, checkError) : flash?.text }),
                 )
               : null,
           ),
         ),
+        typeof state?.userAgent === 'string' && h(BrowserUserAgent, {
+          t, value: state.userAgent, fallback: state.userAgentDefault,
+          onSaved: next => { revision.current++; setState(next) },
+        }),
       )
     }
 

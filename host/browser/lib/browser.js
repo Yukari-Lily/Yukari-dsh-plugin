@@ -9,10 +9,13 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { BrowserView, cursorAt, edgePress, modifiers, pointer, scrollbarStyle, styleScrollbars } from './view.js'
 import { appError } from '../../shared/http.js'
-import { tmpdir } from 'node:os'
+import { saveFiles } from '../../shared/settings.js'
+import { arch as osArch, hostname as osHostname, release as osRelease, tmpdir } from 'node:os'
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CdpClient, CdpError, launchChromium, sleep } from './cdp.js'
+import { displayMode, PageSessions } from './desktop.js'
 import { blockedNavigationReason } from './url-guard.js'
 import {
   boundsExpression,
@@ -27,11 +30,11 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PACKAGE_DIR = path.resolve(HERE, '..')
 const RUNTIME_DIR = path.join(PACKAGE_DIR, 'runtime')
 
-/** Actions that belong to the viewer's input path, not the agent's tool queue. */
-const INPUT_TYPES = new Set(['hover', 'move', 'down', 'up', 'click', 'wheel', 'key', 'text', 'copy', 'selectAll', 'undo', 'redo', 'cursor'])
+/** Default start and new-tab URL for interactive browser sessions. */
+const DEFAULT_START_URL = 'https://www.google.com/'
 
-/** Budget for reconnecting to a browser that is already running. */
-const ADOPT_TIMEOUT_MS = 5000
+/** Actions that belong to the viewer's input path, not the agent's tool queue. */
+const INPUT_TYPES = new Set(['hover', 'move', 'down', 'up', 'click', 'wheel', 'key', 'text', 'copy', 'cut', 'selectAll', 'undo', 'redo', 'cursor'])
 
 /** Platform tokens a desktop Chrome writes into its user agent. */
 const UA_PLATFORM = {
@@ -43,18 +46,151 @@ const UA_PLATFORM = {
 /**
  * A desktop Chrome user agent for a real Chrome build.
  *
- * Headless Chrome advertises `HeadlessChrome`, and several sites (Xianyu among
- * them) answer that with a "forbidden access" page instead of the real one.
- * Replacing the product token keeps the rest of the identity truthful.
- * @param product - `Browser.getVersion().product`, such as `Chrome/161.0.8216.0`.
- * @param platform - Node platform id; anything unknown falls back to Linux.
- * @returns the user agent string a normal desktop browser would send.
+ * Headless Chrome advertises `HeadlessChrome`, and sites such as Xianyu
+ * (goofish.com) and Google Search flag or block that token. Replacing the
+ * product token keeps the rest of the identity truthful.
  */
 export function desktopUserAgent(product, platform = process.platform) {
   const match = /Chrome\/(\d+)[.\d]*/.exec(String(product ?? ''))
   const major = match?.[1] ?? '120'
   return `Mozilla/5.0 (${UA_PLATFORM[platform] ?? UA_PLATFORM.linux}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`
 }
+
+/** Deterministic Chromium GREASE brand list matching the given major/full version. */
+function chromeBrands(major, fullVersion, primaryBrand = 'Google Chrome') {
+  const seed = Number.parseInt(major, 10) || 120
+  const chars = [' ', '(', ':', '-', '.', '/', ')', ';', '=', '?', '_']
+  const greaseVersions = ['8', '99', '24']
+  const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+  const greaseBrand = `Not${chars[seed % chars.length]}A${chars[(seed + 1) % chars.length]}Brand`
+  const greaseVersion = greaseVersions[seed % greaseVersions.length]
+  const order = orders[seed % orders.length]
+  const short = []
+  const full = []
+  short[order[0]] = { brand: greaseBrand, version: greaseVersion }
+  short[order[1]] = { brand: 'Chromium', version: major }
+  short[order[2]] = { brand: primaryBrand, version: major }
+  full[order[0]] = { brand: greaseBrand, version: `${greaseVersion}.0.0.0` }
+  full[order[1]] = { brand: 'Chromium', version: fullVersion }
+  full[order[2]] = { brand: primaryBrand, version: fullVersion }
+  return { brands: short, fullVersionList: full }
+}
+
+/** Platform fields consistent between `navigator.platform` and Client Hints. */
+function uaPlatformInfo(ua, hostPlatform = process.platform, hostArch = osArch()) {
+  if (/Windows NT/i.test(ua)) {
+    const build = hostPlatform === 'win32' ? Number.parseInt(osRelease().split('.')[2] ?? '0', 10) : 0
+    return {
+      navigatorPlatform: 'Win32',
+      platform: 'Windows',
+      platformVersion: build >= 26100 ? '19.0.0' : '15.0.0',
+      architecture: 'x86',
+      bitness: '64',
+    }
+  }
+  if (/Macintosh|Mac OS X/i.test(ua)) {
+    return {
+      navigatorPlatform: 'MacIntel',
+      platform: 'macOS',
+      platformVersion: '14.5.0',
+      architecture: hostPlatform === 'darwin' && hostArch === 'x64' ? 'x86' : 'arm',
+      bitness: '64',
+    }
+  }
+  const arm = /aarch64|arm64/i.test(ua) || (hostPlatform === 'linux' && hostArch === 'arm64')
+  return {
+    navigatorPlatform: arm ? 'Linux aarch64' : 'Linux x86_64',
+    platform: 'Linux',
+    platformVersion: hostPlatform === 'linux' ? (osRelease().split('-')[0] || '6.6.0') : '6.6.0',
+    architecture: arm ? 'arm' : 'x86',
+    bitness: '64',
+  }
+}
+
+/**
+ * Convert an HTTP Accept-Language header into the plain comma-separated tag
+ * list CDP expects. Passing `;q=0.9` literally leaks `;q=0.9` into
+ * `navigator.languages` in Chromium.
+ */
+export function normalizeAcceptLanguage(value) {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed.length === 0 || trimmed.length > 256) return undefined
+  if (!/^[a-zA-Z0-9,;=.\- *]+$/.test(trimmed)) return undefined
+  const tags = []
+  for (const part of trimmed.split(',')) {
+    const tag = part.split(';')[0]?.trim().replace(/_/g, '-')
+    if (!tag || tag === '*' || !/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(tag)) continue
+    if (!tags.some(existing => existing.toLowerCase() === tag.toLowerCase())) tags.push(tag)
+  }
+  return tags.length > 0 ? tags.join(',') : undefined
+}
+
+/** Extract the primary BCP-47 tag from an Accept-Language value or POSIX locale. */
+function primaryLanguageTag(value) {
+  const first = String(value ?? '').split(',')[0]?.split(';')[0]?.trim()
+  if (!first || first === '*') return undefined
+  const normalized = first.replace(/\..*$/, '').replace(/_/g, '-')
+  return /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(normalized) ? normalized : undefined
+}
+
+/**
+ * Build a coherent `Emulation.setUserAgentOverride` payload.
+ *
+ * Passing only `{ userAgent }` to CDP clears `navigator.userAgentData` to empty
+ * brands and platform strings, which anti-bot checks treat as tampering.
+ * Returning `null` leaves real headed/virtual Chrome completely native.
+ */
+export function buildUserAgentOverride(versionInfo = {}, configuredUa = '', options = {}) {
+  const custom = typeof configuredUa === 'string' ? configuredUa.trim() : ''
+  const acceptLanguage = normalizeAcceptLanguage(options.acceptLanguage) || 'ja-JP,ja,en'
+  const hostPlatform = options.platform ?? process.platform
+  const productMatch = /(?:Chrome|Edg)\/(\d+(?:\.\d+){0,3})/.exec(String(versionInfo?.product ?? ''))
+  const nativeUa = typeof versionInfo?.userAgent === 'string' ? versionInfo.userAgent : ''
+  const isHeadless = options.headless === true || /Headless(?:Chrome|Edg)\//i.test(nativeUa)
+
+  const compose = (ua) => {
+    const uaMatch = /(?:Chrome|Edg)\/(\d+(?:\.\d+){0,3})/.exec(ua)
+    if (!uaMatch) return { userAgent: ua }
+    const major = uaMatch[1].split('.')[0]
+    const edgeMatch = /Edg\/(\d+(?:\.\d+){0,3})/.exec(ua)
+    const primaryBrand = edgeMatch ? 'Microsoft Edge' : 'Google Chrome'
+    const fullVersion = productMatch && productMatch[1].split('.')[0] === major
+      ? productMatch[1]
+      : (edgeMatch && !edgeMatch[1].endsWith('.0.0.0')
+        ? edgeMatch[1]
+        : (uaMatch[1].includes('.') && !uaMatch[1].endsWith('.0.0.0') ? uaMatch[1] : `${major}.0.0.0`))
+    const { brands, fullVersionList } = chromeBrands(major, fullVersion, primaryBrand)
+    const os = uaPlatformInfo(ua, hostPlatform)
+    return {
+      userAgent: ua,
+      acceptLanguage,
+      platform: os.navigatorPlatform,
+      userAgentMetadata: {
+        brands,
+        fullVersionList,
+        fullVersion,
+        platform: os.platform,
+        platformVersion: os.platformVersion,
+        architecture: os.architecture,
+        bitness: os.bitness,
+        model: '',
+        mobile: false,
+        wow64: false,
+      },
+    }
+  }
+
+  if (custom) return compose(custom)
+  if (!isHeadless && options.forceAcceptLanguage !== true) return null
+  const ua = nativeUa
+    ? nativeUa.replace(/\bHeadless(Chrome|Edg)\//gi, '$1/')
+    : desktopUserAgent(versionInfo?.product, hostPlatform)
+  return compose(ua)
+}
+
+/** Budget for reconnecting to a browser that is already running. */
+const ADOPT_TIMEOUT_MS = 5000
 
 /** Keep fractional DPR. Zoom is the ratio of layout width to displayed width. */
 export function viewerScale({ dpr, zoom } = {}, ceiling = 3) {
@@ -179,12 +315,13 @@ export function resolveRuntime(config) {
     const value = process.env[name]
     if (value) candidates.push(value)
   }
-  const bundled = [
-    path.join(RUNTIME_DIR, 'chrome-headless-shell/chrome-headless-shell'),
-    path.join(RUNTIME_DIR, 'chrome-linux/chrome'),
-    path.join(RUNTIME_DIR, 'chrome-headless-shell-linux64/chrome-headless-shell'),
-  ]
-  candidates.push(...bundled)
+  if (process.platform === 'win32') {
+    const bases = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA].filter(Boolean)
+    for (const base of bases) candidates.push(path.join(base, 'Google/Chrome/Application/chrome.exe'))
+    // Fall back to Edge (Chromium-based) when Chrome is absent so Windows users
+    // do not need to download a separate Chrome for Testing build.
+    for (const base of bases) candidates.push(path.join(base, 'Microsoft/Edge/Application/msedge.exe'))
+  }
   candidates.push(
     '/usr/bin/google-chrome',
     '/usr/bin/google-chrome-stable',
@@ -193,7 +330,9 @@ export function resolveRuntime(config) {
     '/snap/bin/chromium',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/Applications/Chromium.app/Contents/MacOS/Chromium',
-    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    path.join(RUNTIME_DIR, 'chrome-linux/chrome'),
+    path.join(RUNTIME_DIR, 'chrome-headless-shell/chrome-headless-shell'),
+    path.join(RUNTIME_DIR, 'chrome-headless-shell-linux64/chrome-headless-shell'),
   )
   const executablePath = candidates.find((candidate) => candidate && existsSync(candidate))
   if (!executablePath) {
@@ -268,16 +407,32 @@ function describeTarget(target) {
   return 'no target'
 }
 
+function userAgentText(value) {
+  if (typeof value !== 'string' || !/^[\x20-\x7e]{0,512}$/.test(value)) {
+    throw appError('User-Agent 只接受单行可打印的 ASCII 字符，最多 512 个。', 'browser-user-agent')
+  }
+  return value.trim()
+}
+
+function savedUserAgent(file) {
+  if (!file || !existsSync(file)) return ''
+  try { return userAgentText(JSON.parse(readFileSync(file, 'utf8')).userAgent) }
+  catch { return '' }
+}
+
 export class BrowserManager {
   #config
+  #userAgent
   #client
   #process
   #pages = new Map()
   #active
   #view = new BrowserView()
+  #stateListeners = new Set()
   #queue = Promise.resolve()
   #inputTail = Promise.resolve()
   #inputPending = new Set()
+  #hoverSeq = 0
   #viewRead
   #viewTargets
   #scrollbarCSS
@@ -292,7 +447,17 @@ export class BrowserManager {
   #exitCleanup
   #closed = false
   #disposing
-  #userAgent
+  #sessions
+  #versionInfo
+  #clientAcceptLanguage
+  #launchLang
+  #mode
+  #manual
+  #tabUrls = new Map()
+  #tabOrder = []
+  #nativeScale
+  #lastViewSize
+  #recentClosed = []
 
   /**
    * @param config - the plugin row config, already normalized by the caller.
@@ -301,6 +466,7 @@ export class BrowserManager {
    */
   constructor(config, runtime, dependencies = {}) {
     this.#config = config
+    this.#userAgent = savedUserAgent(config.userAgentFile)
     this.#runtime = runtime
     this.#launchBrowser = dependencies.launch ?? launchChromium
     this.#connectClient = dependencies.connect ?? CdpClient.connect
@@ -371,9 +537,98 @@ export class BrowserManager {
     return run
   }
 
+  /** Report the actual mode after launch and the planned mode before it. */
+  get displayMode() {
+    if (this.#mode) return this.#mode
+    const executable = this.#runtime?.state?.()?.executablePath ?? this.#config.executablePath
+    return displayMode(this.#config, executable, process.platform, { ...process.env, ...this.#config.env })
+  }
+
+  get persistentProfile() {
+    return Boolean(this.#config.userDataDir)
+  }
+
+  get userAgent() { return this.#userAgent }
+
+  #effectiveAcceptLanguage() {
+    return normalizeAcceptLanguage(this.#config.acceptLanguage)
+      ?? this.#clientAcceptLanguage
+      ?? primaryLanguageTag(this.#config.lang)
+      ?? primaryLanguageTag(process.env.LANG)
+      ?? 'ja-JP,ja,en'
+  }
+
+  /** Follow the connecting DSH user's browser Accept-Language unless explicitly pinned. */
+  noteClientLanguage(header) {
+    if (normalizeAcceptLanguage(this.#config.acceptLanguage)) return
+    const next = normalizeAcceptLanguage(header)
+    if (!next || next === this.#clientAcceptLanguage) return
+    this.#clientAcceptLanguage = next
+    const sessions = this.#sessions
+    if (!this.running || !sessions || !this.#versionInfo) return
+    const override = this.#currentUserAgentOverride()
+    if (override) sessions.setUserAgentOverride(override).catch(() => {})
+  }
+
+  #currentUserAgentOverride() {
+    const configured = this.#userAgent || this.#config.userAgent?.trim() || ''
+    const acceptLanguage = this.#effectiveAcceptLanguage()
+    const clientPrimary = primaryLanguageTag(acceptLanguage)?.toLowerCase()
+    const launchPrimary = this.#launchLang?.toLowerCase()
+    const langDiffers = Boolean(clientPrimary && launchPrimary && clientPrimary !== launchPrimary)
+    return buildUserAgentOverride(this.#versionInfo, configured, {
+      headless: this.#mode === 'headless',
+      acceptLanguage,
+      forceAcceptLanguage: !this.#config.userAgent?.trim() && !this.#userAgent &&
+        Boolean(this.#clientAcceptLanguage) && langDiffers,
+    })
+  }
+
+  /** A panel preference overrides the row. Clearing it restores the row or Chrome's default. */
+  setUserAgent(value) {
+    return this.run(async () => {
+      const next = userAgentText(value)
+      const previous = this.#userAgent
+      const { userAgent: fallback = '', userAgentFile } = this.#config
+      const sessions = this.#sessions
+      const build = (ua) => {
+        const effective = ua || fallback
+        const acceptLanguage = this.#effectiveAcceptLanguage()
+        const clientPrimary = primaryLanguageTag(acceptLanguage)?.toLowerCase()
+        const launchPrimary = this.#launchLang?.toLowerCase()
+        const langDiffers = Boolean(clientPrimary && launchPrimary && clientPrimary !== launchPrimary)
+        return buildUserAgentOverride(this.#versionInfo, effective, {
+          headless: this.#mode === 'headless',
+          acceptLanguage,
+          forceAcceptLanguage: !effective && Boolean(this.#clientAcceptLanguage) && langDiffers,
+        })
+      }
+      try {
+        await sessions?.setUserAgentOverride(build(next))
+        if (userAgentFile) saveFiles([[userAgentFile, next ? JSON.stringify({ userAgent: next }) + '\n' : null]])
+        this.#userAgent = next
+      } catch (error) {
+        await sessions?.setUserAgentOverride(build(previous)).catch(() => {})
+        throw error
+      }
+    })
+  }
+
   /** Whether a browser process is currently running. */
   get running() {
     return this.#process !== undefined && this.#client?.open === true
+  }
+
+  /** Subscribe to lifecycle changes (start, stop, handoff, resume) so live viewers wake immediately. */
+  onStateChange(listener) {
+    this.#stateListeners.add(listener)
+    return () => this.#stateListeners.delete(listener)
+  }
+
+  #notifyState() {
+    for (const listener of [...this.#stateListeners]) {
+      try { listener() } catch { /* listener errors must not break browser state transitions */ }
+    }
   }
 
   /**
@@ -415,12 +670,25 @@ export class BrowserManager {
     return directory
   }
 
-  /** Remove the directories at process exit even if the host never disposes. */
+  /** Stop a live child and remove temporary directories if the host exits without disposing. */
   #registerExitCleanup() {
     if (this.#exitCleanup !== undefined) return
-    const cleanup = () => this.#removeTemporaryDirectories()
+    const cleanup = () => {
+      this.#terminateSpawnedProcess()
+      this.#removeTemporaryDirectories()
+    }
     process.once('exit', cleanup)
     this.#exitCleanup = () => process.off('exit', cleanup)
+  }
+
+  #terminateSpawnedProcess() {
+    const handle = this.#process
+    const child = handle?.process
+    if (!handle || handle.adopted || !child?.pid || child.exitCode !== null || child.signalCode !== null) return
+    try {
+      if (this.#mode === 'virtual') process.kill(-child.pid, 'SIGTERM')
+      else child.kill('SIGTERM')
+    } catch { /* the process already exited */ }
   }
 
   #removeTemporary(directory) {
@@ -457,8 +725,8 @@ export class BrowserManager {
   /** Start the browser on first use and return the shared connection. */
   async #connect() {
     if (this.#closed) throw new CdpError('浏览器组件已关闭')
-    if (this.running) return this.#client
     if (this.#starting) return this.#starting
+    if (this.running) return this.#client
     this.#starting = this.#launch()
     try {
       return await this.#starting
@@ -490,9 +758,11 @@ export class BrowserManager {
     // profile would abort on Chrome's ProcessSingleton lock instead.
     const adopted = await this.#adopt(userDataDir)
     if (adopted !== null) {
+      this.#mode = this.displayMode
       this.#process = adopted.process
       this.#client = adopted.client
-      this.#track(adopted.client)
+      await this.#track(adopted.client)
+      this.#notifyState()
       return adopted.client
     }
     await this.#reapStale(userDataDir)
@@ -522,7 +792,7 @@ export class BrowserManager {
         if (typeof value === 'string') env[key] = value
       }
     }
-    try { mkdirSync(userDataDir, { recursive: true }) } catch { /* the browser reports a real failure */ }
+    try { mkdirSync(userDataDir, { recursive: true, mode: 0o700 }) } catch { /* the browser reports a real failure */ }
     // Chrome's crash handler needs a writable HOME of its own; inheriting the
     // operator's home is both fragile and unnecessary.
     if (typeof config.homeDir === 'string' && config.homeDir.length > 0) {
@@ -537,24 +807,34 @@ export class BrowserManager {
       throw new CdpError('Chromium sandbox cannot start as root; run as an unprivileged user or set browser sandbox false to accept the risk')
     }
     const sandbox = sandboxDecision(config)
+    const extra = Array.isArray(config.arguments) ? config.arguments.filter(arg => typeof arg === 'string') : []
+    const mode = displayMode(config, executablePath, process.platform, { ...process.env, ...env })
+    const headed = mode !== 'headless'
+    const startMinimized = headed && process.platform === 'win32'
+    const lang = primaryLanguageTag(config.lang)
+      ?? primaryLanguageTag(this.#clientAcceptLanguage)
+      ?? primaryLanguageTag(config.acceptLanguage)
+      ?? primaryLanguageTag(process.env.LANG)
+      ?? 'ja-JP'
+    this.#launchLang = lang
     const args = [
-      // Chrome for Testing is a full browser: without a display server it has
-      // to be told to run headless before it reaches the crash reporter.
-      '--headless=new',
-      // A known backing scale lets each tab set its own output size exactly.
-      '--force-device-scale-factor=1',
-      '--disable-gpu',
-      // With custom scrollbar thumbs asynchronous compositing can paint the
-      // thumb a frame ahead of the document. Submit them in one compositor pass.
-      '--run-all-compositor-stages-before-draw',
-      '--enable-features=FluentOverlayScrollbar,OverlayScrollbar',
+      !headed && !extra.some(arg => /^--headless(?:=|$)/.test(arg)) && '--headless=new',
+      !headed && '--force-device-scale-factor=1',
+      !headed && '--disable-gpu',
+      startMinimized && '--no-startup-window',
+      // Reading a static GPU surface on Windows can stall for over a second.
+      // Software composition keeps WebGL, rasterization and video available.
+      headed && process.platform === 'win32' && config.gpuCompositing !== true && '--disable-gpu-compositing',
+      process.platform === 'win32' && '--enable-features=FluentOverlayScrollbar,OverlayScrollbar',
+      process.platform === 'linux' && !extra.some(arg => /^--password-store(?:=|$)/.test(arg)) && '--password-store=basic',
+      !extra.some(arg => /^--lang(?:=|$)/.test(arg)) && `--lang=${lang}`,
       sandbox.flag,
       '--disable-dev-shm-usage',
       '--mute-audio',
       '--no-first-run',
       '--no-default-browser-check',
-      // Chrome marks itself as automated for sites; the marker is how many
-      // anti-bot gates decide to serve a block page instead of the page.
+      // Keep navigator.webdriver false so sites do not immediately reject or
+      // repeatedly challenge normal browsing sessions.
       '--disable-blink-features=AutomationControlled',
       '--disable-background-timer-throttling',
       '--disable-backgrounding-occluded-windows',
@@ -562,11 +842,13 @@ export class BrowserManager {
       '--remote-debugging-port=0',
       `--window-size=${config.viewportWidth},${config.viewportHeight}`,
       `--user-data-dir=${userDataDir}`,
-      ...(Array.isArray(config.arguments) ? config.arguments.filter((arg) => typeof arg === 'string') : []),
+      ...extra,
+      '--force-webrtc-ip-handling-policy',
+      '--webrtc-ip-handling-policy=disable_non_proxied_udp',
       'about:blank',
     ].filter(Boolean)
     const launched = await this.#launchBrowser({
-      executablePath, args, env, timeoutMs: config.startTimeoutMs,
+      executablePath, args, env, headed, virtual: mode === 'virtual', timeoutMs: config.startTimeoutMs,
       readEndpoint: () => readActivePort(userDataDir)?.endpoint,
     })
     let client
@@ -580,14 +862,39 @@ export class BrowserManager {
     }
     this.#process = launched
     this.#client = client
-    this.#track(client)
+    this.#mode = mode
+    this.#registerExitCleanup()
+    await this.#track(client)
+    if (startMinimized) {
+      // Create a real window without briefly redirecting the user's keyboard
+      // to Chrome. Older builds can still supply their own initial page.
+      try {
+        const { targetInfos } = await client.send('Target.getTargets')
+        if (!targetInfos.some(info => info.type === 'page')) {
+          await client.send('Target.createTarget', {
+            url: 'about:blank', newWindow: true, windowState: 'minimized', background: true, focus: false,
+            width: config.viewportWidth, height: config.viewportHeight,
+          })
+        }
+      } catch (error) {
+        await this.#stop()
+        throw error
+      }
+    }
+    this.#notifyState()
     return client
   }
 
   /** Follow the target bookkeeping events of one connection. */
-  #track(client) {
+  async #track(client) {
+    this.#versionInfo = await client.send('Browser.getVersion', {}, undefined, 5000).catch(() => ({}))
+    this.#sessions = new PageSessions(client, {
+      userAgentOverride: this.#currentUserAgentOverride(),
+      blockWebRtcApi: this.#config.blockWebRtcApi === true,
+    })
     client.onEvent((method, params, sessionId) => {
       if (this.#client !== client) return
+      this.#sessions.event(method, params)
       if (method.startsWith('Target.') || method === 'Page.frameNavigated' || method === 'Page.navigatedWithinDocument') {
         this.#viewTargets = undefined
       }
@@ -597,6 +904,17 @@ export class BrowserManager {
           page.frameId = params.frame.id
           page.scrollbarCSS = page.scrollbarTask = undefined
           page.scrollbarRetryAt = 0
+          if (typeof params.frame.url === 'string' && params.frame.url) {
+            this.#tabUrls.set(page.targetId, params.frame.url)
+          }
+        }
+      }
+      if (method === 'Page.screencastFrame') {
+        for (const page of this.#pages.values()) {
+          if (page.sessionId === sessionId && page.waking) {
+            page.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {})
+            break
+          }
         }
       }
       this.#view.event(method, params, sessionId)
@@ -604,19 +922,31 @@ export class BrowserManager {
       if (page && page.sessionId === sessionId && ((method === 'Page.frameNavigated' && !params.frame.parentId) ||
           method === 'Page.navigatedWithinDocument')) this.#readHistory(page)
       if (method === 'Target.targetCreated' && params.targetInfo?.type === 'page') {
-        const { targetId, openerId } = params.targetInfo
+        const { targetId, openerId, url } = params.targetInfo
+        if (typeof url === 'string' && url) this.#tabUrls.set(targetId, url)
+        if (!this.#tabOrder.includes(targetId)) {
+          const openerIndex = openerId ? this.#tabOrder.indexOf(openerId) : -1
+          if (openerIndex >= 0) this.#tabOrder.splice(openerIndex + 1, 0, targetId)
+          else this.#tabOrder.push(targetId)
+        }
         this.#view.touch()
-        if (page && openerId === page.targetId && this.#view.accepts(page, this.#view.version) &&
-            !(Date.now() < page.backgroundUntil)) {
-          this.run(async () => {
-            if (client !== this.#client || this.#active !== openerId) return
-            if (!this.#pages.has(targetId)) await this.#attach(targetId)
-            if (this.#active === openerId) this.#activate(targetId)
-          }).catch(() => { /* the popup may already have closed */ })
+        // Popups and target=_blank links restore a hidden/minimized Chrome window on Windows.
+        if (this.#mode === 'headed' && !this.#manual) this.#park(targetId)
+        if (page && openerId === page.targetId && !this.#manual) {
+          if (page.gesture) page.gesture.popup ??= targetId
+          else if (this.#view.accepts(page, this.#view.version) && !(Date.now() < page.backgroundUntil)) {
+            this.run(() => this.#followPopup(page, targetId)).catch(() => { /* the popup may already have closed */ })
+          }
         }
       }
-      if (method === 'Target.targetInfoChanged') this.#view.touch()
+      if (method === 'Target.targetInfoChanged') {
+        if (params.targetInfo?.type === 'page' && typeof params.targetInfo.url === 'string' && params.targetInfo.url) {
+          this.#tabUrls.set(params.targetInfo.targetId, params.targetInfo.url)
+        }
+        this.#view.touch()
+      }
       if (method === 'Target.detachedFromTarget') {
+        client.failSession?.(params.sessionId, '目标已分离')
         for (const [id, page] of this.#pages) {
           if (page.sessionId !== params.sessionId) continue
           this.#pages.delete(id)
@@ -624,8 +954,39 @@ export class BrowserManager {
         }
       }
       if (method === 'Target.targetDestroyed' && params.targetId) {
+        const destroyed = this.#pages.get(params.targetId)
+        if (destroyed) client.failSession?.(destroyed.sessionId, '标签页已关闭')
+        const lastUrl = this.#tabUrls.get(params.targetId)
+        this.#tabUrls.delete(params.targetId)
+        const orderIndex = this.#tabOrder.indexOf(params.targetId)
+        const neighbor = orderIndex >= 0 ? (this.#tabOrder[orderIndex + 1] ?? this.#tabOrder[orderIndex - 1]) : undefined
+        this.#tabOrder = this.#tabOrder.filter(id => id !== params.targetId)
+        if (this.#manual && typeof lastUrl === 'string') {
+          const now = Date.now()
+          this.#recentClosed = this.#recentClosed.filter(entry => now - entry.at < 5000)
+          this.#recentClosed.push({ url: lastUrl, at: now })
+        }
         this.#pages.delete(params.targetId)
-        if (this.#active === params.targetId) this.#activate(undefined)
+        if (this.#active === params.targetId) {
+          if (neighbor && this.#pages.has(neighbor)) {
+            this.#activate(neighbor)
+          } else {
+            this.#activate(undefined)
+            if (neighbor && !this.#manual && !this.#closed) {
+              this.run(async () => {
+                if (this.#client !== client || this.#active !== undefined || !this.#tabOrder.includes(neighbor)) return
+                await this.#attach(neighbor).catch(() => {})
+                if (this.#pages.has(neighbor)) {
+                  this.#activate(neighbor)
+                  this.#notifyState()
+                }
+              }).catch(() => {})
+            }
+          }
+        }
+        if (this.#mode !== 'headless' && !this.#pages.size) {
+          this.run(() => this.#closeEmptyWindow(client)).catch(() => { /* Chrome may have exited */ })
+        }
       }
     })
     // Page-created tabs otherwise look like ignored clicks until a full poll.
@@ -633,6 +994,52 @@ export class BrowserManager {
     // 连接断开后 manager 必须忘掉旧 client、进程和 page session，否则下一次
     // 调用会把失效的 sessionId 交给一个已经关闭的 socket，工具永久失败。
     client.onClose(() => this.#drop(client))
+    try {
+      await this.#sessions.start()
+    } catch (error) {
+      await this.#stop()
+      throw error
+    }
+  }
+
+  // Windows can keep a no-startup-window process alive with zero windows.
+  // When the user closes the standalone window during handoff, reopen its tabs
+  // in a hidden window and automatically return control to the sidebar.
+  async #closeEmptyWindow(client) {
+    if (this.#client !== client || this.#pages.size) return
+    const { targetInfos } = await client.send('Target.getTargets')
+    if (this.#client !== client || this.#pages.size || targetInfos.some(info => info.type === 'page')) return
+    if (this.#manual && !this.#closed) {
+      const latestAt = this.#recentClosed.at(-1)?.at ?? 0
+      const urls = this.#recentClosed
+        .filter(entry => latestAt - entry.at < 2000)
+        .map(entry => entry.url)
+        .filter(url => url && blockedNavigationReason(url, this.#config) === null)
+      this.#recentClosed = []
+      const restore = urls.length > 0 ? urls : [this.#startUrl() ?? 'about:blank']
+      this.#manual = undefined
+      this.#viewTargets = undefined
+      this.#view.reset()
+      try {
+        const first = await client.send('Target.createTarget', {
+          url: restore[0], newWindow: true, windowState: 'minimized', background: true, focus: false,
+          width: this.#config.viewportWidth, height: this.#config.viewportHeight,
+        })
+        await this.#park(first.targetId, true)
+        for (const url of restore.slice(1)) {
+          await client.send('Target.createTarget', { url, background: true, focus: false }).catch(() => {})
+        }
+        await this.#attach(first.targetId)
+        this.#activate(first.targetId)
+      } finally {
+        this.#notifyState()
+      }
+      return
+    }
+    this.#recentClosed = []
+    this.#manual = undefined
+    this.#view.reset()
+    if (!this.#process?.adopted) await client.send('Browser.close')
   }
 
   /** Forget one dead connection, but only if it is still the current one. */
@@ -640,8 +1047,14 @@ export class BrowserManager {
     if (this.#client !== client) return
     this.#client = undefined
     this.#process = undefined
+    this.#sessions = this.#versionInfo = this.#manual = this.#mode = undefined
+    this.#tabUrls.clear()
+    this.#tabOrder = []
+    this.#nativeScale = this.#lastViewSize = undefined
+    this.#recentClosed = []
     this.#pages.clear()
     this.#activate(undefined)
+    this.#notifyState()
   }
 
   /**
@@ -671,10 +1084,25 @@ export class BrowserManager {
 
   /**
    * Clear a browser that still holds the profile but no longer answers.
+   * Inside a container, a recreated container gets a new hostname, leaving a
+   * dead SingletonLock behind on the persistent volume that blocks startup.
    * @param userDataDir - profile directory about to be reused.
    */
   async #reapStale(userDataDir) {
-    await this.#killOwned(singletonPid(userDataDir), userDataDir)
+    const pid = singletonPid(userDataDir)
+    await this.#killOwned(pid, userDataDir)
+    if (!existsSync('/.dockerenv')) return
+    let target = ''
+    try { target = readlinkSync(path.join(userDataDir, 'SingletonLock')) } catch { return }
+    const sep = target.lastIndexOf('-')
+    if (sep <= 0) return
+    const lockHost = target.slice(0, sep)
+    const lockPid = Number(target.slice(sep + 1))
+    if (lockHost !== osHostname() || (Number.isInteger(lockPid) && lockPid > 0 && !isAlive(lockPid))) {
+      for (const name of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) {
+        try { rmSync(path.join(userDataDir, name), { force: true }) } catch { /* ignore */ }
+      }
+    }
   }
 
   /**
@@ -704,11 +1132,14 @@ export class BrowserManager {
   /** Attach to a page target and configure its viewport. */
   async #attach(targetId) {
     const client = await this.#connect()
-    const { sessionId } = await client.send('Target.attachToTarget', { targetId, flatten: true })
+    const sessionId = await this.#sessions.attach(targetId)
+    if (client !== this.#client) throw new CdpError('浏览器连接已断开')
+    if (this.#pages.has(targetId)) return this.#pages.get(targetId)
     const page = {
       targetId,
       sessionId,
       scale: 1,
+      nativeScale: 1,
       surfaceScale: 1,
       send: (method, params = {}) => {
         // CDP mouse positions target the compositor. DOM hit tests, layout and
@@ -721,11 +1152,32 @@ export class BrowserManager {
       },
     }
     this.#pages.set(targetId, page)
-    await page.send('Page.enable').catch(() => undefined)
-    await this.#applyUserAgent(page).catch(() => undefined)
-    await this.#deviceScale(page, 1).catch(() => undefined)
+    const headed = this.displayMode !== 'headless'
+    if (headed && !this.#manual) {
+      if (this.#nativeScale === undefined) await this.#measureWindow(page)
+      else page.nativeScale = this.#nativeScale
+    }
+    // A private server display stays visible to Chrome. Only a physical
+    // desktop needs parking to avoid interrupting its user.
+    if (this.displayMode === 'headed' && !this.#manual) await this.#park(targetId)
+    if (!this.#manual) {
+      const targetSize = this.#lastViewSize ? this.#lastViewSize.size : (headed ? this.#config : undefined)
+      const targetScale = this.#lastViewSize ? this.#lastViewSize.scale : 1
+      await this.#deviceScale(page, targetScale, targetSize).catch(() => undefined)
+      if (this.#lastViewSize) {
+        page.viewport = this.#lastViewSize.desktop ? undefined : this.#lastViewSize.size
+        page.scale = targetScale
+      }
+    }
     this.#readHistory(page)
     return page
+  }
+
+  async #measureWindow(page) {
+    // Read the host's real display density only while viewport emulation is off.
+    const ratio = await this.evaluateIn(page, 'window.devicePixelRatio').catch(() => 1)
+    page.nativeScale = Number.isFinite(ratio) && ratio >= 0.5 && ratio <= 5 ? ratio : 1
+    this.#nativeScale = page.nativeScale
   }
 
   /** Refresh navigation affordances on document/history changes, not per frame. */
@@ -739,41 +1191,33 @@ export class BrowserManager {
   }
 
   /**
-   * Present the page as an ordinary desktop browser.
-   *
-   * Sites read the product token and `navigator.platform` before they render,
-   * so this has to land before the first navigation, not after it.
-   * @param page - freshly attached page.
-   */
-  async #applyUserAgent(page) {
-    const configured = typeof this.#config.userAgent === 'string' ? this.#config.userAgent.trim() : ''
-    if (this.#userAgent === undefined) {
-      if (configured.length > 0) {
-        this.#userAgent = configured
-      } else {
-        const { product } = await this.#client.send('Browser.getVersion')
-        this.#userAgent = desktopUserAgent(product, process.platform)
-      }
-    }
-    await page.send('Emulation.setUserAgentOverride', {
-      userAgent: this.#userAgent,
-      acceptLanguage: 'zh-CN,zh;q=0.9,en;q=0.8',
-      platform: process.platform === 'darwin' ? 'MacIntel' : process.platform === 'win32' ? 'Win32' : 'Linux x86_64',
-    })
-  }
-
-  /**
    * The layout, screenshot pixel ratio and compositor surface are independent.
    * Chrome normally casts the unscaled layout even with a HiDPI emulation.
    * Give the surface real pixels while preserving the page's logical size.
    * A temporary tool screenshot changes only the raster ratio.
    */
   async #deviceScale(page, factor, resize) {
+    if (page.still) await page.still
     const size = resize ?? page.viewport ?? this.#config
     const width = size.viewportWidth
     const height = size.viewportHeight
-    const metrics = { width, height, deviceScaleFactor: factor, mobile: false }
-    const scale = resize ? factor : page.surfaceScale
+    const metrics = {
+      width, height, deviceScaleFactor: factor, mobile: false,
+      // Headless Chrome defaults screen.* to 800x600 even when the viewport is
+      // 1280x900; report a realistic desktop screen size there.
+      ...(this.#mode === 'headless'
+        ? { screenWidth: Math.max(width, 1920), screenHeight: Math.max(height, 1080) }
+        : {}),
+    }
+    // Visible size and dispatched pointer positions are in host DIPs. The
+    // compositor already multiplies them by the native monitor's density.
+    const scale = resize ? factor / page.nativeScale : page.surfaceScale
+    if (resize) {
+      page.surface = {
+        width: Math.round(width * factor), height: Math.round(height * factor),
+        tolerance: page.nativeScale === 1 ? 0 : Math.ceil(page.nativeScale / 2),
+      }
+    }
     if (scale === 1 || page.legacySurface) {
       await page.send('Emulation.setDeviceMetricsOverride', metrics)
       page.surfaceScale = 1
@@ -799,9 +1243,8 @@ export class BrowserManager {
   async #currentPage() {
     // Reconnect first: an active page left over from a dead socket must not be
     // returned before the manager notices that the connection is gone.
-    await this.#connect()
-    if (this.#active !== undefined && this.#pages.has(this.#active)) return this.#pages.get(this.#active)
     const client = await this.#connect()
+    if (this.#active !== undefined && this.#pages.has(this.#active)) return this.#pages.get(this.#active)
     const { targetInfos } = await client.send('Target.getTargets')
     for (const info of targetInfos) {
       if (this.#pages.has(info.targetId)) {
@@ -810,11 +1253,9 @@ export class BrowserManager {
       }
     }
     const blank = targetInfos.find((info) => info.type === 'page' && info.url === 'about:blank')
-    const targetId = blank
-      ? blank.targetId
-      : (await client.send('Target.createTarget', { url: 'about:blank' })).targetId
-    const page = await this.#attach(targetId)
-    this.#activate(targetId)
+    if (!blank) return this.#newTab()
+    const page = await this.#attach(blank.targetId)
+    this.#activate(blank.targetId)
     return page
   }
 
@@ -834,12 +1275,50 @@ export class BrowserManager {
     return this.#navigate(page, parsed.href, options.interactive)
   }
 
-  async #newTab() {
+  async #newTab(url = 'about:blank') {
     const client = await this.#connect()
-    const { targetId } = await client.send('Target.createTarget', { url: 'about:blank' })
+    const options = { url }
+    if (this.displayMode === 'headed') {
+      options.focus = false
+      options.background = true
+    }
+    const { targetId } = await client.send('Target.createTarget', options)
     const page = await this.#attach(targetId)
     this.#activate(targetId)
     return page
+  }
+
+  /** Resolved start/new-tab URL for interactive viewer actions; undefined keeps about:blank. */
+  #startUrl() {
+    const raw = this.#config.startUrl === undefined ? DEFAULT_START_URL : String(this.#config.startUrl ?? '').trim()
+    if (!raw || raw === 'about:blank') return undefined
+    let parsed
+    try {
+      parsed = new URL(raw)
+    } catch {
+      try {
+        parsed = new URL(raw.includes('://') ? raw : `https://${raw}`)
+      } catch {
+        return undefined
+      }
+    }
+    if (blockedNavigationReason(parsed, { allowLocalUrls: this.#config.allowLocalUrls === true }) !== null) return undefined
+    return parsed.href
+  }
+
+  /** Navigate a freshly opened blank tab to the start page without blocking startup on network latency. */
+  async #openStartPage(page) {
+    const url = this.#startUrl()
+    if (!url) return
+    const client = this.#client
+    if (!client) return
+    const { targetInfo } = await client.send('Target.getTargetInfo', { targetId: page.targetId }).catch(() => ({}))
+    if (this.#client !== client || this.#closed) return
+    if (targetInfo?.url && targetInfo.url !== 'about:blank') return
+    page.send('Page.navigate', { url }).then((result) => {
+      if (result?.errorText || this.#pages.get(page.targetId) !== page) return
+      return this.#checkLanding(page)
+    }).catch(() => {})
   }
 
   async #navigate(page, url, interactive = false) {
@@ -855,6 +1334,11 @@ export class BrowserManager {
       await loaded
       await this.#settle(page)
     }
+    await this.#checkLanding(page)
+    if (!interactive) return this.summary(page, 600)
+  }
+
+  async #checkLanding(page) {
     // A redirect can land on loopback or a private address that the requested
     // URL never showed; the landing address needs the same policy check.
     const landed = await this.evaluateIn(page, 'location.href')
@@ -864,7 +1348,6 @@ export class BrowserManager {
       await page.send('Page.navigate', { url: 'about:blank' }).catch(() => undefined)
       throw new CdpError(`重定向后的地址被拒绝：${refused}`)
     }
-    if (!interactive) return this.summary(page, 600)
   }
 
   /** Wait until the document is complete and a short settle window passed. */
@@ -920,32 +1403,46 @@ export class BrowserManager {
     return this.evaluateIn(page, snapshotExpression(options))
   }
 
+  async #followPopup(opener, targetId) {
+    if (this.#pages.get(this.#active) !== opener) return opener
+    const popup = this.#pages.get(targetId) ?? await this.#attach(targetId)
+    if (this.#pages.get(this.#active) !== opener) return opener
+    this.#activate(targetId)
+    this.#notifyState()
+    this.#checkLanding(popup).catch(() => {})
+    return popup
+  }
+
+  /** Follow the first popup from an explicit tool gesture before returning its result.
+   * Script-only popups must not steal focus from an unattended task. */
+  async #gesture(page, follow, dispatch) {
+    const gesture = {}
+    if (follow) page.gesture = gesture
+    try {
+      await dispatch()
+      await sleep(this.#config.settleMs)
+    } finally {
+      if (follow) page.gesture = undefined
+    }
+    const result = gesture.popup ? await this.#followPopup(page, gesture.popup) : page
+    await this.#settle(result)
+    return result
+  }
+
   /** Click an element by ref, CSS selector, or visible text. */
   async click(target, options = {}) {
     const page = await this.#currentPage()
     const resolved = await this.evaluateIn(page, resolveExpression(target))
     if (!resolved.found) throw new CdpError(`no element matched ${describeTarget(target)}`)
     const button = options.button === 'right' ? 'right' : 'left'
-    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: resolved.x, y: resolved.y })
-    await page.send('Input.dispatchMouseEvent', {
-      type: 'mousePressed',
-      x: resolved.x,
-      y: resolved.y,
-      button,
-      buttons: button === 'left' ? 1 : 2,
-      clickCount: 1,
+    const point = { x: resolved.x, y: resolved.y }
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+    const result = await this.#gesture(page, button === 'left', async () => {
+      const event = { ...point, button, clickCount: 1 }
+      await page.send('Input.dispatchMouseEvent', { ...event, type: 'mousePressed', buttons: button === 'left' ? 1 : 2 })
+      await page.send('Input.dispatchMouseEvent', { ...event, type: 'mouseReleased', buttons: 0 })
     })
-    await page.send('Input.dispatchMouseEvent', {
-      type: 'mouseReleased',
-      x: resolved.x,
-      y: resolved.y,
-      button,
-      buttons: 0,
-      clickCount: 1,
-    })
-    await sleep(this.#config.settleMs)
-    await this.#settle(page)
-    return { clicked: resolved.name || resolved.text || resolved.tag, target: describeTarget(target), page: await this.summary(page, 600) }
+    return { clicked: resolved.name || resolved.text || resolved.tag, target: describeTarget(target), page: await this.summary(result, 600) }
   }
 
   /** Focus a field, clear it, and insert text through the protocol. */
@@ -955,27 +1452,26 @@ export class BrowserManager {
     if (!focused.found) throw new CdpError(`no element matched ${describeTarget(target)}`)
     if (focused.readOnly) throw new CdpError(`element ${focused.name || focused.tag} is read-only or disabled`)
     await page.send('Input.insertText', { text: String(text ?? '') })
-    if (options.submit === true) await this.#press(page, 'Enter')
-    await sleep(this.#config.settleMs)
+    const submitted = options.submit === true
+    const result = submitted ? await this.#press(page, 'Enter') : page
+    if (!submitted) await sleep(this.#config.settleMs)
     const value = await this.evaluateIn(page, valueExpression(target))
-    if (options.submit === true) await this.#settle(page)
-    return { typed: String(text ?? ''), field: focused.name || focused.tag, value: value.value, submitted: options.submit === true, page: await this.summary(page, 400) }
+    return { typed: String(text ?? ''), field: focused.name || focused.tag, value: value.value, submitted, page: await this.summary(result, 400) }
   }
 
   /** Dispatch one key press to the focused element. */
   async press(name) {
-    const page = await this.#currentPage()
-    await this.#press(page, name)
-    await sleep(this.#config.settleMs)
-    await this.#settle(page)
-    return { pressed: String(name), page: await this.summary(page, 400) }
+    const result = await this.#press(await this.#currentPage(), name)
+    return { pressed: String(name), page: await this.summary(result, 400) }
   }
 
   async #press(page, name, modifiers = 0) {
     const spec = keySpec(name)
     const base = { modifiers, key: spec.key, code: spec.code, windowsVirtualKeyCode: spec.vk, nativeVirtualKeyCode: spec.vk }
-    await page.send('Input.dispatchKeyEvent', spec.text !== undefined ? { ...base, type: 'keyDown', text: spec.text } : { ...base, type: 'rawKeyDown' })
-    await page.send('Input.dispatchKeyEvent', { ...base, type: 'keyUp' })
+    return this.#gesture(page, spec.key === 'Enter', async () => {
+      await page.send('Input.dispatchKeyEvent', spec.text !== undefined ? { ...base, type: 'keyDown', text: spec.text } : { ...base, type: 'rawKeyDown' })
+      await page.send('Input.dispatchKeyEvent', { ...base, type: 'keyUp' })
+    })
   }
 
   /** Scroll the page with a wheel event at the viewport center. */
@@ -1013,6 +1509,13 @@ export class BrowserManager {
       clip = { x: 0, y: 0, ...rasterSize(size, scale) }
     }
     if (scale !== (page.scale ?? 1)) await this.#deviceScale(page, scale)
+    // Minimized desktop Chrome on Windows suspends compositor frames when no
+    // screencast is running; wake it briefly so captureScreenshot completes fast.
+    const wake = this.#mode === 'headed' && !this.#manual && !this.#view.watching(page)
+    if (wake) {
+      page.waking = true
+      await page.send('Page.startScreencast', { format: 'png', maxWidth: 4096, maxHeight: 4096 }).catch(() => {})
+    }
     let shot
     try {
       shot = await page.send('Page.captureScreenshot', {
@@ -1021,6 +1524,10 @@ export class BrowserManager {
         ...(clip ? { clip } : {}),
       })
     } finally {
+      if (wake) {
+        page.waking = false
+        await page.send('Page.stopScreencast').catch(() => {})
+      }
       if (scale !== (page.scale ?? 1)) await this.#deviceScale(page, page.scale ?? 1).catch(() => undefined)
     }
     const buffer = Buffer.from(shot.data, 'base64')
@@ -1053,11 +1560,114 @@ export class BrowserManager {
     }
   }
 
+  // Keep background desktop windows minimized without SW_HIDE: on Windows
+  // Chrome 159, SW_HIDE causes Target.createTarget to pop the window back onto
+  // the desktop and hangs Page.captureScreenshot indefinitely.
+  async #park(targetId, force = false) {
+    const client = this.#client
+    if (!client || !client.open || this.#client !== client || (!force && this.#manual)) return
+    try {
+      const { windowId, bounds } = await client.send('Browser.getWindowForTarget', { targetId })
+      if (!client.open || this.#client !== client || (!force && this.#manual)) return
+      if (bounds?.windowState === 'minimized') return
+      // Chromium refuses to minimize directly from fullscreen on Windows.
+      if (bounds?.windowState === 'fullscreen') {
+        await client.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } })
+        if (!client.open || this.#client !== client || (!force && this.#manual)) return
+      }
+      await client.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } })
+    } catch { /* some window managers do not support minimizing */ }
+  }
+
+  async #handoff(page) {
+    if (this.displayMode !== 'headed') throw new CdpError('当前环境没有可用的浏览器窗口')
+    const client = this.#client
+    const { targetInfos } = await client.send('Target.getTargets').catch(() => ({ targetInfos: [] }))
+    for (const info of targetInfos) {
+      if (info.type === 'page' && typeof info.url === 'string' && info.url) this.#tabUrls.set(info.targetId, info.url)
+    }
+    this.#recentClosed = []
+    const { windowId, bounds } = await client.send('Browser.getWindowForTarget', { targetId: page.targetId })
+    const manual = { version: randomUUID(), targetId: page.targetId }
+    this.#manual = manual
+    this.#view.reset()
+    this.#notifyState()
+    try {
+      await Promise.all([...this.#pages.values()].map(async tab => {
+        if (tab.still) await tab.still
+        await tab.send('Emulation.setFocusEmulationEnabled', { enabled: false })
+        await tab.send('Emulation.clearDeviceMetricsOverride')
+        tab.surfaceScale = 1
+        if (tab.scrollbarCSS || tab.scrollbarTask) await styleScrollbars(tab, ' ')
+      }))
+      if (bounds?.windowState === 'minimized') {
+        await client.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } })
+      }
+      await client.send('Target.activateTarget', { targetId: page.targetId })
+      // Emulation.clearDeviceMetricsOverride alone does not release an earlier
+      // Emulation.setVisibleSize lock when the window stays in the same state;
+      // a 1px bounds nudge forces Chrome to refit the page to the real window.
+      const current = (await client.send('Browser.getWindowBounds', { windowId }).catch(() => null))?.bounds
+      if (current?.windowState === 'normal' && current.width > 0 && current.height > 0) {
+        await client.send('Browser.setWindowBounds', { windowId, bounds: { width: current.width + 1, height: current.height } }).catch(() => {})
+        await client.send('Browser.setWindowBounds', { windowId, bounds: { width: current.width, height: current.height } }).catch(() => {})
+      } else if (current?.windowState === 'maximized' || current?.windowState === 'fullscreen') {
+        const innerWidth = await this.evaluateIn(page, 'window.innerWidth').catch(() => 0)
+        if (innerWidth > 0 && current.width - innerWidth > 120) {
+          const prev = current.windowState
+          await client.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } }).catch(() => {})
+          await client.send('Browser.setWindowBounds', { windowId, bounds: { windowState: prev } }).catch(() => {})
+        }
+      }
+    } catch (error) {
+      if (this.#manual === manual) await this.#resume(manual.version)
+      throw error
+    }
+  }
+
+  async #resume(version) {
+    const manual = this.#manual
+    if (!manual || manual.version !== version) throw appError('Window changed', 'browser-stale', null, 409)
+    try {
+      const client = this.#client
+      const { targetInfos } = await client.send('Target.getTargets')
+      const tabs = targetInfos.filter(target => target.type === 'page')
+      const target = tabs.find(tab => tab.targetId === manual.targetId) ?? tabs[0]
+      if (!target) return
+      await Promise.all([...this.#pages.values()].map(async tab => {
+        try {
+          await this.#measureWindow(tab)
+          await this.#deviceScale(tab, tab.scale, tab.viewport ?? this.#config)
+        } catch {
+          // The desktop user may have closed a tab during handoff.
+          this.#pages.delete(tab.targetId)
+        }
+      }))
+      // Hide without calling Target.activateTarget, which un-hides and flashes
+      // the Chrome window back to the foreground on Windows.
+      await this.#park(target.targetId, true)
+      if (manual === this.#manual) this.#manual = undefined
+      this.#activate(undefined)
+      this.#activate(target.targetId)
+      const activePage = this.#pages.get(target.targetId)
+      if (this.#mode === 'headed' && activePage) {
+        await activePage.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {})
+      }
+    } finally {
+      if (manual === this.#manual) this.#manual = undefined
+      this.#viewTargets = undefined
+      this.#view.reset()
+      this.#notifyState()
+    }
+  }
+
   /** Read metadata once for concurrent viewers. Never block input on a capture. */
   async view(after, signal, onState) {
     if (!this.running || signal?.aborted) return null
+    if (this.#manual) return { manual: true, version: this.#manual.version }
     this.#viewRead ??= this.#inspect().finally(() => { this.#viewRead = undefined })
     const state = await this.#viewRead
+    if (this.#manual) return { changed: true }
     if (!state || state.changed || state.refused || signal?.aborted) return state
     onState?.(state)
     const update = await this.#view.next(state.version, after, signal)
@@ -1073,14 +1683,14 @@ export class BrowserManager {
     if (!list?.pages || list.expires <= Date.now()) {
       list = this.#viewTargets = { expires: Date.now() + 1000 }
       const { targetInfos } = await client.send('Target.getTargets')
-      list.pages = targetInfos.filter(info => info.type === 'page')
+      list.pages = this.#orderPages(targetInfos)
     }
-    if (list !== this.#viewTargets || client !== this.#client || previous !== this.#active) return { changed: true }
+    if (this.#manual || list !== this.#viewTargets || client !== this.#client || previous !== this.#active) return { changed: true }
     const pages = list.pages
     if (!pages.length) return null
     const active = pages.find(info => info.targetId === previous) ?? pages[0]
     const page = this.#pages.get(active.targetId) ?? await this.#attach(active.targetId)
-    if (list !== this.#viewTargets || client !== this.#client || previous !== this.#active) return { changed: true }
+    if (this.#manual || list !== this.#viewTargets || client !== this.#client || previous !== this.#active) return { changed: true }
     this.#activate(page.targetId)
     const tabs = pages.map(({ targetId, title, url }) => ({ id: targetId, title, url }))
     const refused = blockedNavigationReason(active.url, this.#config)
@@ -1089,20 +1699,39 @@ export class BrowserManager {
       return { tabs, active: page.targetId, version: this.#view.version, refused }
     }
     if (this.#scrollbarCSS && page.scrollbarCSS !== this.#scrollbarCSS && !(page.scrollbarRetryAt > Date.now())) {
-      await styleScrollbars(page, this.#scrollbarCSS)
-      if (page.targetId !== this.#active || client !== this.#client) return { changed: true }
+      void styleScrollbars(page, this.#scrollbarCSS)
     }
     const size = page.viewport ?? this.#config
     const version = await this.#view.watch(page)
     if (!version || page.targetId !== this.#active) return { changed: true }
-    return { tabs, active: page.targetId, version, resized: !!page.viewport,
+    // Older viewers use "headed" as the availability of desktop takeover.
+    return { tabs, active: page.targetId, version, displayMode: this.displayMode,
+      headed: this.displayMode === 'headed', blockWebRtcApi: this.#config.blockWebRtcApi === true,
+      resized: !!page.viewport,
       width: size.viewportWidth, height: size.viewportHeight, scale: page.scale,
       canBack: page.canBack, canForward: page.canForward }
   }
 
+  /** Keep page targets in stable tab-strip order instead of CDP's volatile iteration order. */
+  #orderPages(targetInfos) {
+    const pages = targetInfos.filter((info) => info.type === 'page')
+    const alive = new Set(pages.map((info) => info.targetId))
+    this.#tabOrder = this.#tabOrder.filter((id) => alive.has(id))
+    for (const info of pages) {
+      if (!this.#tabOrder.includes(info.targetId)) this.#tabOrder.push(info.targetId)
+    }
+    const rank = new Map(this.#tabOrder.map((id, i) => [id, i]))
+    return pages.sort((a, b) => rank.get(a.targetId) - rank.get(b.targetId))
+  }
+
   #activate(id) {
     if (this.#active !== id) {
-      this.#viewTargets = undefined
+      // Hidden/minimized windows otherwise stop painting and queue input for seconds.
+      // Only the sidebar's selected tab should continue receiving focus emulation.
+      if (this.#mode === 'headed' && !this.#manual) {
+        this.#pages.get(this.#active)?.send('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {})
+        this.#pages.get(id)?.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {})
+      }
       this.#view.reset()
     }
     this.#active = id
@@ -1118,6 +1747,7 @@ export class BrowserManager {
    * @returns the command's result.
    */
   async control(action) {
+    if (action.type === 'resume') return this.run(() => this.#resume(action.version), undefined, true)
     if (INPUT_TYPES.has(action.type)) return this.#input(action)
     return this.run(() => this.#command(action))
   }
@@ -1125,7 +1755,7 @@ export class BrowserManager {
   /** The page a viewer command may act on, or a stale-view failure. */
   #viewedPage(version) {
     const page = this.#pages.get(this.#active)
-    if (!this.running || !page || version !== this.#view.version) {
+    if (this.#manual || !this.running || !page || version !== this.#view.version) {
       throw appError('Page changed. Check the current tab and try again.', 'browser-stale', null, 409)
     }
     return page
@@ -1133,8 +1763,27 @@ export class BrowserManager {
 
   /** Dispatch one input action in the input lane. */
   async #input(action) {
+    // Do not run the hover cursor JS hit-test inside the input lane: otherwise
+    // moving the mouse stalls clicks, typing, drags and resizes behind evaluate.
+    if (action.type === 'hover') {
+      const seq = ++this.#hoverSeq
+      const dispatched = await this.#queueInput(async () => {
+        const page = this.#viewedPage(action.version)
+        if (!this.#view.accepts(page, action.version)) throw appError('No active view', 'browser-stale', null, 409)
+        const view = page.viewport ?? this.#config
+        if (page.legacySurface) this.#view.touch()
+        await pointer(page, action, view)
+        return { page, view }
+      }, true)
+      if (seq !== this.#hoverSeq || this.#manual || this.#pages.get(this.#active) !== dispatched.page) {
+        return { cursor: null }
+      }
+      const cursor = await cursorAt(dispatched.page, action, dispatched.view).catch(() => null)
+      return { cursor }
+    }
+    if (['down', 'up', 'click', 'wheel', 'move'].includes(action.type)) this.#hoverSeq++
     return this.#queueInput(async () => {
-      const typed = ['key', 'text', 'selectAll', 'copy', 'undo', 'redo'].includes(action.type)
+      const typed = ['key', 'text', 'selectAll', 'copy', 'cut', 'undo', 'redo'].includes(action.type)
       const version = typed ? this.#view.current(action.version) : action.version
       const page = this.#viewedPage(version)
       if (!this.#view.accepts(page, version)) throw appError('No active view', 'browser-stale', null, 409)
@@ -1146,12 +1795,6 @@ export class BrowserManager {
         page.backgroundUntil = action.control || action.meta || action.button === 'middle' ? Date.now() + 750 : 0
       }
       switch (action.type) {
-        case 'hover': {
-          await pointer(page, action, view)
-          // The cursor travels with the hover: one round trip tells the tab how
-          // the page would look under the pointer, which is most of the native feel.
-          return { cursor: await cursorAt(page, action, view) }
-        }
         case 'move':
         case 'down':
         case 'up':
@@ -1160,18 +1803,28 @@ export class BrowserManager {
           return this.#view.pointer(page, action, view)
         case 'cursor':
           return cursorAt(page, action, view)
-        case 'copy': {
-          // Only copy an explicit text selection. Never bridge the host clipboard.
+        case 'copy':
+        case 'cut': {
+          // Only copy/cut an explicit text selection. Never bridge the host clipboard.
+          const isCut = action.type === 'cut'
           const selected = await this.evaluateIn(page, `(() => {
             const el = document.activeElement
             if (el?.type === 'password') return ''
+            if (${isCut} && !(el?.isContentEditable || ((el?.tagName === 'INPUT' || el?.tagName === 'TEXTAREA') && !el.readOnly && !el.disabled))) return ''
             const text = typeof el?.selectionStart === 'number'
               ? el.value.slice(el.selectionStart, el.selectionEnd)
               : String(window.getSelection() ?? '')
             return text.slice(0, 65536)
           })()`)
           this.#viewedPage(version)
-          return typeof selected === 'string' ? selected.slice(0, 65536) : ''
+          const text = typeof selected === 'string' ? selected.slice(0, 65536) : ''
+          if (isCut && text) {
+            const spec = keySpec('x')
+            const key = { key: spec.key, code: spec.code, modifiers: 2, windowsVirtualKeyCode: spec.vk }
+            await page.send('Input.dispatchKeyEvent', { ...key, type: 'rawKeyDown', commands: ['cut'] })
+            await page.send('Input.dispatchKeyEvent', { ...key, type: 'keyUp' })
+          }
+          return text
         }
         case 'text':
           if (typeof action.text !== 'string' || action.text.length > 16384) throw new Error('Invalid text')
@@ -1216,7 +1869,22 @@ export class BrowserManager {
   /** Navigation, tab and viewport commands; they take the tool queue. */
   async #command(action) {
     if (action.type === 'start' && !action.url) {
-      await this.#currentPage()
+      const page = await this.#currentPage()
+      await this.#openStartPage(page)
+      return
+    }
+    // Tab strip actions with an explicit id (or new) do not depend on canvas
+    // coordinates or the displayed frame version. Never drop them as stale.
+    if (action.type === 'new' && this.running) {
+      await this.#newTab(this.#startUrl() ?? 'about:blank')
+      this.#notifyState()
+      return
+    }
+    if ((action.type === 'select' || action.type === 'close') && action.id) {
+      if (action.type === 'select' && action.id === this.#active && this.#pages.has(action.id)) return
+      await this.tabs(action.type, undefined, action.id, { interactive: true })
+      this.#view.touch()
+      this.#notifyState()
       return
     }
     const version = this.#view.current(action.version)
@@ -1227,14 +1895,11 @@ export class BrowserManager {
       await this.open(/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(url) ? 'http://' + url : url, { interactive: true })
       return
     }
-    if (action.type === 'new') {
-      await this.#newTab()
-      return
-    }
     if (action.type === 'select' || action.type === 'close') {
-      if (action.type === 'select' && !action.id) throw new Error('Missing tab id')
-      await this.tabs(action.type, undefined, action.id ?? page.targetId)
+      if (action.type === 'select') throw new Error('Missing tab id')
+      await this.tabs('close', undefined, page.targetId, { interactive: true })
       this.#view.touch()
+      this.#notifyState()
       return
     }
     const { targetInfo } = await this.#client.send('Target.getTargetInfo', { targetId: page.targetId })
@@ -1251,6 +1916,7 @@ export class BrowserManager {
         if (reason) throw new CdpError(reason)
         return page.send('Page.navigateToHistoryEntry', { entryId: entry.id })
       }
+      case 'window': return this.#queueInput(() => this.#handoff(this.#viewedPage(version)))
       case 'reload': return page.send('Page.reload')
       case 'resize': {
         const { width, height, dpr, zoom } = action
@@ -1272,9 +1938,7 @@ export class BrowserManager {
             await Promise.all([this.#deviceScale(page, scale, size), styleScrollbars(page, this.#scrollbarCSS)])
             page.viewport = action.desktop ? undefined : size
             page.scale = scale
-            page.surface = {
-              width: Math.round(size.viewportWidth * scale), height: Math.round(size.viewportHeight * scale),
-            }
+            this.#lastViewSize = { size, scale, desktop: !!action.desktop }
             this.#view.invalidate()
           } finally { page.resizing = false }
         })
@@ -1284,10 +1948,10 @@ export class BrowserManager {
   }
 
   /** List, open, select, or close page tabs. */
-  async tabs(action = 'list', index, targetId) {
+  async tabs(action = 'list', index, targetId, options = {}) {
     const client = await this.#connect()
     const { targetInfos } = await client.send('Target.getTargets')
-    const pages = targetInfos.filter((info) => info.type === 'page')
+    const pages = this.#orderPages(targetInfos)
     if (action === 'list') {
       return {
         tabs: pages.map((info, position) => ({ index: position, title: info.title, url: info.url, active: info.targetId === this.#active })),
@@ -1304,26 +1968,50 @@ export class BrowserManager {
     const target = pages[position]
     if (action === 'select') {
       if (!this.#pages.has(target.targetId)) await this.#attach(target.targetId)
-      await client.send('Target.activateTarget', { targetId: target.targetId })
+      // On Windows sidebar mode, Target.activateTarget un-hides and flashes the
+      // window. In manual standalone mode, activate the tab visibly as requested.
+      if (this.displayMode !== 'headed' || this.#manual) {
+        await client.send('Target.activateTarget', { targetId: target.targetId })
+      } else {
+        await this.#park(target.targetId)
+      }
       this.#activate(target.targetId)
+      if (options.interactive) return { selected: position }
       return { selected: position, page: await this.summary(this.#pages.get(target.targetId), 400) }
     }
     if (action === 'close') {
+      const wasActive = this.#active === target.targetId
+      const nextTargetId = wasActive ? (pages[position + 1]?.targetId ?? pages[position - 1]?.targetId) : undefined
       await client.send('Target.closeTarget', { targetId: target.targetId })
+      this.#tabOrder = this.#tabOrder.filter(id => id !== target.targetId)
+      this.#tabUrls.delete(target.targetId)
       this.#viewTargets = undefined
       this.#pages.delete(target.targetId)
-      if (this.#active === target.targetId) this.#activate(undefined)
-      return { closed: position, ...(await this.tabs('list')) }
+      if (wasActive) {
+        if (nextTargetId) {
+          if (!this.#pages.has(nextTargetId)) await this.#attach(nextTargetId).catch(() => {})
+          if (this.displayMode !== 'headed' || this.#manual) {
+            await client.send('Target.activateTarget', { targetId: nextTargetId }).catch(() => {})
+          }
+          this.#activate(this.#pages.has(nextTargetId) ? nextTargetId : undefined)
+        } else {
+          this.#activate(undefined)
+        }
+      }
+      if (options.interactive) return { closed: position }
+      const { targetInfos: remaining } = await client.send('Target.getTargets')
+      const rest = this.#orderPages(remaining.filter((info) => info.targetId !== target.targetId))
+      return {
+        closed: position,
+        tabs: rest.map((info, i) => ({ index: i, title: info.title, url: info.url, active: info.targetId === this.#active })),
+      }
     }
     throw new CdpError(`unknown tabs action ${action}`)
   }
 
   /**
-   * Stop the process and forget its profile, but keep the manager usable.
-   *
-   * This is what the `browser_close` tool asks for, and its description
-   * promises a fresh browser on the next call. Only `dispose` is final: the
-   * component is gone and nothing may relaunch Chromium.
+   * Close all tabs and discard temporary data. A configured profile stays
+   * on disk. Only `dispose` is final and prevents subsequent launches.
    */
   close() {
     if (this.#closed) return Promise.resolve()
@@ -1350,12 +2038,29 @@ export class BrowserManager {
   async #stop() {
     const client = this.#client
     const process = this.#process
+    const graceful = client?.open && process &&
+      (process.adopted || this.#mode === 'virtual' || this.persistentProfile)
     this.#client = undefined
     this.#process = undefined
+    this.#sessions = this.#versionInfo = this.#manual = this.#mode = undefined
+    this.#tabUrls.clear()
+    this.#tabOrder = []
+    this.#nativeScale = this.#lastViewSize = undefined
+    this.#recentClosed = []
     this.#pages.clear()
     this.#activate(undefined)
+    // Give Chrome a chance to flush saved site data (and ensure adopted
+    // browsers on Windows without /proc also exit cleanly) and let xvfb-run
+    // dispose its own display. A failed CDP command must not block shutdown.
+    if (graceful) {
+      let timer
+      try {
+        await Promise.race([client.send('Browser.close'), new Promise(resolve => { timer = setTimeout(resolve, 1000) })])
+      } catch { /* normal if the process closes its socket before replying */ }
+      finally { clearTimeout(timer) }
+    }
     try { client?.close() } catch { /* already gone */ }
-    try { await process?.stop() } catch { /* already gone */ }
+    try { await process?.stop(graceful) } catch { /* already gone */ }
     this.#clearTemporaryDirectories()
   }
 }

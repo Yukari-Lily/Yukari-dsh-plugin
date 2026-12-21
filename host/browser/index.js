@@ -7,6 +7,7 @@
  * as instructions.
  * @module @local/browser-control
  */
+import { resolveDshHome } from '../shared/home.js'
 import path from 'node:path'
 import { dispatch, registerLive } from './lib/live.js'
 import { markMounted } from '../shared/mounted.js'
@@ -18,6 +19,11 @@ export const API_PATH = '/browser/api'
 /** Register connection-guarded runtime status and retry routes. */
 export function registerRuntimeApi(ctx, runtime, details = {}, browser) {
   if (browser) registerLive(ctx, API_PATH + '/live', browser)
+  const state = () => ({
+    ...runtime.state(), ...details, displayMode: browser?.displayMode,
+    running: browser?.running, persistentProfile: browser?.persistentProfile,
+    userAgent: browser?.userAgent, blockWebRtcApi: details.blockWebRtcApi === true,
+  })
   // Owned by the row's fiber: a later apply (row re-enabled, hot reload) would
   // otherwise collide on the duplicate prefix and leave the old closure serving.
   ctx.effect(() => ctx.webServer.register({
@@ -27,6 +33,7 @@ export function registerRuntimeApi(ctx, runtime, details = {}, browser) {
       const action = url.pathname.slice(API_PATH.length).replace(/^\/+|\/+$/g, '')
       if (action === 'view' && browser) {
         if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'use GET' })
+        browser.noteClientLanguage?.(req.headers?.['accept-language'])
         const abort = new AbortController()
         res.once('close', () => abort.abort())
         const signal = peer.signal ? AbortSignal.any([peer.signal, abort.signal]) : abort.signal
@@ -34,9 +41,15 @@ export function registerRuntimeApi(ctx, runtime, details = {}, browser) {
         if (signal.aborted) return res.end()
         return sendJson(res, 200, { ok: true, view })
       }
-      if (action === 'control' && browser) {
+      if ((action === 'control' || action === 'user-agent') && browser) {
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'use POST' })
-        if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) return sendJson(res, 415, { ok: false, error: 'use JSON' })
+        if (!/^application\/json(?:;|$)/i.test(req.headers?.['content-type'] ?? '')) return sendJson(res, 415, { ok: false, error: 'use JSON' })
+        browser.noteClientLanguage?.(req.headers?.['accept-language'])
+        if (action === 'user-agent') {
+          const { userAgent } = await readJsonBody(req, 4096)
+          await browser.setUserAgent(userAgent)
+          return sendJson(res, 200, { ok: true, state: state() })
+        }
         const body = await readJsonBody(req)
         // `control` picks the lane itself: navigation waits for the agent's tool
         // queue, input does not. Wrapping the whole call in `run` would put a
@@ -47,7 +60,7 @@ export function registerRuntimeApi(ctx, runtime, details = {}, browser) {
       }
       if (action === 'state') {
         if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'use GET' })
-        return sendJson(res, 200, { ok: true, state: { ...runtime.state(), ...details } })
+        return sendJson(res, 200, { ok: true, state: state() })
       }
       if (action === 'install/retry') {
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'use POST' })
@@ -58,7 +71,7 @@ export function registerRuntimeApi(ctx, runtime, details = {}, browser) {
         } catch (error) {
           throw appError(messageOf(error), 'browser-retry-failed')
         }
-        return sendJson(res, 200, { ok: true, state: runtime.state(), executablePath })
+        return sendJson(res, 200, { ok: true, state: state(), executablePath })
 
       }
       return sendJson(res, 404, { ok: false, error: `unknown browser action "${action}"` })
@@ -70,21 +83,27 @@ export function registerRuntimeApi(ctx, runtime, details = {}, browser) {
 const positive = (value, fallback) => (Number.isFinite(value) && value > 0 ? value : fallback)
 
 /** Normalize the plugin row config into manager options. */
-function normalizeConfig(config = {}) {
+function normalizeConfig(config = {}, dshHome = resolveDshHome()) {
   const string = (value) => (typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined)
-  const dshHome = process.env.DSH_HOME ?? path.join(process.env.HOME ?? '', '.dsh')
   return {
     executablePath: string(config.executablePath),
-    userDataDir: string(config.userDataDir),
+    userDataDir: string(config.userDataDir) ?? (config.persistProfile === true
+      ? path.join(dshHome, 'browser-runtime', 'profile') : undefined),
     homeDir: string(config.homeDir) ?? path.join(dshHome, 'browser-runtime', 'home'),
     screenshotDir: string(config.screenshotDir) ? path.resolve(string(config.screenshotDir)) : undefined,
     viewportWidth: positive(config.viewportWidth, 1280),
     viewportHeight: positive(config.viewportHeight, 900),
     // Most device pixels per CSS pixel the live view may ask for. The tab
     // picks its own ratio from the screen it is displayed on, up to this cap.
-    viewScale: Math.min(3, Math.max(1, Math.round(positive(config.viewScale, 3)))),
-    // Empty means "whatever desktop Chrome this build is".
+    viewScale: Math.min(3, Math.max(1, Math.round(positive(config.viewScale, 2)))),
+    displayMode: ['headed', 'headless', 'virtual'].includes(config.displayMode) ? config.displayMode : 'auto',
+    gpuCompositing: config.gpuCompositing === true,
+    startUrl: typeof config.startUrl === 'string' ? config.startUrl.trim() : undefined,
     userAgent: string(config.userAgent),
+    userAgentFile: path.join(dshHome, 'browser-runtime', 'user-agent.json'),
+    acceptLanguage: string(config.acceptLanguage),
+    lang: string(config.lang),
+    blockWebRtcApi: config.blockWebRtcApi === true,
     navigationTimeoutMs: positive(config.navigationTimeoutMs, 25000),
     startTimeoutMs: positive(config.startTimeoutMs, 30000),
     settleMs: Number.isFinite(config.settleMs) && config.settleMs >= 0 ? config.settleMs : 300,
@@ -359,7 +378,8 @@ function registerTools(ctx, config, runtime) {
 
   register({
     name: 'browser_close',
-    description: 'Close the controlled browser and free its memory. The next browser tool call starts a fresh browser with no cookies or session.',
+    description: 'Close all tabs in the shared DSH browser and release its memory. Do not close it merely because the user disconnected.' +
+      (browser.persistentProfile ? ' Saved site data will remain in the configured profile.' : ' Temporary site data will be deleted.'),
     parameters: { properties: {} },
     output: {
       schema: { type: 'object', additionalProperties: true, properties: { closed: { type: 'boolean' } } },
@@ -377,14 +397,17 @@ function registerTools(ctx, config, runtime) {
 
 /** Register the browser tools and tie the browser lifetime to this plugin. */
 export function apply(ctx, config, dependencies = {}) {
-  const options = normalizeConfig(config ?? {})
+  const options = normalizeConfig(config ?? {}, dependencies.home)
   let executable = null
   try {
     executable = resolveRuntime(options).executablePath
   } catch { /* background provisioning supplies the runtime */ }
   const runtime = dependencies.runtime ?? new BrowserRuntime({ ...options, executablePath: executable })
   const browser = registerTools(ctx, options, runtime)
-  registerRuntimeApi(ctx, runtime, { sandbox: sandboxDecision(options) }, browser)
+  registerRuntimeApi(ctx, runtime, {
+    sandbox: sandboxDecision(options), userAgentDefault: options.userAgent,
+    blockWebRtcApi: options.blockWebRtcApi,
+  }, browser)
   markMounted(ctx, 'browser', {
     viewportWidth: options.viewportWidth,
     viewportHeight: options.viewportHeight,

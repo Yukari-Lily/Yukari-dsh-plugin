@@ -81,9 +81,10 @@ export class CdpClient {
    * @param method - CDP method name.
    * @param params - method parameters.
    * @param sessionId - flattened page session, when addressing a page.
+   * @param timeoutMs - optional per-command timeout in milliseconds.
    * @returns the method result.
    */
-  send(method, params = {}, sessionId) {
+  send(method, params = {}, sessionId, timeoutMs = 60000) {
     if (this.#closed) return Promise.reject(new CdpError('浏览器连接已关闭'))
     const id = this.#nextId++
     const message = { id, method, params }
@@ -92,8 +93,8 @@ export class CdpClient {
       const timer = setTimeout(() => {
         this.#pending.delete(id)
         reject(new CdpError(`${method} timed out`))
-      }, 60000)
-      this.#pending.set(id, { resolve, reject, timer, method })
+      }, timeoutMs)
+      this.#pending.set(id, { resolve, reject, timer, method, sessionId })
       try {
         this.#socket.send(JSON.stringify(message))
       } catch (error) {
@@ -102,6 +103,17 @@ export class CdpClient {
         reject(new CdpError(`${method} could not be sent: ${error instanceof Error ? error.message : String(error)}`))
       }
     })
+  }
+
+  /** Reject pending commands tied to a target session that detached or closed. */
+  failSession(sessionId, reason = '目标已分离') {
+    if (sessionId === undefined) return
+    for (const [id, pending] of this.#pending) {
+      if (pending.sessionId !== sessionId) continue
+      clearTimeout(pending.timer)
+      this.#pending.delete(id)
+      pending.reject(new CdpError(`${pending.method}: ${reason}`))
+    }
   }
 
   /**
@@ -233,17 +245,33 @@ export class CdpClient {
  */
 export async function launchChromium(options) {
   const { spawn } = await import('node:child_process')
-  const { executablePath, args = [], env = {}, timeoutMs = 30000, readEndpoint } = options
+  const { executablePath, args = [], env = {}, timeoutMs = 30000, readEndpoint, virtual = false } = options
+  // Debian's launcher creates a private X authority cookie and disables TCP.
+  // Launch it only for this Chrome process, never for the entire DSH host.
+  const command = virtual ? '/usr/bin/xvfb-run' : executablePath
+  const argv = virtual
+    ? ['--auto-servernum', '--server-args=-screen 0 1920x1080x24', executablePath, ...args]
+    : args
   const previous = readEndpoint?.()
   let child
   try {
-    child = spawn(executablePath, args, {
+    child = spawn(command, argv, {
       env: { ...process.env, ...env },
+      detached: virtual,
       stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
+      windowsHide: !options.headed,
     })
   } catch (error) {
     throw new CdpError(`无法启动浏览器进程 ${executablePath}：${error instanceof Error ? error.message : String(error)}`)
+  }
+  // xvfb-run owns both the display and Chrome. Only signal the isolated
+  // process group created above, and never signal a recycled wrapper PID.
+  const terminate = signal => {
+    if (exited || !child.pid) return
+    try {
+      if (virtual) process.kill(-child.pid, signal)
+      else child.kill(signal)
+    } catch { /* the process already exited */ }
   }
   let log = ''
   let endpoint = ''
@@ -276,14 +304,17 @@ export async function launchChromium(options) {
       endpoint = published
       break
     }
-    await sleep(100)
+    await sleep(Date.now() - started < 1500 ? 25 : 100)
   }
   if (startError !== null) {
-    try { child.kill('SIGKILL') } catch { /* it never started */ }
+    terminate('SIGKILL')
+    if (virtual && startError.code === 'ENOENT') {
+      throw new CdpError('找不到 /usr/bin/xvfb-run。请安装 xvfb 和 xauth，或将 displayMode 改为 headless。')
+    }
     throw new CdpError(`无法启动浏览器进程 ${executablePath}：${startError.message}`)
   }
   if (endpoint === '') {
-    try { child.kill('SIGKILL') } catch { /* ignore */ }
+    terminate('SIGKILL')
     for (let i = 0; i < 20 && !exited; i++) await sleep(50)
     throw new CdpError(`browser did not expose a DevTools endpoint within ${timeoutMs}ms: ${summarize(log)}`)
   }
@@ -291,13 +322,12 @@ export async function launchChromium(options) {
     process: child,
     endpoint,
     log: () => log,
-    stop: async () => {
+    stop: async (graceful = false) => {
+      if (graceful) for (let i = 0; i < 20 && !exited; i++) await sleep(50)
       if (exited) return
-      try { child.kill('SIGTERM') } catch { /* ignore */ }
+      terminate('SIGTERM')
       for (let i = 0; i < 30 && !exited; i++) await sleep(100)
-      if (!exited) {
-        try { child.kill('SIGKILL') } catch { /* ignore */ }
-      }
+      terminate('SIGKILL')
     },
   }
 }

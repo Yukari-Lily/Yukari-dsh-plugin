@@ -2,6 +2,13 @@
 
 按提交时间倒序，只记用户可见的行为变化与结构性改动。版本号随功能提交递增，一段对应一次功能提交。
 
+## 0.9.2（2026-12-21，桌面窗口接管、虚拟屏幕、真实环境与默认启动页）
+
+- 桌面与服务器模式：Linux 支持按需启动虚拟屏幕模式（`Xvfb`）并在侧栏断线后保持工具可用；macOS 与 Linux 桌面默认优先有头窗口；Windows `auto` 默认使用无头模式（无窗口、无任务栏图标、零闪窗，配合完整桌面身份伪装），显式配置 `displayMode: headed` 时仍支持独立窗口接管；有头模式下保持 `minimized`（不再使用会在 `Target.createTarget` 时弹窗且卡死截图的 `SW_HIDE`），新建后台标签补传 `background: true`，后台截图短暂唤醒 `Page.startScreencast` 避免 60s 超时；打开独立窗口自动刷新尺寸撑满窗口，点击「返回侧栏」先清除 `#manual` 再恢复焦点模拟防网页冻结，关闭独立窗口 `×` 自动重开原标签页并切回侧栏；接管期间允许智能体完整协同操控，并加固退出清理（`adopted` 浏览器也发 `Browser.close`，`exit` 钩子兜底回收）。
+- 稳定性与真实环境：修复 `Page.enable timed out`（不默认递归暂停跨站 `iframe`、目标分离立刻中止命令、失败不缓存并去重初始化）；恢复桌面 UA 与 `--disable-blink-features=AutomationControlled`，补齐 Client Hints（`userAgentMetadata`）并对齐跨站 `iframe`（OOPIF）身份；无头模式设置桌面 `screenWidth/screenHeight`；默认保留原生 WebRTC 接口并强制禁用非代理 UDP（可选 `blockWebRtcApi: true`）；默认开启 `persistProfile: true` 保留 Cookie/登录态/缓存；Linux 启用 `--password-store=basic` 并清理残留 `SingletonLock`。
+- 体验与默认值：默认语言兜底改为 `ja-JP` / `ja-JP,ja,en` 并自动跟随连接端 `Accept-Language`（剥离 `;q=`）；面板支持保存和恢复 User-Agent；默认 `viewScale` 为 `2`；Windows 无 Chrome 时兜底探测 Microsoft Edge；交互式启动与侧栏新建标签页默认打开 `https://www.google.com/`（可通过 `startUrl` 修改或留空），智能体 `browser_open` 与 `browser_tabs(new)` 仍保持 `about:blank`；Chrome for Testing 默认下载 Stable 渠道。
+- 标签栏与交互流畅度：按 `#tabOrder` 固定标签顺序（弹窗紧跟父标签右侧），手动关闭或页面自关时切至相邻标签，交互式切换/关闭跳过过期版本校验与多余 `summary()` / 列表查询并复用 `#nativeScale` / `#lastViewSize`；实时通道立即更新标签栏与地址栏（未出帧前仍拦截画布输入）；滚动条注入与弹窗落地校验不再阻塞切页，导航期间不锁死地址栏/后退/刷新；标签栏支持滚轮横滚、中键关闭、悬停显示关闭按钮与标题提示，并补齐 `Ctrl+X` 剪切与切页清草稿。
+
 ## 0.9.1（2026-12-17，回撤恢复、数据保护与面板体验）
 
 - 数据保护：回撤按预览的消息、工作区、文件版本与动作执行，还原前保存救援副本并先写标记再清理；删除目录前核对后代会话与独立工作区；预设切换与回放一致；同名技能分开标记状态与版本，截断预览只读；站点发布中断后清理暂存目录。

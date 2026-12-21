@@ -7,7 +7,7 @@
  */
 import { constants, createWriteStream } from 'node:fs'
 import { access, chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -20,7 +20,7 @@ import {
 
 export { installCommand, libraryEnvironment, missingLibraries, packagesFor }
 
-export const METADATA_URL = 'https://googlechromelabs.github.io/chrome-for-testing/known-good-versions-with-downloads.json'
+export const METADATA_URL = 'https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json'
 const MAX_METADATA_BYTES = 8 * 1024 * 1024
 const CHROME_VERSION = /^\d{1,8}(?:\.\d{1,8}){3}$/u
 const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
@@ -53,27 +53,18 @@ export function compareVersions(a, b) {
   return 0
 }
 
-/**
- * Select the newest build carrying the required archive.
- *
- * The channel entry is only a hint: some metadata revisions name the stable
- * version as a bare string, so every version is ranked explicitly instead of
- * trusting the first match (which used to pick the oldest build).
- * @param metadata - known-good-versions document.
- * @param platform - Chrome archive platform id.
- * @returns `{ version, url, revision }`.
- */
+/** The all-versions feed includes pre-release builds. Only install Stable. */
 export function selectChromeBuild(metadata, platform) {
-  if (!metadata || !Array.isArray(metadata.versions)) throw new Error('Chrome for Testing metadata is malformed')
-  const stable = typeof metadata.channels?.Stable === 'string' ? metadata.channels.Stable : undefined
-  const usable = metadata.versions
-    .filter((entry) => Array.isArray(entry?.downloads?.chrome) && CHROME_VERSION.test(entry.version) && (!stable || entry.version === stable))
-    .filter((entry) => entry.downloads.chrome.some((file) => file.platform === platform && /^https:\/\/storage\.googleapis\.com\//u.test(file.url)))
-  if (usable.length === 0) throw new Error(`Chrome for Testing metadata has no ${platform} download`)
-  usable.sort((a, b) => compareVersions(b.version, a.version))
-  const build = usable[0]
-  const download = build.downloads.chrome.find((file) => file.platform === platform && /^https:\/\/storage\.googleapis\.com\//u.test(file.url))
-  return { version: String(build.version), url: download.url, revision: build.revision }
+  const stable = metadata?.channels?.Stable
+  if (typeof stable?.version !== 'string' || !CHROME_VERSION.test(stable.version) ||
+      !Array.isArray(stable.downloads?.chrome)) {
+    throw new Error('Chrome for Testing Stable metadata is malformed')
+  }
+  const file = stable.downloads.chrome.find(entry =>
+    entry?.platform === platform && typeof entry.url === 'string' &&
+    entry.url.startsWith('https://storage.googleapis.com/chrome-for-testing-public/'))
+  if (!file) throw new Error(`Chrome for Testing Stable has no ${platform} download`)
+  return { version: stable.version, url: file.url, revision: stable.revision }
 }
 
 /** Location of the browser executable inside an extracted official archive. */
@@ -108,8 +99,17 @@ export async function verifyExecutable(executablePath) {
 export async function probeLaunch(executablePath, options = {}) {
   const execute = options.execFile ?? execFileAsync
   const env = { ...process.env, ...(options.env ?? {}) }
+  let profile
   try {
-    const { stdout, stderr } = await execute(executablePath, ['--version'], { timeout: options.timeoutMs ?? 15000, windowsHide: true, env })
+    // On Windows chrome.exe may treat --version as a request to open the
+    // default profile. Probe a disposable blank page in a separate process.
+    if ((options.platform ?? process.platform) === 'win32') {
+      profile = await mkdtemp(path.join(tmpdir(), 'dsh-browser-check-'))
+    }
+    const args = profile
+      ? ['--headless=new', '--no-first-run', '--no-default-browser-check', '--user-data-dir=' + profile, '--dump-dom', 'about:blank']
+      : ['--version']
+    const { stdout, stderr } = await execute(executablePath, args, { timeout: options.timeoutMs ?? 15000, windowsHide: true, env })
     const line = String(stdout || stderr).trim().split('\n').pop() ?? ''
     return { ok: true, detail: line }
   } catch (error) {
@@ -134,6 +134,8 @@ export async function probeLaunch(executablePath, options = {}) {
         ? ''
         : `missing ${missing.length} runtime libraries; install them (or point browser libraryPath at them)`,
     }
+  } finally {
+    if (profile) await rm(profile, { recursive: true, force: true, maxRetries: 4, retryDelay: 80 }).catch(() => {})
   }
 }
 

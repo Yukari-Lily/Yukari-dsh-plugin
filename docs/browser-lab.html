@@ -50,7 +50,7 @@
 </head>
 <body>
 <main id="top">
-  <header><b>YUKARI · 0.9.1</b><span id="size"></span></header>
+  <header><b>YUKARI · 0.9.2</b><span id="size"></span></header>
   <h1>浏览器试用</h1>
   <p>拖宽右栏，看看下面三行字。选中一句复制，再粘贴到输入框。</p>
   <div class="size"><small>12 px</small><span style="--size:12px">微风穿过树梢，水面泛起涟漪。Aa 0123</span></div>
@@ -62,6 +62,11 @@
     <output id="result" aria-live="polite">等待输入</output>
     <div class="scale"><label for="slider">拖动滑块</label><input type="range" value="45" id="slider"><output id="value">45%</output></div>
     <div id="sample"></div>
+  </section>
+  <section>
+    <h2>桌面窗口与隐私</h2>
+    <output id="rtc"></output>
+    <p>在上方输入框写几个字，点「窗口接管」。在桌面窗口续写，再回到 DSH 点「返回侧栏」。检查文字是否完整，顶部尺寸是否恢复。</p>
   </section>
   <section>
     <h2>滚动与标签</h2>
@@ -77,6 +82,8 @@
 </main>
 <script>
   const get = id => document.getElementById(id)
+  get('rtc').textContent = typeof window.RTCPeerConnection === 'function' || typeof window.webkitRTCPeerConnection === 'function'
+    ? '浏览器可创建 WebRTC 连接' : 'WebRTC 连接接口已关闭'
   function measure() {
     get('size').textContent = innerWidth + ' × ' + innerHeight + ' · ' + Number(devicePixelRatio.toFixed(2)) + '×'
   }

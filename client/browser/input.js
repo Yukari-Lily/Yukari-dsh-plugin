@@ -141,8 +141,8 @@ function useCastInput({ stage, screen, input, address, send, version, zoomBy }) 
       return
     }
     if (shortcut && ['=', '+', '-', '0'].includes(key)) return down && zoomBy(key === '0' ? 0 : key === '-' ? -1 : 1)
-    if (shortcut && ['c', 'a', 'z', 'y'].includes(key)) {
-      const action = key === 'c' ? 'copy' : key === 'a' ? 'selectAll' : e.shiftKey || key === 'y' ? 'redo' : 'undo'
+    if (shortcut && ['c', 'x', 'a', 'z', 'y'].includes(key)) {
+      const action = key === 'c' ? 'copy' : key === 'x' ? 'cut' : key === 'a' ? 'selectAll' : e.shiftKey || key === 'y' ? 'redo' : 'undo'
       return down && send(action)
     }
     if (e.altKey && ['ArrowLeft', 'ArrowRight'].includes(e.key)) return down && send(e.key === 'ArrowLeft' ? 'back' : 'forward')

@@ -4,7 +4,7 @@ import { BODY_LIMITS, messageOf } from '../../shared/http.js'
 /** HTTP fallback and the live transport return the same small, explicit reply. */
 export async function dispatch(browser, action) {
   const result = await browser.control(action)
-  if (action.type === 'copy') return { ok: true, selection: result }
+  if (action.type === 'copy' || action.type === 'cut') return { ok: true, selection: result }
   if (action.type === 'hover') return { ok: true, cursor: result?.cursor ?? null }
   if (action.type === 'cursor') return { ok: true, cursor: result ?? null }
   return { ok: true }
@@ -30,6 +30,7 @@ export function registerLive(ctx, path, browser) {
           return
         }
         if (server.clients.size >= 16) return socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n')
+        browser.noteClientLanguage?.(req.headers?.['accept-language'])
         server.handleUpgrade(req, socket, head, ws => connect(ws, browser, peer.signal))
       },
     })
@@ -67,10 +68,12 @@ function connect(ws, browser, lifetime) {
     if (ws.readyState === WebSocket.OPEN) ws.ping()
   }, 20000)
   heartbeat.unref()
+  const offState = browser.onStateChange?.(() => wake?.())
   ws.on('pong', () => { alive = true })
   ws.on('error', terminate)
   ws.once('close', () => {
     clearInterval(heartbeat)
+    offState?.()
     controller.abort()
     wake?.()
     lifetime?.removeEventListener('abort', terminate)
@@ -122,7 +125,7 @@ function connect(ws, browser, lifetime) {
       if (view?.changed) continue
       const { frame, ...state } = view ?? {}
       if (!announced) announce(view ? state : null)
-      if (!view || view.refused) {
+      if (!view || view.refused || view.manual) {
         after = undefined
         await wait(900)
       } else if (frame) {

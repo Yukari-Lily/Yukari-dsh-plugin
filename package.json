@@ -1,6 +1,6 @@
 {
   "name": "yukari-dsh-plugin",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "scripts": {
     "build:client": "node scripts/build-client.mjs",
     "check:client": "node scripts/build-client.mjs --check",

@@ -3,13 +3,16 @@ import { appError } from '../../shared/http.js'
 
 // Only inspect the header, not a multi-megabyte image on every resize check.
 // Chromium encodes JPEG dimensions in the first start-of-frame segment.
-function matchesSurface(data, jpeg, { width, height }) {
+function matchesSurface(data, jpeg, { width, height, tolerance = 0 }) {
+  // Desktop Chromium rounds to whole device-independent pixels before the
+  // screen scale is applied. A fractional monitor can differ by one pixel.
+  const same = (w, h) => Math.abs(w - width) <= tolerance && Math.abs(h - height) <= tolerance
   const header = Buffer.from(data.slice(0, jpeg ? 1368 : 32), 'base64')
-  if (!jpeg) return header.length >= 24 && header.readUInt32BE(16) === width && header.readUInt32BE(20) === height
+  if (!jpeg) return header.length >= 24 && same(header.readUInt32BE(16), header.readUInt32BE(20))
   for (let i = 2; i + 8 < header.length && header[i] === 0xff;) {
     const marker = header[i + 1]
     if (marker >= 0xc0 && marker <= 0xc2) {
-      return header.readUInt16BE(i + 5) === height && header.readUInt16BE(i + 7) === width
+      return same(header.readUInt16BE(i + 7), header.readUInt16BE(i + 5))
     }
     i += 2 + header.readUInt16BE(i + 2)
   }
@@ -73,7 +76,8 @@ export class BrowserView {
   #waiters = new Set()
   #fallback = false
   #version = randomUUID()
-  #beforeResize
+  #beforeResize = new Set()
+  #stillAt = 0
   #thumb
   #mismatches = 0
   #idle
@@ -87,6 +91,10 @@ export class BrowserView {
 
   accepts(page, version) {
     return this.#page === page && this.#version === version
+  }
+
+  watching(page) {
+    return this.#page === page && !!this.#stream
   }
 
   refuse() {
@@ -105,7 +113,11 @@ export class BrowserView {
 
   /** Keep casting, but never pair a pre-resize image with new coordinates. */
   invalidate() {
-    this.#beforeResize = this.#page ? this.#version : undefined
+    if (this.#page) {
+      this.#beforeResize.add(this.#version)
+      if (this.#beforeResize.size > 8) this.#beforeResize.delete(this.#beforeResize.values().next().value)
+    } else this.#beforeResize.clear()
+    this.#stillAt = Date.now() + 180
     this.#mismatches = 0
     this.#thumb = undefined
     this.#timestamp = undefined
@@ -114,9 +126,9 @@ export class BrowserView {
     this.touch()
   }
 
-  /** Non-positional commands remain valid over one resize of this document. */
+  /** A resize burst can outrun the display. Navigation clears every old version. */
   current(version) {
-    return version && version === this.#beforeResize ? this.#version : version
+    return this.#beforeResize.has(version) ? this.#version : version
   }
 
   touch() {
@@ -128,7 +140,7 @@ export class BrowserView {
   async pointer(page, action, view) {
     if (action.type === 'down') {
       this.#thumb = undefined
-      if (edgePress(action) && page.surfaceScale > 1 && page.scrollbarCSS && (!action.button || action.button === 'left')) {
+      if (edgePress(action) && page.surfaceScale !== 1 && page.scrollbarCSS && (!action.button || action.button === 'left')) {
         const layout = await page.send('Page.getLayoutMetrics').catch(() => null)
         if (!this.accepts(page, action.version)) throw appError('Page changed', 'browser-stale', null, 409)
         this.#thumb = layout && rootThumb(layout, pointOf(action, view))
@@ -164,7 +176,7 @@ export class BrowserView {
     this.#idle = setTimeout(() => {
       this.#idle = undefined
       this.#start(page, false)
-    }, 160)
+    }, 500)
     this.#idle.unref()
   }
 
@@ -176,7 +188,7 @@ export class BrowserView {
     this.#lastChange = 0
     this.#changes = 0
     try {
-      const format = jpeg ? { format: 'jpeg', quality: 93 } : { format: 'png' }
+      const format = jpeg ? { format: 'jpeg', quality: 82 } : { format: 'png' }
       await page.send('Page.startScreencast', { ...format, maxWidth: 4096, maxHeight: 4096 })
     } catch {
       if (stream !== this.#stream) return
@@ -243,12 +255,20 @@ export class BrowserView {
   }
 
   async #capture() {
+    const page = this.#page
+    if (!page || page.resizing) return
+    if (page.still) return page.still
     const version = this.version
     const frame = this.#frame
-    try {
-      const { data } = await this.#page.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true })
-      if (this.version === version && this.#frame === frame) this.#publish(data)
-    } catch { /* navigation can interrupt a still */ }
+    // Chrome temporarily changes device metrics to capture a still. Share
+    // one transaction with other viewers and let the next resize await it.
+    page.still = page.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true })
+      .then(({ data }) => {
+        if (this.version === version && this.#frame === frame) this.#publish(data)
+      })
+      .catch(() => { /* navigation can interrupt a still */ })
+      .finally(() => { page.still = undefined })
+    return page.still
   }
 
   async watch(page) {
@@ -277,14 +297,13 @@ export class BrowserView {
           signal.removeEventListener('abort', done)
           resolve()
         }
-        const timer = setTimeout(done, this.#fallback ? 100 : !this.#frame ? 250 : 1000)
+        const timer = setTimeout(done, this.#fallback ? 100 : this.#frame ? 1000 : Math.max(16, this.#stillAt - Date.now()))
         this.#waiters.add(done)
         signal.addEventListener('abort', done, { once: true })
       })
-      // Only request a still if the compositor hasn't delivered a first frame.
-      // Chrome temporarily modifies device metrics while taking a screenshot.
-      // Finish that transaction before advertising a new click/resize target.
-      if (!signal.aborted && this.version === version && (this.#fallback || !this.#frame)) {
+      // A metadata event can also wake this waiter. Do not request a second
+      // capture while the compositor is already encoding the first frame.
+      if (!signal.aborted && this.version === version && (this.#fallback || (!this.#frame && Date.now() >= this.#stillAt))) {
         await this.#capture()
       }
     }
