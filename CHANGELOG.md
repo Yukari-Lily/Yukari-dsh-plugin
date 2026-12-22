@@ -2,6 +2,10 @@
 
 按提交时间倒序，只记用户可见的行为变化与结构性改动。版本号随功能提交递增，一段对应一次功能提交。
 
+## 0.9.4（2026-12-22，持久化会话级 Cookie）
+
+- 持久化模式下（`persistProfile: true` 或指定 `userDataDir`），优雅关闭 Chromium（如插件升级重载、`browser_close`、DSH/容器重启）前通过 `Storage.getCookies` 将会话级 Cookie（如闲鱼/淘宝的 `cookie2`、`_tb_token_` 等无过期时间项）原子写入 `dsh-session-cookies.json`（权限 `0o600`），下次启动加载页面前通过 `Storage.setCookies` 恢复；兼容 `__Host-` 前缀 Cookie；退出登录后下次关闭自动清理已保存文件；临时模式不保存。
+
 ## 0.9.3（2026-12-22，浏览器弹窗死锁与取消恢复、回撤保护及多项稳定性修复）
 
 - 修复新标签页 / `target="_blank"` 弹窗因 `waitForDebuggerOnStart` 顺序死锁导致 15 秒超时（`Emulation.setUserAgentOverride timed out`）：在同一轮管线化下发预文档设置与 `Runtime.runIfWaitingForDebugger`，实测耗时降至约 663 ms 且不泄漏 `HeadlessChrome` 或错位语言。

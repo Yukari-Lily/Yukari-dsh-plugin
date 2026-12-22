@@ -6,7 +6,7 @@
  * half-finished interactions.
  * @module @local/browser-control/browser
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { BrowserView, cursorAt, edgePress, modifiers, pointer, scrollbarStyle, styleScrollbars } from './view.js'
 import { appError } from '../../shared/http.js'
 import { saveFiles } from '../../shared/settings.js'
@@ -29,6 +29,33 @@ import {
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PACKAGE_DIR = path.resolve(HERE, '..')
 const RUNTIME_DIR = path.join(PACKAGE_DIR, 'runtime')
+
+/** File storing session cookies (no expiry) inside a persistent profile directory. */
+const SESSION_COOKIES_FILE = 'dsh-session-cookies.json'
+
+/** Normalize a CDP cookie into a valid session-only CookieParam for Storage.setCookies. */
+function sessionCookieParam(cookie) {
+  if (!cookie || typeof cookie.name !== 'string' || typeof cookie.value !== 'string') return null
+  const hostPrefix = cookie.name.startsWith('__Host-')
+  const hasUrl = typeof cookie.url === 'string' && /^https?:\/\//i.test(cookie.url)
+  const hasDomain = typeof cookie.domain === 'string' && cookie.domain.length > 0
+  if (!hasUrl && !hasDomain) return null
+  const pathValue = typeof cookie.path === 'string' && cookie.path ? cookie.path : '/'
+  const param = { name: cookie.name, value: cookie.value }
+  if (hostPrefix || (hasUrl && !hasDomain)) {
+    param.url = hasUrl ? cookie.url : `https://${cookie.domain.replace(/^\./, '')}/`
+  } else {
+    param.domain = cookie.domain
+    param.path = pathValue
+  }
+  if (cookie.httpOnly === true) param.httpOnly = true
+  if (cookie.secure === true || hostPrefix) param.secure = true
+  if (typeof cookie.sameSite === 'string' && ['Strict', 'Lax', 'None'].includes(cookie.sameSite)) param.sameSite = cookie.sameSite
+  if (typeof cookie.priority === 'string' && ['Low', 'Medium', 'High'].includes(cookie.priority)) param.priority = cookie.priority
+  if (typeof cookie.sourceScheme === 'string' && ['Unset', 'NonSecure', 'Secure'].includes(cookie.sourceScheme)) param.sourceScheme = cookie.sourceScheme
+  if (cookie.partitionKey !== undefined && cookie.partitionKey !== null) param.partitionKey = cookie.partitionKey
+  return param
+}
 
 /** Default start and new-tab URL for interactive browser sessions. */
 const DEFAULT_START_URL = 'https://www.google.com/'
@@ -893,6 +920,7 @@ export class BrowserManager {
     this.#client = client
     this.#mode = mode
     this.#registerExitCleanup()
+    if (this.persistentProfile) await this.#restoreSessionCookies(client, userDataDir)
     await this.#track(client)
     if (startMinimized) {
       // Create a real window without briefly redirecting the user's keyboard
@@ -2117,6 +2145,9 @@ export class BrowserManager {
     // browsers on Windows without /proc also exit cleanly) and let xvfb-run
     // dispose its own display. A failed CDP command must not block shutdown.
     if (graceful) {
+      if (this.persistentProfile && this.#profileDir) {
+        await this.#saveSessionCookies(client, this.#profileDir)
+      }
       let timer
       try {
         await Promise.race([client.send('Browser.close'), new Promise(resolve => { timer = setTimeout(resolve, 1000) })])
@@ -2126,5 +2157,55 @@ export class BrowserManager {
     try { client?.close() } catch { /* already gone */ }
     try { await process?.stop(graceful) } catch { /* already gone */ }
     this.#clearTemporaryDirectories()
+  }
+
+  /** Persist session-only cookies (no expiry) so logins survive upgrades and restarts. */
+  async #saveSessionCookies(client, userDataDir) {
+    let timer
+    try {
+      const result = await Promise.race([
+        client.send('Storage.getCookies'),
+        new Promise(resolve => { timer = setTimeout(() => resolve(undefined), 1000) }),
+      ])
+      if (!Array.isArray(result?.cookies)) return
+      const cookies = result.cookies
+        .filter(cookie => cookie && (cookie.session === true || !Number.isFinite(cookie.expires) || cookie.expires <= 0))
+        .map(sessionCookieParam)
+        .filter(Boolean)
+      const target = path.join(userDataDir, SESSION_COOKIES_FILE)
+      if (!cookies.length) {
+        rmSync(target, { force: true })
+        return
+      }
+      mkdirSync(userDataDir, { recursive: true, mode: 0o700 })
+      const temp = `${target}.${process.pid}.${randomUUID()}.tmp`
+      try {
+        writeFileSync(temp, JSON.stringify({ version: 1, savedAt: Date.now(), cookies }), { mode: 0o600 })
+        renameSync(temp, target)
+      } finally {
+        try { rmSync(temp, { force: true }) } catch { /* already renamed or absent */ }
+      }
+    } catch { /* never block shutdown on cookie snapshot failure */ }
+    finally { clearTimeout(timer) }
+  }
+
+  /** Restore previously saved session-only cookies before pages load. */
+  async #restoreSessionCookies(client, userDataDir) {
+    const target = path.join(userDataDir, SESSION_COOKIES_FILE)
+    let raw
+    try { raw = readFileSync(target, 'utf8') } catch { return }
+    let parsed
+    try { parsed = JSON.parse(raw) } catch { return }
+    if (!Array.isArray(parsed?.cookies) || !parsed.cookies.length) return
+    const cookies = parsed.cookies.map(sessionCookieParam).filter(Boolean)
+    if (!cookies.length) return
+    try {
+      await client.send('Storage.setCookies', { cookies }, undefined, 5000)
+    } catch {
+      // One rejected cookie (e.g. strict host/partition rule) must not drop the rest.
+      for (const cookie of cookies) {
+        await client.send('Storage.setCookies', { cookies: [cookie] }, undefined, 2000).catch(() => {})
+      }
+    }
   }
 }

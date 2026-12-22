@@ -582,7 +582,15 @@ test('viewer disconnect releases the stream while the agent keeps working on the
 })
 
 test('an explicitly retained profile keeps local site data across a clean stop', real, async t => {
-  const server = createServer((_req, res) => res.end('<title>storage</title>'))
+  const server = createServer((req, res) => {
+    if (req.url === '/login') {
+      res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': ['cookie2=sess-kept; Path=/; HttpOnly; SameSite=Lax', '_tb_token_=tok-kept; Path=/'] })
+      res.end('<title>logged in</title>')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end(req.headers.cookie || '')
+  })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const userDataDir = await mkdtemp(path.join(tmpdir(), 'retained-profile-'))
@@ -598,12 +606,15 @@ test('an explicitly retained profile keeps local site data across a clean stop',
     await rm(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   })
   const url = 'http://127.0.0.1:' + server.address().port
-  await browser.open(url)
+  await browser.open(url + '/login')
   await browser.evaluate('localStorage.setItem("fixture", "kept")')
   await browser.close()
   assert.equal(browser.running, false)
-  await browser.open(url)
+  await browser.open(url + '/check')
   assert.equal(await browser.evaluate('localStorage.getItem("fixture")'), 'kept')
+  const cookieHeader = await browser.evaluate('document.body.innerText')
+  assert.match(cookieHeader, /cookie2=sess-kept/)
+  assert.match(cookieHeader, /_tb_token_=tok-kept/)
 })
 
 test('target=_blank popups open fast without 15s deadlock or leaking HeadlessChrome', real, async t => {

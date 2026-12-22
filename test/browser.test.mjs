@@ -1231,3 +1231,58 @@ test('cancelling a running tool keeps the browser handle, reconnects to the same
   assert.equal(stopped, 1)
   assert.equal(manager.hasProcess, false)
 })
+
+test('persistent profile saves and clears session cookies on graceful close while temporary profile skips them', async t => {
+  const dir = await temporary(t)
+  const profile = path.join(dir, 'profile')
+  const cookieFile = path.join(profile, 'dsh-session-cookies.json')
+  let cookies = [
+    { name: 'cookie2', value: 's1', domain: '.goofish.com', path: '/', expires: -1, session: true, httpOnly: true, secure: true, sameSite: 'None' },
+    { name: '__Host-id', value: 'h1', domain: 'example.com', path: '/', expires: -1, session: true, secure: true },
+    { name: 'unb', value: 'perm', domain: '.goofish.com', path: '/', expires: 1900000000, session: false },
+  ]
+  const restored = []
+  const executable = path.join(dir, 'chrome')
+  await writeFile(executable, '#!/bin/sh\nexit 0\n')
+  await chmod(executable, 0o755)
+  const make = (userDataDir) => new BrowserManager({
+    executablePath: executable,
+    userDataDir,
+    homeDir: path.join(dir, 'home'),
+    screenshotDir: path.join(dir, 'shots'),
+    settleMs: 0,
+  }, { ensureReady: async () => executable, environment: async () => ({}) }, {
+    launch: async options => ({ options, endpoint: 'ws://127.0.0.1:9124/devtools/browser/ck', stop: async () => {} }),
+    connect: async () => {
+      const client = fakeCdpClient([])
+      const send = client.send.bind(client)
+      client.send = async (method, params = {}) => {
+        if (method === 'Storage.getCookies') return { cookies }
+        if (method === 'Storage.setCookies') { restored.push(...params.cookies); return {} }
+        return send(method, params)
+      }
+      return client
+    },
+  })
+
+  const first = make(profile)
+  await first.tabs('list')
+  await first.close()
+  assert.equal(existsSync(cookieFile), true)
+
+  const second = make(profile)
+  await second.tabs('list')
+  assert.deepEqual(restored.map(c => c.name), ['cookie2', '__Host-id'])
+  assert.equal(restored.find(c => c.name === '__Host-id').url, 'https://example.com/')
+  assert.equal(restored.find(c => c.name === '__Host-id').domain, undefined)
+  // Logging out clears session cookies -> file is removed on next close.
+  cookies = [{ name: 'unb', value: 'perm', domain: '.goofish.com', path: '/', expires: 1900000000, session: false }]
+  await second.close()
+  assert.equal(existsSync(cookieFile), false)
+
+  const temp = make(undefined)
+  t.after(() => temp.dispose())
+  await temp.tabs('list')
+  await temp.close()
+  assert.equal(existsSync(cookieFile), false)
+})
