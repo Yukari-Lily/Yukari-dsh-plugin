@@ -1,7 +1,7 @@
 /**
  * 发布根的静态应答：默认本地部署没有别的静态服务器，宿主自己提供发布根，
  * 发出来的链接才点得开。这里用真实临时目录走一遍处理器，覆盖目录跳转、
- * 类型、越界与隐藏文件，以及面板改路径之后路由是否跟着走。
+ * 类型、越界与隐藏文件、只读 WebDAV，以及面板改路径之后路由是否跟着走。
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -67,9 +67,9 @@ async function mount(t) {
     assert.equal(typeof route?.handler, 'function', 'the publish root route is registered')
     return route
   }
-  const call = async (target, method = 'GET') => {
+  const call = async (target, method = 'GET', headers = {}) => {
     const res = response()
-    await siteRoute().handler({ url: target, method, headers: {} }, res)
+    await siteRoute().handler({ url: target, method, headers }, res)
     return res
   }
   /** 走真实的 settings 接口换路径，返回新注册的路径。 */
@@ -133,9 +133,157 @@ test('serve: missing paths, the mount root and other methods are refused', async
   assert.equal((await call('/p/')).statusCode, 404)
   assert.equal((await call('/p/nope/')).statusCode, 404)
   assert.equal((await call('/p/demo/nope.html')).statusCode, 404)
+  assert.equal((await call('/p/demo/all-images/', 'PROPFIND', { depth: '0' })).statusCode, 404)
   const post = await call('/p/demo/', 'POST')
   assert.equal(post.statusCode, 405)
-  assert.equal(post.headers.allow, 'GET, HEAD')
+  assert.equal(post.headers.allow, 'OPTIONS, GET, HEAD, PROPFIND')
+})
+
+test('serve: OPTIONS advertises read-only WebDAV', async (t) => {
+  const { call } = await mount(t)
+  const res = await call('/p/demo/', 'OPTIONS')
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.headers.dav, '1')
+  assert.equal(res.headers.allow, 'OPTIONS, GET, HEAD, PROPFIND')
+  assert.equal(res.headers['ms-author-via'], 'DAV')
+  assert.equal(res.text(), '')
+})
+
+test('serve: write methods remain refused', async (t) => {
+  const { call } = await mount(t)
+  for (const method of ['PUT', 'DELETE', 'MKCOL', 'MOVE', 'COPY', 'PROPPATCH', 'LOCK', 'UNLOCK']) {
+    const res = await call('/p/demo/', method, { depth: '1' })
+    assert.equal(res.statusCode, 405, method)
+    assert.equal(res.headers.allow, 'OPTIONS, GET, HEAD, PROPFIND', method)
+  }
+})
+
+test('serve: PROPFIND depth 0 describes one collection without listing children', async (t) => {
+  const { call } = await mount(t)
+  const res = await call('/p/demo/', 'PROPFIND', { depth: '0' })
+  assert.equal(res.statusCode, 207)
+  assert.equal(res.headers['content-type'], 'application/xml; charset=utf-8')
+  const xml = res.text()
+  assert.match(xml, /<D:href>\/p\/demo\/<\/D:href>/)
+  assert.match(xml, /<D:collection\/>/)
+  assert.equal((xml.match(/<D:response>/g) ?? []).length, 1)
+  assert.doesNotMatch(xml, /index\.html/)
+  assert.equal((await call('/p/demo/', 'PROPFIND', { depth: '2' })).statusCode, 400)
+})
+
+test('serve: PROPFIND describes files with size, type and etag', async (t) => {
+  const { call } = await mount(t)
+  const res = await call('/p/demo/index.html', 'PROPFIND', { depth: '0' })
+  assert.equal(res.statusCode, 207)
+  const xml = res.text()
+  assert.match(xml, /<D:href>\/p\/demo\/index\.html<\/D:href>/)
+  assert.match(xml, new RegExp(`<D:getcontentlength>${Buffer.byteLength('<h1>demo</h1>')}</D:getcontentlength>`))
+  assert.match(xml, /<D:getcontenttype>text\/html; charset=utf-8<\/D:getcontenttype>/)
+  assert.match(xml, /<D:getetag>/)
+  assert.doesNotMatch(xml, /<D:collection\/>/)
+})
+
+test('serve: PROPFIND depth 1 lists served files and hides protected names', async (t) => {
+  const { call, root } = await mount(t)
+  await symlink(path.dirname(root), path.join(root, 'demo', 'leak'), process.platform === 'win32' ? 'junction' : 'dir')
+  const res = await call('/p/demo/', 'PROPFIND', { depth: '1' })
+  assert.equal(res.statusCode, 207)
+  const xml = res.text()
+  assert.equal((xml.match(/<D:response>/g) ?? []).length, 4, 'self plus three servable files')
+  for (const name of ['index.html', 'app.js', 'blob.bin']) {
+    assert.match(xml, new RegExp(`<D:href>/p/demo/${name.replaceAll('.', '\\.')}</D:href>`), name)
+  }
+  assert.doesNotMatch(xml, /\.env/)
+  assert.doesNotMatch(xml, /leak/)
+})
+
+test('serve: PROPFIND without a trailing slash still names the collection', async (t) => {
+  const { call } = await mount(t)
+  const res = await call('/p/demo', 'PROPFIND', { depth: '0' })
+  assert.equal(res.statusCode, 207)
+  assert.match(res.text(), /<D:href>\/p\/demo\/<\/D:href>/)
+})
+
+test('serve: PROPFIND depth infinity walks directories and encodes names in hrefs', async (t) => {
+  const { call, root } = await mount(t)
+  await mkdir(path.join(root, 'demo', '子目录'), { recursive: true })
+  await writeFile(path.join(root, 'demo', '子目录', '图 1.jpg'), 'jpg')
+  const res = await call('/p/demo/', 'PROPFIND')
+  assert.equal(res.statusCode, 207)
+  const xml = res.text()
+  assert.match(xml, /<D:href>\/p\/demo\/%E5%AD%90%E7%9B%AE%E5%BD%95\/<\/D:href>/)
+  assert.match(xml, /<D:href>\/p\/demo\/%E5%AD%90%E7%9B%AE%E5%BD%95\/%E5%9B%BE%201\.jpg<\/D:href>/)
+  assert.match(xml, /<D:getcontenttype>image\/jpeg<\/D:getcontenttype>/)
+})
+
+test('serve: all-images exposes album images as one flat folder gallery', async (t) => {
+  const { call, root } = await mount(t)
+  await mkdir(path.join(root, 'demo', 'images', 'a'), { recursive: true })
+  await writeFile(path.join(root, 'demo', 'images', 'a', 'second.jpg'), 'second')
+  await writeFile(path.join(root, 'demo', 'images', 'a', 'first.png'), 'first')
+  await writeFile(path.join(root, '..', 'outside.jpg'), 'outside')
+  await writeFile(path.join(root, 'demo', 'albums.json'), JSON.stringify([
+    { character: 'A', images: ['images/a/second.jpg', '../outside.jpg'] },
+    { character: 'B', images: ['images/a/first.png', 'images/a/missing.jpg', 'app.js'] },
+  ]))
+
+  const listing = await call('/p/demo/all-images/', 'PROPFIND', { depth: '1' })
+  assert.equal(listing.statusCode, 207)
+  const xml = listing.text()
+  assert.equal((xml.match(/<D:response>/g) ?? []).length, 3, 'self plus the two existing images')
+  assert.match(xml, /<D:href>\/p\/demo\/all-images\/<\/D:href>/)
+  assert.match(xml, /<D:href>\/p\/demo\/all-images\/0001\.jpg<\/D:href>/)
+  assert.match(xml, /<D:href>\/p\/demo\/all-images\/0002\.png<\/D:href>/)
+  assert.doesNotMatch(xml, /index\.html|app\.js|second\.jpg|first\.png|outside\.jpg|missing\.jpg/)
+  assert.match(xml, /<D:getcontenttype>image\/jpeg<\/D:getcontenttype>/)
+
+  assert.equal((await call('/p/demo/all-images/0001.jpg')).text(), 'second')
+  assert.equal((await call('/p/demo/all-images/0002.png')).text(), 'first')
+  assert.equal((await call('/p/demo/all-images/0003.jpg')).statusCode, 404)
+  assert.equal((await call('/p/demo/all-images/')).statusCode, 404)
+  const redirect = await call('/p/demo/all-images')
+  assert.equal(redirect.statusCode, 301)
+  assert.equal(redirect.headers.location, '/p/demo/all-images/')
+  const shallow = await call('/p/demo/all-images/', 'PROPFIND', { depth: '0' })
+  assert.equal((shallow.text().match(/<D:response>/g) ?? []).length, 1)
+  assert.match(shallow.text(), /<D:collection\/>/)
+  const options = await call('/p/demo/all-images/', 'OPTIONS')
+  assert.equal(options.statusCode, 200)
+  assert.equal(options.headers.dav, '1')
+})
+
+test('serve: all-images merges photos from every gallery site', async (t) => {
+  const { call, root } = await mount(t)
+  await mkdir(path.join(root, 'demo', 'images', 'a'), { recursive: true })
+  await writeFile(path.join(root, 'demo', 'images', 'a', 'one.jpg'), 'one')
+  await writeFile(path.join(root, 'demo', 'albums.json'), JSON.stringify([
+    { images: ['images/a/one.jpg'] },
+  ]))
+
+  await mkdir(path.join(root, 'other', 'orig'), { recursive: true })
+  await writeFile(path.join(root, 'other', 'orig', 'p1.jpg'), 'three')
+  await writeFile(path.join(root, 'other', 'orig', 'p2.jpg'), 'two')
+  await writeFile(path.join(root, 'other', 'data.js'), `window.ALBUM=${JSON.stringify([
+    { n: 1, kind: 'p', id: 'p1' },
+    { n: 2, kind: 'v', id: 'v1', src: 'video/v1.mp4' },
+    { n: 3, kind: 'p', id: 'p2' },
+  ])};\n`)
+
+  await mkdir(path.join(root, 'plain'), { recursive: true })
+  await writeFile(path.join(root, 'plain', 'index.html'), 'plain')
+  assert.equal((await call('/p/plain/all-images/', 'PROPFIND', { depth: '0' })).statusCode, 404)
+
+  const res = await call('/p/demo/all-images/', 'PROPFIND', { depth: '1' })
+  assert.equal(res.statusCode, 207)
+  const xml = res.text()
+  assert.equal((xml.match(/<D:response>/g) ?? []).length, 4, 'self plus three photos')
+  assert.match(xml, /<D:href>\/p\/demo\/all-images\/0001\.jpg<\/D:href>/)
+  assert.match(xml, /<D:href>\/p\/demo\/all-images\/0002\.jpg<\/D:href>/)
+  assert.match(xml, /<D:href>\/p\/demo\/all-images\/0003\.jpg<\/D:href>/)
+
+  assert.equal((await call('/p/demo/all-images/0001.jpg')).text(), 'one')
+  assert.equal((await call('/p/demo/all-images/0002.jpg')).text(), 'three')
+  assert.equal((await call('/p/demo/all-images/0003.jpg')).text(), 'two')
 })
 
 test('serve: traversal cannot leave the publish root', async (t) => {
@@ -166,4 +314,6 @@ test('serve: a path change moves the publish root and drops the old prefix', asy
   const redirect = await call('/sites/demo')
   assert.equal(redirect.statusCode, 301)
   assert.equal(redirect.headers.location, '/sites/demo/', 'the redirect keeps the configured prefix')
+  const propfind = await call('/sites/demo/', 'PROPFIND', { depth: '0' })
+  assert.match(propfind.text(), /<D:href>\/sites\/demo\/<\/D:href>/, 'WebDAV hrefs follow the configured prefix')
 })

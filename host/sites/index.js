@@ -3,6 +3,7 @@
  * directory served under the configured path, keeps one manifest per site, and
  * regenerates the index page. The Host half also answers the panel's small JSON
  * API and registers the `publish_site` / `delete_site` / `list_sites` tools.
+ * Published sites also answer read-only WebDAV methods for mounting and browsing.
  * @module @local/publish-sites
  */
 import { markMounted } from '../shared/mounted.js'

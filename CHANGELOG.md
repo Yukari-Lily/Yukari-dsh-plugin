@@ -2,6 +2,16 @@
 
 按提交时间倒序，只记用户可见的行为变化与结构性改动。版本号随功能提交递增，一段对应一次功能提交。
 
+## 0.9.5（2026-12-22，站点只读 WebDAV）
+
+### 新增
+- 站点：发布根下的静态站点支持只读 WebDAV（`OPTIONS`、`PROPFIND`、`GET`/`HEAD`），目录和文件可通过
+  WebDAV 客户端挂载浏览；`PUT`、`DELETE`、`LOCK` 等写方法仍返回 405。隐藏文件、发布排除项和越界
+  符号链接不出现在列表中。
+- 站点：`<站点路径>/all-images/` 只读虚拟目录汇总发布根下所有带相册索引的站点图片（`albums.json` 或
+  `data.js` 的 `window.ALBUM` 照片项），按站点与相册顺序编号平铺（如 `0001.jpg`）；视频条目、索引缺失、
+  越界或非图片条目不会进入图片相册。
+
 ## 0.9.4（2026-12-22，持久化会话级 Cookie）
 
 - 持久化模式下（`persistProfile: true` 或指定 `userDataDir`），优雅关闭 Chromium（如插件升级重载、`browser_close`、DSH/容器重启）前通过 `Storage.getCookies` 将会话级 Cookie（如闲鱼/淘宝的 `cookie2`、`_tb_token_` 等无过期时间项）原子写入 `dsh-session-cookies.json`（权限 `0o600`），下次启动加载页面前通过 `Storage.setCookies` 恢复；兼容 `__Host-` 前缀 Cookie；退出登录后下次关闭自动清理已保存文件；临时模式不保存。
