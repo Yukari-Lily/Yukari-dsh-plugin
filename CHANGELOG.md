@@ -2,6 +2,14 @@
 
 按提交时间倒序，只记用户可见的行为变化与结构性改动。版本号随功能提交递增，一段对应一次功能提交。
 
+## 0.9.3（2026-12-22，浏览器弹窗死锁与取消恢复、回撤保护及多项稳定性修复）
+
+- 修复新标签页 / `target="_blank"` 弹窗因 `waitForDebuggerOnStart` 顺序死锁导致 15 秒超时（`Emulation.setUserAgentOverride timed out`）：在同一轮管线化下发预文档设置与 `Runtime.runIfWaitingForDebugger`，实测耗时降至约 663 ms 且不泄漏 `HeadlessChrome` 或错位语言。
+- 修复取消智能体工具后丢弃存活的 Chrome 进程句柄与当前标签：断线重连后优先恢复原标签而非新开空白页，取消后调用 `browser_close` 仍能正确回收进程。
+- 回撤补齐工具执行后文件版本（`postHash`）校验与连续性检查，检测到人工/外部修改时默认跳过并标注「工具执行后已被修改」；`signatureOf()` 纳入目标之后的新增人类消息，避免另一窗口的新回合在取消前被旧预览覆盖。
+- 约束保存接口缺少或非字符串 `text` 时直接返回 `400 rules-invalid`，不再清空现有文件；技能包 `revision` 纳入附件递归摘要，附件变更后旧操作触发 `409 skill-stale`；GitHub 关闭签名后即使本地公钥已移除也继续展示远端注销失败警告。
+- 更新 `README.md` 与 `docs/acceptance-0.9.2.md`，使其与当前默认行为（WebRTC、持久化、Windows 默认无头、`viewScale: 2`、无头关末页不退出）一致。
+
 ## 0.9.2（2026-12-21，桌面窗口接管、虚拟屏幕、真实环境与默认启动页）
 
 - 桌面与服务器模式：Linux 支持按需启动虚拟屏幕模式（`Xvfb`）并在侧栏断线后保持工具可用；macOS 与 Linux 桌面默认优先有头窗口；Windows `auto` 默认使用无头模式（无窗口、无任务栏图标、零闪窗，配合完整桌面身份伪装），显式配置 `displayMode: headed` 时仍支持独立窗口接管；有头模式下保持 `minimized`（不再使用会在 `Target.createTarget` 时弹窗且卡死截图的 `SW_HIDE`），新建后台标签补传 `background: true`，后台截图短暂唤醒 `Page.startScreencast` 避免 60s 超时；打开独立窗口自动刷新尺寸撑满窗口，点击「返回侧栏」先清除 `#manual` 再恢复焦点模拟防网页冻结，关闭独立窗口 `×` 自动重开原标签页并切回侧栏；接管期间允许智能体完整协同操控，并加固退出清理（`adopted` 浏览器也发 `Browser.close`，`exit` 钩子兜底回收）。

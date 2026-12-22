@@ -455,6 +455,8 @@ export class BrowserManager {
   #manual
   #tabUrls = new Map()
   #tabOrder = []
+  #closingTargets = new Map()
+  #resumeActive
   #nativeScale
   #lastViewSize
   #recentClosed = []
@@ -619,6 +621,11 @@ export class BrowserManager {
     return this.#process !== undefined && this.#client?.open === true
   }
 
+  /** Whether this manager still owns or tracks a browser process handle (even if its CDP socket dropped). */
+  get hasProcess() {
+    return this.#process !== undefined
+  }
+
   /** Subscribe to lifecycle changes (start, stop, handoff, resume) so live viewers wake immediately. */
   onStateChange(listener) {
     this.#stateListeners.add(listener)
@@ -753,6 +760,28 @@ export class BrowserManager {
     this.#pages.clear()
     this.#viewTargets = undefined
     this.#activate(undefined)
+    // If the control socket closed (e.g. a cancelled tool call) while the
+    // browser process stayed alive, reconnect to it before launching another.
+    if (this.#process !== undefined) {
+      const targetEndpoint = this.#process.endpoint
+      if (targetEndpoint) {
+        try {
+          const client = await this.#connectClient(targetEndpoint, ADOPT_TIMEOUT_MS)
+          this.#client = client
+          await this.#track(client)
+          this.#notifyState()
+          return client
+        } catch {
+          // Process exited or became unreachable; clear stale state and relaunch.
+        }
+      }
+      this.#process = undefined
+      this.#mode = undefined
+      this.#tabUrls.clear()
+      this.#tabOrder = []
+      this.#closingTargets.clear()
+      this.#nativeScale = this.#lastViewSize = this.#resumeActive = undefined
+    }
     // A browser started earlier can outlive its DevTools socket. Reconnecting to
     // it keeps the profile and its tabs; spawning a second one on the same
     // profile would abort on Chrome's ProcessSingleton lock instead.
@@ -958,6 +987,7 @@ export class BrowserManager {
         if (destroyed) client.failSession?.(destroyed.sessionId, '标签页已关闭')
         const lastUrl = this.#tabUrls.get(params.targetId)
         this.#tabUrls.delete(params.targetId)
+        this.#closingTargets.delete(params.targetId)
         const orderIndex = this.#tabOrder.indexOf(params.targetId)
         const neighbor = orderIndex >= 0 ? (this.#tabOrder[orderIndex + 1] ?? this.#tabOrder[orderIndex - 1]) : undefined
         this.#tabOrder = this.#tabOrder.filter(id => id !== params.targetId)
@@ -1042,15 +1072,23 @@ export class BrowserManager {
     if (!this.#process?.adopted) await client.send('Browser.close')
   }
 
-  /** Forget one dead connection, but only if it is still the current one. */
+  /** Forget one dead connection without losing a still-alive browser process handle. */
   #drop(client) {
     if (this.#client !== client) return
     this.#client = undefined
-    this.#process = undefined
-    this.#sessions = this.#versionInfo = this.#manual = this.#mode = undefined
-    this.#tabUrls.clear()
-    this.#tabOrder = []
-    this.#nativeScale = this.#lastViewSize = undefined
+    this.#sessions = this.#versionInfo = this.#manual = undefined
+    const pid = this.#process?.process?.pid
+    const alive = this.#process !== undefined && (!pid || isAlive(pid))
+    if (alive) {
+      if (this.#active !== undefined) this.#resumeActive = this.#active
+    } else {
+      this.#process = undefined
+      this.#mode = undefined
+      this.#tabUrls.clear()
+      this.#tabOrder = []
+      this.#closingTargets.clear()
+      this.#nativeScale = this.#lastViewSize = this.#resumeActive = undefined
+    }
     this.#recentClosed = []
     this.#pages.clear()
     this.#activate(undefined)
@@ -1246,16 +1284,27 @@ export class BrowserManager {
     const client = await this.#connect()
     if (this.#active !== undefined && this.#pages.has(this.#active)) return this.#pages.get(this.#active)
     const { targetInfos } = await client.send('Target.getTargets')
-    for (const info of targetInfos) {
+    const pages = this.#orderPages(targetInfos)
+    if (this.#resumeActive !== undefined) {
+      const resumeId = this.#resumeActive
+      this.#resumeActive = undefined
+      const match = pages.find((info) => info.targetId === resumeId)
+      if (match) {
+        const page = await this.#attach(match.targetId)
+        this.#activate(match.targetId)
+        return page
+      }
+    }
+    for (const info of pages) {
       if (this.#pages.has(info.targetId)) {
         this.#activate(info.targetId)
         return this.#pages.get(info.targetId)
       }
     }
-    const blank = targetInfos.find((info) => info.type === 'page' && info.url === 'about:blank')
-    if (!blank) return this.#newTab()
-    const page = await this.#attach(blank.targetId)
-    this.#activate(blank.targetId)
+    const existing = pages[0]
+    if (!existing) return this.#newTab()
+    const page = await this.#attach(existing.targetId)
+    this.#activate(existing.targetId)
     return page
   }
 
@@ -1714,7 +1763,11 @@ export class BrowserManager {
 
   /** Keep page targets in stable tab-strip order instead of CDP's volatile iteration order. */
   #orderPages(targetInfos) {
-    const pages = targetInfos.filter((info) => info.type === 'page')
+    const now = Date.now()
+    for (const [id, until] of this.#closingTargets) {
+      if (until <= now) this.#closingTargets.delete(id)
+    }
+    const pages = targetInfos.filter((info) => info.type === 'page' && !this.#closingTargets.has(info.targetId))
     const alive = new Set(pages.map((info) => info.targetId))
     this.#tabOrder = this.#tabOrder.filter((id) => alive.has(id))
     for (const info of pages) {
@@ -1983,6 +2036,7 @@ export class BrowserManager {
       const wasActive = this.#active === target.targetId
       const nextTargetId = wasActive ? (pages[position + 1]?.targetId ?? pages[position - 1]?.targetId) : undefined
       await client.send('Target.closeTarget', { targetId: target.targetId })
+      this.#closingTargets.set(target.targetId, Date.now() + 5000)
       this.#tabOrder = this.#tabOrder.filter(id => id !== target.targetId)
       this.#tabUrls.delete(target.targetId)
       this.#viewTargets = undefined
@@ -2036,19 +2090,29 @@ export class BrowserManager {
 
   /** Drop every handle tied to the current process, inside the call queue. */
   async #stop() {
-    const client = this.#client
+    let client = this.#client
     const process = this.#process
-    const graceful = client?.open && process &&
-      (process.adopted || this.#mode === 'virtual' || this.persistentProfile)
+    const wantsGraceful = Boolean(process && (process.adopted || this.#mode === 'virtual' || this.persistentProfile))
     this.#client = undefined
     this.#process = undefined
     this.#sessions = this.#versionInfo = this.#manual = this.#mode = undefined
     this.#tabUrls.clear()
     this.#tabOrder = []
-    this.#nativeScale = this.#lastViewSize = undefined
+    this.#closingTargets.clear()
+    this.#nativeScale = this.#lastViewSize = this.#resumeActive = undefined
     this.#recentClosed = []
     this.#pages.clear()
     this.#activate(undefined)
+    // If a cancelled tool closed the socket while Chrome is still alive, briefly
+    // reconnect so Browser.close can flush cookies/profile before stopping.
+    if (wantsGraceful && !client?.open && process?.endpoint) {
+      try {
+        client = await this.#connectClient(process.endpoint, 1000)
+      } catch {
+        client = undefined
+      }
+    }
+    const graceful = Boolean(client?.open && wantsGraceful)
     // Give Chrome a chance to flush saved site data (and ensure adopted
     // browsers on Windows without /proc also exit cleanly) and let xvfb-run
     // dispose its own display. A failed CDP command must not block shutdown.

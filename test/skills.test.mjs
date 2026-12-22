@@ -410,3 +410,16 @@ test('a truncated body and a stale revision cannot replace another edit', async 
     assert.equal(await readFile(file, 'utf8'), huge)
   })
 })
+
+test('modifying a bundle attachment changes revision and blocks stale delete', async () => {
+  await withHome(async home => {
+    const archive = zipBuffer([
+      { name: 'pkg/SKILL.md', data: SKILL('pkg', 'With attachment.') },
+      { name: 'pkg/references/note.md', data: 'old note\n' },
+    ])
+    const { item } = await installUpload({ bytes: archive, filename: 'pkg.zip' })
+    await writeFile(path.join(home, 'skills', 'pkg', 'references', 'note.md'), 'updated attachment content!\n')
+    await assert.rejects(removeSkill('pkg', 'bundle', item), { appCode: 'skill-stale' })
+    assert.equal((await readSkill('pkg', 'bundle')).item.revision === item.revision, false)
+  })
+})

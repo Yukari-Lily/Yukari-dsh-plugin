@@ -230,7 +230,7 @@ function liveBrowser(t, displayMode = 'headless', dependencies, extraConfig = {}
   const browser = new BrowserManager({
     displayMode,
     executablePath: process.env.YUKARI_TEST_CHROME, viewportWidth: 1280, viewportHeight: 900,
-    startTimeoutMs: 30000, navigationTimeoutMs: 5000, allowLocalUrls: true, settleMs: 0,
+    startTimeoutMs: 30000, navigationTimeoutMs: 5000, allowLocalUrls: true, settleMs: 0, startUrl: '',
     ...extraConfig,
   }, undefined, dependencies)
   t.after(() => browser.dispose())
@@ -604,4 +604,32 @@ test('an explicitly retained profile keeps local site data across a clean stop',
   assert.equal(browser.running, false)
   await browser.open(url)
   assert.equal(await browser.evaluate('localStorage.getItem("fixture")'), 'kept')
+})
+
+test('target=_blank popups open fast without 15s deadlock or leaking HeadlessChrome', real, async t => {
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    if (req.url === '/child') {
+      res.end('<title>Child</title><script>window.info={ua:navigator.userAgent,langs:[...navigator.languages],wd:navigator.webdriver,rtc:typeof RTCPeerConnection}</script>child')
+    } else {
+      res.end('<title>Parent</title><a id=lnk href="/child" target="_blank">open</a>')
+    }
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const { browser, read } = liveBrowser(t, 'headless', undefined, { acceptLanguage: 'ja-JP,ja;q=0.9,en;q=0.8' })
+  t.after(() => server.close())
+  await browser.open('http://127.0.0.1:' + server.address().port)
+  const first = await read()
+  const t0 = Date.now()
+  await browser.click({ selector: '#lnk' })
+  const elapsed = Date.now() - t0
+  assert.ok(elapsed < 5000, `target=_blank click took ${elapsed} ms`)
+  const popup = await read(undefined, v => v.active !== first.active)
+  assert.equal(popup.tabs.length, 2)
+  const info = await browser.evaluate('window.info')
+  assert.doesNotMatch(info.ua, /Headless/i)
+  assert.deepEqual(info.langs, ['ja-JP', 'ja', 'en'])
+  assert.equal(info.wd, false)
+  assert.equal(info.rtc, 'function')
 })

@@ -271,10 +271,15 @@ function GithubTab({ t, sources }) {
             },
             state.signing.publicKey === null
               ? h(
-                  'div',
-                  { className: 'yk-actionLine' },
-                  h('button', { type: 'button', className: 'yk-btn yk-btn-solid', onClick: enableSigning, disabled: busy !== '' }, t('ghSignEnable')),
-                  result('sign', 'signOff'),
+                  React.Fragment,
+                  null,
+                  h(
+                    'div',
+                    { className: 'yk-actionLine' },
+                    h('button', { type: 'button', className: 'yk-btn yk-btn-solid', onClick: enableSigning, disabled: busy !== '' }, t('ghSignEnable')),
+                    result('sign', 'signOff'),
+                  ),
+                  state.signing.error ? h(Banner, { kind: 'error', text: state.signing.error }) : null,
                 )
               : h(
                   React.Fragment,

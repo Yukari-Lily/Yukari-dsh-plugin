@@ -70,6 +70,7 @@ window.__ModuleLoader__.load({
       'rwSkip_not-a-file': '不是普通文件',
       'rwSkip_unreadable': '无法读取',
       'rwSkip_not-text': '不是 UTF-8 文本',
+      'rwSkip_modified-after-tool': '工具执行后已被修改',
       rwRollback: '回滚文件',
       rwContinue: '继续回撤',
       'host_chats-nested-workspace': '目录中还有其他工作区，请先单独处理。',
@@ -669,6 +670,7 @@ window.__ModuleLoader__.load({
       'host_rewind-restore-failed': '有 {count} 个文件还原失败，对话未回撤。',
       'host_rules-workspace-unknown': '未知工作区。',
       'host_rules-too-large': '约束为 {size} 字节，超过 {limit} 字节上限。',
+      'host_rules-invalid': '缺少约束正文。',
       'host_files-selection-empty': '请至少选择一个文件或文件夹。',
       'host_files-archive-expired': '下载已失效，请重新选择并下载。',
       'host_files-archive-changed': '所选内容已变化，请重新下载。',
@@ -781,6 +783,7 @@ window.__ModuleLoader__.load({
       'rwSkip_not-a-file': 'Not a regular file',
       'rwSkip_unreadable': 'Unreadable',
       'rwSkip_not-text': 'Not UTF-8 text',
+      'rwSkip_modified-after-tool': 'Modified after the tool ran',
       rwRollback: 'Undo files',
       rwContinue: 'Continue',
       'host_chats-nested-workspace': 'There are other workspaces in this folder. Review them first.',
@@ -1382,6 +1385,7 @@ window.__ModuleLoader__.load({
       'host_rewind-restore-failed': '{count} files could not be restored, so the conversation was not rewound.',
       'host_rules-workspace-unknown': 'Unknown workspace.',
       'host_rules-too-large': 'The file is {size} bytes, above the {limit}-byte limit.',
+      'host_rules-invalid': 'Rule text is required.',
       'host_files-selection-empty': 'Select at least one file or folder.',
       'host_files-archive-expired': 'This download has expired. Select the files and download again.',
       'host_files-archive-changed': 'The selection has changed. Download again.',
@@ -6170,10 +6174,15 @@ window.__ModuleLoader__.load({
                 },
                 state.signing.publicKey === null
                   ? h(
-                      'div',
-                      { className: 'yk-actionLine' },
-                      h('button', { type: 'button', className: 'yk-btn yk-btn-solid', onClick: enableSigning, disabled: busy !== '' }, t('ghSignEnable')),
-                      result('sign', 'signOff'),
+                      React.Fragment,
+                      null,
+                      h(
+                        'div',
+                        { className: 'yk-actionLine' },
+                        h('button', { type: 'button', className: 'yk-btn yk-btn-solid', onClick: enableSigning, disabled: busy !== '' }, t('ghSignEnable')),
+                        result('sign', 'signOff'),
+                      ),
+                      state.signing.error ? h(Banner, { kind: 'error', text: state.signing.error }) : null,
                     )
                   : h(
                       React.Fragment,

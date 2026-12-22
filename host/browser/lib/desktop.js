@@ -121,18 +121,20 @@ export class PageSessions {
   async #runPrepare(sessionId, paused, targetId, isPage = true) {
     const send = (method, params = {}, timeoutMs = INIT_TIMEOUT_MS) => this.#client.send(method, params, sessionId, timeoutMs)
     try {
-      // Apply UA + Client Hints before Page.enable so popups and cross-origin
-      // iframes never leak HeadlessChrome or mismatched navigator.languages.
+      // Pipeline pre-document commands before unpausing in the same turn. On
+      // Chrome 159, awaiting Emulation.setUserAgentOverride or Page.enable
+      // before Runtime.runIfWaitingForDebugger deadlocks target="_blank" popups
+      // for the full INIT_TIMEOUT_MS, while pipelining preserves CDP order and
+      // applies overrides before the first document script runs (~15-35 ms).
+      const tasks = []
       if (this.#userAgentOverride !== null) {
-        await send('Emulation.setUserAgentOverride', this.#userAgentOverride)
+        tasks.push(send('Emulation.setUserAgentOverride', this.#userAgentOverride))
       }
       // Cross-origin iframes only need Page.enable when WebRTC API deletion is
       // enabled; skipping it avoids OOPIF Page.enable timeouts/deadlocks.
       if (isPage || this.#blockWebRtcApi) {
-        await send('Page.enable')
+        tasks.push(send('Page.enable'))
       }
-      this.#sessions.add(sessionId)
-      const tasks = []
       if (this.#blockWebRtcApi) {
         tasks.push(
           send('Page.addScriptToEvaluateOnNewDocument', { source: BLOCK_RTC, runImmediately: true }),
@@ -143,7 +145,11 @@ export class PageSessions {
         // matching navigator.userAgent and navigator.languages before scripts run.
         tasks.push(send('Target.setAutoAttach', autoAttach('iframe', true)))
       }
+      if (paused) {
+        tasks.push(send('Runtime.runIfWaitingForDebugger', {}, STOP_TIMEOUT_MS).catch(() => {}))
+      }
       if (tasks.length > 0) await Promise.all(tasks)
+      this.#sessions.add(sessionId)
       return sessionId
     } catch (error) {
       this.#sessions.delete(sessionId)

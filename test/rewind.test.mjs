@@ -622,8 +622,9 @@ test('P1-21: a turn that stops after the preview does not void the rewind', asyn
   const rewind = createRewind({ ctx, store })
 
   const plan = await rewind.plan({ sessionId: 's1', seq: 1 })
-  // 预览之后日志继续增长（回合还没停）：这些内容本来就该一起撤掉，不能因此拒绝。
-  live.append('user/message', { content: [{ type: 'text', text: 'oops' }], source: { kind: 'user' }, role: 'user' }, { surfaceOp: 'append' })
+  // 预览之后同一回合的助手消息继续增长（回合还没停）：仍允许回撤并一起撤掉。
+  // 新增的人类 user/message 则由单独用例验证会触发 rewind-stale。
+  live.append('assistant/message', { content: [{ type: 'text', text: 'still streaming' }] }, { surfaceOp: 'append' })
   const applied = await rewind.apply({ sessionId: 's1', seq: 1, restoreFiles: false, planToken: plan.planToken })
   assert.equal(cancels, 1, '停回合发生在范围校验之后')
   // 停回合时落下的那条消息也在撤销范围里：目标之后到末尾整段都被替换。
@@ -1036,4 +1037,56 @@ test('a rescue copy failure is detected before any workspace file changes', asyn
   assert.deepEqual(io.calls, [])
   const fresh = createSnapshotStore({ root })
   assert.equal((await fresh.restore('s1', 0, { workspaceRoot: work, io, resume: true })).restored, 2)
+})
+
+test('manual edits after a failed write or created file are skipped instead of overwritten or deleted', async () => {
+  const { work, store } = await storeFixture()
+  const existing = path.join(work, 'existing.txt')
+  await fs.writeFile(existing, 'v0')
+  await captureFile(store, work, existing, 2)
+  // Tool failed without changing existing.txt; confirm records postHash = hash('v0').
+  await store.confirm({ sessionId: 's1', anchorSeq: 2, targets: [existing], dropIfMissing: [], failed: true })
+  await fs.writeFile(existing, 'user-edit')
+
+  const created = path.join(work, 'created.txt')
+  await captureFile(store, work, created, 2)
+  await fs.writeFile(created, 'tool-created')
+  await store.confirm({ sessionId: 's1', anchorSeq: 2, targets: [created], dropIfMissing: [created], failed: false })
+  await fs.writeFile(created, 'user-modified-created')
+
+  const plan = await planFiles(store, work, 0)
+  assert.deepEqual(plan.files, [])
+  assert.deepEqual(plan.skipped, [
+    { path: created, reason: 'modified-after-tool' },
+    { path: existing, reason: 'modified-after-tool' },
+  ])
+})
+
+test('a manual edit between two tool snapshots also blocks reverting the earlier content', async () => {
+  const { work, store } = await storeFixture()
+  const file = path.join(work, 'chain.txt')
+  await fs.writeFile(file, 'v0')
+  await captureFile(store, work, file, 2)
+  await fs.writeFile(file, 'v1')
+  await store.confirm({ sessionId: 's1', anchorSeq: 2, targets: [file], dropIfMissing: [], failed: false })
+  await fs.writeFile(file, 'user-middle')
+  await captureFile(store, work, file, 4)
+  await store.confirm({ sessionId: 's1', anchorSeq: 4, targets: [file], dropIfMissing: [], failed: true })
+  const plan = await planFiles(store, work, 0)
+  assert.deepEqual(plan.files, [])
+  assert.deepEqual(plan.skipped, [{ path: file, reason: 'modified-after-tool' }])
+})
+
+test('a new human turn appended after preview invalidates apply before cancelling', async () => {
+  const { work, store } = await storeFixture()
+  const { live, rewind, request, ctx } = transaction(work, store)
+  let cancelled = false
+  ctx.agents = {
+    get: () => ({ status: 'running', cancel() { cancelled = true } }),
+  }
+  const scoped = createRewind({ ctx, store })
+  const plan = await scoped.plan(request)
+  await live.append('user/message', { id: 'u-new', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'new turn' }] })
+  await assert.rejects(scoped.apply({ ...request, planToken: plan.planToken }), { appCode: 'rewind-stale' })
+  assert.equal(cancelled, false, 'must reject stale preview before cancelling a new turn')
 })

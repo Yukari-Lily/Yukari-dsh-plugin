@@ -127,6 +127,7 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
         anchorSeq: Number(parsed.anchorSeq),
         existed: parsed.existed === true,
         data: typeof parsed.data === 'string' ? parsed.data : null,
+        postHash: parsed.postHash === null || typeof parsed.postHash === 'string' ? parsed.postHash : undefined,
       }
     } catch {
       return null
@@ -230,22 +231,35 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
    * 根本没被创建（例如沙箱在工具体内拒绝），留着它只会在将来误删同名文件。
    * @param args - 会话、锚点序号、这次要确认的目标（只处理原本不存在的）、是否失败。
    */
-  async function confirm({ sessionId, anchorSeq, targets, failed }) {
+  async function confirm({ sessionId, anchorSeq, targets, dropIfMissing, failed }) {
     const id = assertSessionId(sessionId)
-    if (failed !== true || !Array.isArray(targets) || targets.length === 0) return { dropped: 0 }
+    if (!Array.isArray(targets) || targets.length === 0) return { dropped: 0 }
     const dir = sessionDir(id)
+    const droppable = new Set(Array.isArray(dropIfMissing) ? dropIfMissing : (failed === true ? targets : []))
     let dropped = 0
     for (const target of targets) {
       if (typeof target !== 'string' || !path.isAbsolute(target)) continue
-      let exists = true
-      try {
-        await fs.lstat(target)
-      } catch (error) {
-        if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') exists = false
+      const file = path.join(dir, entryName(anchorSeq, target))
+      if (failed === true && droppable.has(target)) {
+        let exists = true
+        try {
+          await fs.lstat(target)
+        } catch (error) {
+          if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') exists = false
+        }
+        if (!exists) {
+          await fs.rm(file, { force: true })
+          dropped += 1
+          continue
+        }
       }
-      if (exists) continue
-      await fs.rm(path.join(dir, entryName(anchorSeq, target)), { force: true })
-      dropped += 1
+      // Record the post-tool file hash so a later manual edit between tool
+      // execution and rewind preview is detected and skipped instead of lost.
+      const entry = await readEntry(file)
+      if (!entry) continue
+      const current = await currentFile(entry.path, entry.root)
+      if (!('hash' in current) || entry.postHash === current.hash) continue
+      await writeAtomic(fs, file, JSON.stringify({ ...entry, postHash: current.hash }), 0o600)
     }
     return { dropped }
   }
@@ -300,6 +314,7 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
       .sort((a, b) => anchorOf(a) - anchorOf(b) || a.localeCompare(b))
     const skips = (await skipRecords(id)).filter(record => record.anchorSeq > seq)
     const first = new Map()
+    const chain = new Map()
     const duplicates = new Set()
     const expired = new Set()
     for (const record of skips) {
@@ -313,6 +328,9 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
     for (const name of names) {
       const key = name.slice(-21, -5)
       const anchorSeq = anchorOf(name)
+      const list = chain.get(key) ?? []
+      list.push({ name, anchorSeq })
+      chain.set(key, list)
       if (!first.has(key) || anchorSeq < first.get(key).anchorSeq) first.set(key, { name, anchorSeq })
       else duplicates.add(key)
     }
@@ -337,6 +355,26 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
         skipped.push({ path: target, reason: current.reason })
         continue
       }
+      // Verify no manual/out-of-band edit happened between consecutive tool
+      // writes or after the last tool write that produced a postHash.
+      let modified = false
+      const keyChain = chain.get(key) ?? []
+      let prev = entry
+      for (const nextRecord of keyChain) {
+        if (nextRecord.name === record.name) continue
+        const nextEntry = await readEntry(path.join(sessionDir(id), nextRecord.name))
+        if (!nextEntry) continue
+        const nextPreHash = nextEntry.existed && nextEntry.data !== null ? hash(Buffer.from(nextEntry.data, 'base64')) : null
+        if (prev.postHash !== undefined && prev.postHash !== nextPreHash) {
+          modified = true
+          break
+        }
+        prev = nextEntry
+      }
+      if (modified || (prev.postHash !== undefined && current.hash !== prev.postHash)) {
+        skipped.push({ path: target, reason: 'modified-after-tool' })
+        continue
+      }
       const bytes = entry.existed && entry.data !== null ? Buffer.from(entry.data, 'base64') : null
       if (entry.existed && (!bytes || textOf(bytes) === null)) {
         skipped.push({ path: target, reason: 'not-text' })
@@ -348,6 +386,7 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
       })
     }
     items.sort((a, b) => a.path.localeCompare(b.path))
+    skipped.sort((a, b) => a.path.localeCompare(b.path))
     const revision = hash(JSON.stringify([workspaceRoot, names, items, skipped, skips]))
     return { items, names, skips, skipped, expired: expired.size, duplicates: repeated, revision }
   }

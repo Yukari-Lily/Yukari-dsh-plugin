@@ -104,6 +104,35 @@ async function readHead(file, limit) {
   }
 }
 
+/** Recursive metadata digest for bundle attachments, ignoring symlinks. */
+async function bundleDigest(directory, prefix = '', digest = createHash('sha256')) {
+  const entries = (await readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+    const child = path.join(directory, entry.name)
+    if (entry.isDirectory()) {
+      digest.update(`D:${rel}\0`)
+      await bundleDigest(child, rel, digest)
+    } else if (entry.isFile()) {
+      const info = await lstat(child)
+      digest.update(`F:${rel}:${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}\0`)
+    }
+  }
+  return digest
+}
+
+/** Combine SKILL.md head revision with bundle attachment metadata when applicable. */
+async function entryRevision(base, key, form, headRevision) {
+  if (form !== 'bundle') return headRevision
+  try {
+    const digest = await bundleDigest(itemPath(base, key, form))
+    return createHash('sha256').update(headRevision).update(digest.digest('hex')).digest('hex')
+  } catch {
+    return headRevision
+  }
+}
+
 /** Every skill entry one library directory holds. */
 export async function listEntries(base) {
   let entries
@@ -171,7 +200,7 @@ async function describeEntry(base, state, key, form) {
     modelInvocable: parsed.modelInvocable,
     userInvocable: parsed.userInvocable,
     mtime: head.mtime,
-    revision: head.revision,
+    revision: await entryRevision(base, key, form, head.revision),
     problem: parsed.problem,
     detail: parsed.detail,
   }
@@ -212,7 +241,8 @@ async function locate(key, form, selected = {}) {
   if (!result) throw appError('找不到这个技能。', 'skill-not-found', undefined, 404)
   if (selected.revision !== undefined) {
     const head = await readHead(skillFile(result.base, key, form), HEAD_BYTES)
-    if (head.revision !== selected.revision) throw appError('技能已变化，请刷新后重试。', 'skill-stale', undefined, 409)
+    const currentRevision = await entryRevision(result.base, key, form, head.revision)
+    if (currentRevision !== selected.revision) throw appError('技能已变化，请刷新后重试。', 'skill-stale', undefined, 409)
   }
   return result
 }

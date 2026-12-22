@@ -386,7 +386,7 @@ function registerTools(ctx, config, runtime) {
       text: (value) => (value.closed ? 'Browser closed.' : 'Browser was not running.'),
     },
     execute: async () => {
-      const wasRunning = browser.running
+      const wasRunning = browser.running || browser.hasProcess
       await browser.close()
       return { closed: wasRunning }
     },

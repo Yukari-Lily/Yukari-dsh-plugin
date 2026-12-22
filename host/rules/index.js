@@ -536,7 +536,8 @@ export function apply(ctx, config = {}) {
           // POST /rules/api/doc
           if (req.method === 'POST' && action === 'doc') {
             const body = await readJsonBody(req, BODY_LIMITS.large)
-            const text = typeof body.text === 'string' ? body.text : ''
+            if (typeof body.text !== 'string') throw appError('缺少约束正文', 'rules-invalid', undefined, 400)
+            const text = body.text
             const size = Buffer.byteLength(text, 'utf8')
             if (size > maxBytes) throw appError(`约束有 ${size} 字节，超过单份上限 ${maxBytes} 字节`, 'rules-too-large', { size, limit: maxBytes })
             const target = resolveTarget(body)

@@ -178,6 +178,15 @@ test('http: the doc payload separates the display cap from the injection limit',
   assert.deepEqual(res.json.doc.injected, { truncated: true, bytes: 2048 }, 'the 1 KB injection limit is')
 })
 
+test('http: saving rules without a string text field rejects with 400 instead of wiping the file', async (t) => {
+  const { home, routes } = await withPlugin(t)
+  const rulesPath = path.join(home, 'rules.md')
+  await writeFile(rulesPath, 'KEEP-ME')
+  const res = await call(routes[0], 'POST', '/rules/api/doc', { scope: 'global' })
+  assert.equal(res.status, 400)
+  assert.equal(await readFile(rulesPath, 'utf8'), 'KEEP-ME')
+})
+
 test('http: saving a document applies to the very next assembly, without a restart', async (t) => {
   const { home, ws1, routes, systemPrompt } = await withPlugin(t)
   await writeFile(path.join(ws1, 'rules.md'), 'OLD-PROJECT')

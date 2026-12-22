@@ -1158,3 +1158,76 @@ test('tabs keep stable order, open next to opener, close to neighbor and bypass 
   const closed = await lag.manager.tabs('close', 1)
   assert.deepEqual(closed.tabs.map(tab => tab.url), ['https://a.test/'])
 })
+
+test('cancelling a running tool keeps the browser handle, reconnects to the same tab, and close still stops it', async t => {
+  let stopped = 0
+  let targets = [
+    { targetId: 'tab-a', type: 'page', title: 'A', url: 'https://a.test/' },
+    { targetId: 'tab-b', type: 'page', title: 'B', url: 'https://b.test/' },
+  ]
+  const directory = await temporary(t)
+  const executable = path.join(directory, 'chrome')
+  await writeFile(executable, '#!/bin/sh\nexit 0\n')
+  await chmod(executable, 0o755)
+  let launches = 0
+  let currentClient
+  const manager = new BrowserManager({
+    executablePath: executable,
+    userDataDir: path.join(directory, 'profile'),
+    homeDir: path.join(directory, 'home'),
+    screenshotDir: path.join(directory, 'shots'),
+    settleMs: 0,
+  }, { ensureReady: async () => executable, environment: async () => ({}) }, {
+    launch: async options => {
+      launches++
+      return { options, endpoint: 'ws://127.0.0.1:9123/devtools/browser/keep', stop: async () => { stopped++ } }
+    },
+    connect: async () => {
+      const client = currentClient = fakeCdpClient([])
+      const send = client.send.bind(client)
+      const listeners = []
+      client.onClose = (fn) => { listeners.push(fn) }
+      client.close = () => {
+        client.open = false
+        for (const fn of [...listeners]) fn()
+      }
+      client.send = async (method, params = {}) => {
+        if (method === 'Target.getTargets') return { targetInfos: targets }
+        if (method === 'Target.attachToTarget') return { sessionId: `s-${params.targetId}` }
+        return send(method, params)
+      }
+      return client
+    },
+  })
+  t.after(() => manager.dispose())
+  await manager.tabs('select', 1)
+  assert.equal((await manager.tabs('list')).tabs.find(tab => tab.active)?.url, 'https://b.test/')
+
+  const hang = () => new Promise((_resolve, reject) => {
+    currentClient.onClose(() => reject(new Error('socket closed')))
+  })
+  const ac = new AbortController()
+  const slow = manager.run(hang, ac.signal)
+  await new Promise(resolve => setImmediate(resolve))
+  ac.abort()
+  await assert.rejects(slow, /操作已取消/)
+  assert.equal(manager.hasProcess, true)
+  assert.equal(stopped, 0)
+
+  // Next tool call reconnects to the existing process and resumes tab B (no new blank tab).
+  const snap = await manager.run(() => manager.snapshot())
+  assert.equal(launches, 1)
+  assert.equal((await manager.tabs('list')).tabs.find(tab => tab.active)?.url, 'https://b.test/')
+  assert.ok(snap)
+
+  // Cancelling again and calling close() must stop the retained process handle.
+  const ac2 = new AbortController()
+  const slow2 = manager.run(hang, ac2.signal)
+  await new Promise(resolve => setImmediate(resolve))
+  ac2.abort()
+  await assert.rejects(slow2, /操作已取消/)
+  assert.equal(manager.hasProcess, true)
+  await manager.close()
+  assert.equal(stopped, 1)
+  assert.equal(manager.hasProcess, false)
+})

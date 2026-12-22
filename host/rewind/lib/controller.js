@@ -216,11 +216,16 @@ export function createRewind({ ctx, store }) {
     return { event, cut }
   }
 
-  // Bind the target independently of the growing assistant tail.
+  // Bind the target and every human turn after it, while still letting the
+  // original turn's trailing assistant output finish streaming.
   function signatureOf(sessionId, seq, events) {
     const target = events[seq]
+    const laterHumans = []
+    for (let i = seq + 1; i < events.length; i++) {
+      if (isHumanUserMessage(events[i])) laterHumans.push([i, events[i].data?.id ?? null])
+    }
     return createHash('sha256')
-      .update(JSON.stringify([sessionId, seq, target.type, target.data?.id, target.data?.content]))
+      .update(JSON.stringify([sessionId, seq, target.type, target.data?.id, target.data?.content, laterHumans]))
       .digest('hex')
   }
 
@@ -417,12 +422,12 @@ export function createRewind({ ctx, store }) {
     const session = exec?.agent?.session
     const sessionId = session?.id
     // Other tools may have appended events while this one was running.
-    const anchorSeq = receipts?.find(item => item.stored)?.anchorSeq
+    const fresh = (Array.isArray(receipts) ? receipts : []).filter((receipt) => receipt.stored === true && !receipt.reused)
+    const anchorSeq = fresh.find((item) => Number.isSafeInteger(item.anchorSeq))?.anchorSeq
     if (typeof sessionId !== 'string' || !Number.isSafeInteger(anchorSeq)) return { dropped: 0 }
-    const targets = (Array.isArray(receipts) ? receipts : [])
-      .filter((receipt) => receipt.stored === true && !receipt.reused && receipt.existed === false)
-      .map((receipt) => receipt.target)
-    return store.confirm({ sessionId, anchorSeq, targets, failed: result?.isError === true })
+    const targets = fresh.map((receipt) => receipt.target)
+    const dropIfMissing = fresh.filter((receipt) => receipt.existed === false).map((receipt) => receipt.target)
+    return store.confirm({ sessionId, anchorSeq, targets, dropIfMissing, failed: result?.isError === true })
   }
 
   // A restore and its log marker form one operation, even across multiple viewers.
