@@ -33,6 +33,7 @@ const zh = {
   'rwSkip_unreadable': '无法读取',
   'rwSkip_not-text': '不是 UTF-8 文本',
   'rwSkip_modified-after-tool': '工具执行后已被修改',
+  'rwSkip_unverified-after-tool': '无法确认工具写后状态',
   rwRollback: '回滚文件',
   rwContinue: '继续回撤',
   'host_chats-nested-workspace': '目录中还有其他工作区，请先单独处理。',

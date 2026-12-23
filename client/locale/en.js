@@ -31,6 +31,7 @@ const en = {
   'rwSkip_unreadable': 'Unreadable',
   'rwSkip_not-text': 'Not UTF-8 text',
   'rwSkip_modified-after-tool': 'Modified after the tool ran',
+  'rwSkip_unverified-after-tool': 'Unverified after the tool ran',
   rwRollback: 'Undo files',
   rwContinue: 'Continue',
   'host_chats-nested-workspace': 'There are other workspaces in this folder. Review them first.',

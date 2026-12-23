@@ -194,11 +194,65 @@ function loadRewindCuts(sessionId) {
     .finally(() => { if (rewindLoading.get(sessionId) === request) rewindLoading.delete(sessionId) })
 }
 
+// DSH 压缩时可以保留最近几轮。只认已落地的检查点实际替换的序号，
+// 不用检查点的位置推断范围。每个会话共用一个订阅，流式输出不重扫历史。
+const compactions = new WeakMap()
+const noCompactions = { has: () => false, subscribe: () => () => {} }
+
+function compactionsOf(source) {
+  if (typeof source?.getSnapshot !== 'function' || typeof source.subscribe !== 'function') return noCompactions
+  const cached = compactions.get(source)
+  if (cached) return cached
+  const covered = new Set()
+  const listeners = new Set()
+  let revision = -1
+  let unsubscribe
+  const refresh = () => {
+    const snapshot = source.getSnapshot()
+    if (revision === snapshot.revision) return false
+    const change = snapshot.change
+    const reset = revision < 0 || snapshot.revision !== revision + 1 || !change || change.kind === 'replace'
+    revision = snapshot.revision
+    if (reset) covered.clear()
+    const before = covered.size
+    const entries = reset ? snapshot.entries : change.entries
+    for (const { event } of entries ?? []) {
+      if (event.type !== 'user/message' || event.surfaceOp?.op !== 'replace'
+        || event.data?.source?.kind !== 'compact-checkpoint') continue
+      for (const seq of event.sourceEventSeqs ?? []) covered.add(seq)
+    }
+    return reset || covered.size !== before
+  }
+  const index = {
+    has(seq) {
+      if (!unsubscribe) refresh()
+      return covered.has(seq)
+    },
+    subscribe(listener) {
+      listeners.add(listener)
+      if (!unsubscribe) {
+        unsubscribe = source.subscribe(() => {
+          if (refresh()) for (const notify of listeners) notify()
+        })
+        refresh()
+      }
+      return () => {
+        listeners.delete(listener)
+        if (listeners.size === 0) {
+          unsubscribe()
+          unsubscribe = undefined
+          covered.clear()
+          revision = -1
+        }
+      }
+    },
+  }
+  compactions.set(source, index)
+  return index
+}
+
 /**
  * 回撤按钮：挂在用户消息的操作行里，点开就地确认，确认后调用 Host。
- *
- * 行渲染时拿不到 sessionId（槽位只给 node 和行内工具），从对话容器的
- * `data-conversation-session` 读：隐藏逻辑本来也要按这段 DOM 对齐。
  * @param props - 文案与消息序号。
  */
 function RewindButton({ t, seq, text, images, inputActions }) {
@@ -407,6 +461,7 @@ function rendererOf(component) {
 function installRewindAction(ctx, t) {
   const slots = ctx.slots
   if (slots === undefined || typeof slots.entries !== 'function') return () => {}
+  const sessions = ctx.get?.('sessions')
   const keys = new Set(['user', 'steering'])
   const taken = new Map()
 
@@ -414,7 +469,9 @@ function installRewindAction(ctx, t) {
     function RowWithRewind(props) {
       const row = official(props)
       const data = props?.node?.data
-      if (typeof data?.seq !== 'number' || !React.isValidElement(row)) return row
+      const index = compactionsOf(props?.sessionId && sessions?.binding?.(props.sessionId)?.eventSource)
+      const compacted = React.useSyncExternalStore(index.subscribe, () => index.has(data?.seq))
+      if (compacted || typeof data?.seq !== 'number' || !React.isValidElement(row)) return row
       const blocks = Array.isArray(data.content) ? data.content : []
       const buildActions = row.props?.actions
       if (typeof buildActions !== 'function') return row

@@ -1473,6 +1473,76 @@ async function caseRewindHiding() {
   await panel.close()
 }
 
+async function caseRewindCompaction() {
+  const h = React.createElement
+  const Actions = ({ extraActions }) => h('div', {}, extraActions)
+  const Row = ({ actions }) => h('div', {}, actions())
+  const nodes = ['user', 'steering'].map(key => ({
+    options: { key },
+    component: () => h(Row, { actions: () => h(Actions, { extraActions: h('button', { className: 'copy' }) }) }),
+  }))
+  const entry = event => ({ type: 'event', event })
+  const checkpoint = (seq, sources, manual = false) => entry({
+    seq, type: 'user/message', surfaceOp: { op: 'replace', startSeq: sources[0], endSeq: sources.at(-1) },
+    data: { source: { kind: 'compact-checkpoint', ...(manual ? { sourceCommandId: 'cmd' } : {}) } },
+    sourceEventSeqs: [seq - 2, seq - 1, ...sources],
+  })
+  const listeners = new Set()
+  let history = [checkpoint(30, [9, 10])]
+  let reads = 0, snapshot = { revision: 0, entries: history }
+  const feed = {
+    getSnapshot: () => snapshot,
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+  }
+  const publish = (kind, entries) => {
+    const next = kind === 'replace' ? entries : kind === 'prepend' ? [...entries, ...history] : [...history, ...entries]
+    history = next
+    snapshot = { revision: snapshot.revision + 1, change: { kind, entries }, get entries() { reads++; return next } }
+    for (const fn of listeners) fn()
+  }
+  const panel = mountPanel({
+    '/rewind/api/state': { ok: true },
+    '/rewind/api/cuts': { ok: true, cuts: [] },
+    '/rewind/api/plan': { ok: true, files: [], human: 1 },
+  }, { chatNodes: nodes, services: { sessions: { binding: id => id === 's1' ? { eventSource: feed } : undefined } } })
+  const { document } = panel.window
+  const root = ReactDOMClient.createRoot(document.body.appendChild(document.createElement('div')))
+  const render = (id, seqs) => root.render(h('div', { key: id, 'data-conversation-session': id },
+    seqs.map(seq => h('div', { key: seq, 'data-chat-flow-key': seq },
+      h(nodes[seq === 13 ? 1 : 0].component, { sessionId: id, node: { data: { seq, content: [] } } })))))
+  const button = seq => document.querySelector(`[data-chat-flow-key="${seq}"] .yk-rewindBtn`)
+  const dialog = () => document.querySelector('.yk-rewindPanel')
+  render('s1', [9, 13, 20])
+  assert.ok(await panel.waitFor(() => !!button(20) && listeners.size === 1))
+  assert.ok(!button(9) && button(13), 'only rows included in the checkpoint lose the action')
+  button(13).click()
+  assert.ok(await panel.waitFor(() => !!dialog()))
+  publish('append', [entry({ type: 'compaction/summary', data: { shadowedSeqs: [13] } })])
+  await panel.tick()
+  assert.ok(button(13) && dialog(), 'an uncommitted summary does not hide anything')
+  reads = 0
+  publish('append', [checkpoint(45, [30, 13], true)])
+  assert.ok(await panel.waitFor(() => !button(13) && !dialog()))
+  assert.equal(reads, 0, 'a live checkpoint needs no full-history scan')
+  assert.ok(button(20), 'a retained message older than the checkpoint is still rewindable')
+  assert.equal(document.querySelectorAll('.copy').length, 3, 'native actions and rows remain visible')
+  publish('prepend', [checkpoint(8, [2, 3])])
+  render('s1', [2, 9, 13, 20, 50])
+  assert.ok(await panel.waitFor(() => !!button(50)))
+  assert.ok(!button(2) && !button(9) && !button(13), 'loading older pages preserves every covered row')
+  publish('replace', [checkpoint(30, [9, 10])])
+  assert.ok(await panel.waitFor(() => !!button(13) && !button(9)))
+  render('s2', [9])
+  assert.ok(await panel.waitFor(() => listeners.size === 0 && !!button(9)), 'session change releases the feed')
+  publish('append', [checkpoint(51, [30, 13])])
+  render('s1', [9, 13, 20])
+  assert.ok(await panel.waitFor(() => !!button(20) && listeners.size === 1))
+  assert.ok(!button(9) && !button(13), 'returning to the session picks up compaction while away')
+  root.unmount()
+  assert.equal(listeners.size, 0)
+  await panel.close()
+}
+
 async function caseOneRequestPerSource() {
   for (const initial of ['overview', 'files']) {
     const seen = new Map()
@@ -1645,6 +1715,7 @@ async function caseNoRewindScans() {
 }
 
 const cases = [['summary-requests', caseOneRequestPerSource], ['progressive-tabs', caseProgressiveTabs], ['disabled-stored-tab', caseDisabledStoredTab], ['browser-downloads', caseBrowserDownloads], ['file-navigation', caseFileNavigation], ['no-rewind-scans', caseNoRewindScans], ['failure-retry', caseFailureRetry], ['failure-network', caseFailureNetwork], ['tabs', caseTabs], ['keep-alive', caseKeepAlive], ['confirm-focus', caseConfirmFocus], ['chat-counts', caseChatCounts], ['chat-preview', caseChatPreview], ['chat-preview-below', caseChatPreviewBelow], ['chat-preview-tap', caseChatPreviewTap], ['chat-preview-gone', caseChatPreviewGone], ['files-markdown', caseFilesMarkdown], ['file-line-limit', caseFileLineLimit], ['disabled-anchor', caseDisabledAnchor], ['probe-note', caseProbeNote], ['restart-watch', caseRestartWatch], ['update-applies', caseUpdateApplies], ['update-unknown-version', caseUpdateUnknownVersion], ['update-restarts', caseUpdateRestarts], ['update-windows', caseUpdateWindows], ['update-error', caseUpdateError], ['update-manual', caseUpdateManual], ['restart-resume', caseRestartResume], ['restart-already-done', caseRestartAlreadyDone], ['runtime-rollback', caseRuntimeRollback], ['rewind-hiding', caseRewindHiding], ['inline-checks', caseInlineChecks], ['github-signing', caseGithubSigning], ['skills', caseSkills], ['picker-memory', casePickerMemory], ['picker-memory-seeded', casePickerMemorySeeded], ['picker-memory-stale', casePickerMemoryStale], ['import-preview', caseImportPreview], ['sites-links', caseSitesLinks], ['proxy-bypass', caseProxyBypass]]
+cases.push(['rewind-compaction', caseRewindCompaction])
 for (const [name, run] of cases) {
   await run()
   process.stdout.write(`ok ${name}\n`)

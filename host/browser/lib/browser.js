@@ -32,6 +32,8 @@ const RUNTIME_DIR = path.join(PACKAGE_DIR, 'runtime')
 
 /** File storing session cookies (no expiry) inside a persistent profile directory. */
 const SESSION_COOKIES_FILE = 'dsh-session-cookies.json'
+/** Discard saved session-only cookies older than 14 days so stale snapshots cannot resurrect logged-out sessions. */
+const SESSION_COOKIES_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000
 
 /** Normalize a CDP cookie into a valid session-only CookieParam for Storage.setCookies. */
 function sessionCookieParam(cookie) {
@@ -2163,11 +2165,15 @@ export class BrowserManager {
   async #saveSessionCookies(client, userDataDir) {
     let timer
     try {
+      let timedOut = false
       const result = await Promise.race([
         client.send('Storage.getCookies'),
-        new Promise(resolve => { timer = setTimeout(() => resolve(undefined), 1000) }),
+        new Promise(resolve => { timer = setTimeout(() => { timedOut = true; resolve(undefined) }, 1000) }),
       ])
-      if (!Array.isArray(result?.cookies)) return
+      if (!Array.isArray(result?.cookies)) {
+        console.warn(`[yukari-browser] failed to save session cookies: ${timedOut ? 'Storage.getCookies timed out' : 'unexpected response'}`)
+        return
+      }
       const cookies = result.cookies
         .filter(cookie => cookie && (cookie.session === true || !Number.isFinite(cookie.expires) || cookie.expires <= 0))
         .map(sessionCookieParam)
@@ -2185,7 +2191,10 @@ export class BrowserManager {
       } finally {
         try { rmSync(temp, { force: true }) } catch { /* already renamed or absent */ }
       }
-    } catch { /* never block shutdown on cookie snapshot failure */ }
+    } catch (error) {
+      // Keep any previous snapshot intact on transient errors and never block shutdown.
+      console.warn(`[yukari-browser] failed to save session cookies: ${error?.message ?? error}`)
+    }
     finally { clearTimeout(timer) }
   }
 
@@ -2195,7 +2204,13 @@ export class BrowserManager {
     let raw
     try { raw = readFileSync(target, 'utf8') } catch { return }
     let parsed
-    try { parsed = JSON.parse(raw) } catch { return }
+    try { parsed = JSON.parse(raw) } catch { rmSync(target, { force: true }); return }
+    const savedAt = parsed?.savedAt
+    const now = Date.now()
+    if (!Number.isFinite(savedAt) || now - savedAt > SESSION_COOKIES_MAX_AGE_MS || savedAt > now + 60_000) {
+      rmSync(target, { force: true })
+      return
+    }
     if (!Array.isArray(parsed?.cookies) || !parsed.cookies.length) return
     const cookies = parsed.cookies.map(sessionCookieParam).filter(Boolean)
     if (!cookies.length) return

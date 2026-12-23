@@ -356,8 +356,10 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
         continue
       }
       // Verify no manual/out-of-band edit happened between consecutive tool
-      // writes or after the last tool write that produced a postHash.
-      let modified = false
+      // writes or after the last tool write. Missing postHash (e.g. >1 MiB
+      // tool output or pre-0.9.3 snapshot) defaults to skip instead of risking
+      // overwriting or deleting unverified manual edits.
+      let skipReason = null
       const keyChain = chain.get(key) ?? []
       let prev = entry
       for (const nextRecord of keyChain) {
@@ -365,14 +367,22 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
         const nextEntry = await readEntry(path.join(sessionDir(id), nextRecord.name))
         if (!nextEntry) continue
         const nextPreHash = nextEntry.existed && nextEntry.data !== null ? hash(Buffer.from(nextEntry.data, 'base64')) : null
-        if (prev.postHash !== undefined && prev.postHash !== nextPreHash) {
-          modified = true
+        if (prev.postHash === undefined) {
+          skipReason = 'unverified-after-tool'
+          break
+        }
+        if (prev.postHash !== nextPreHash) {
+          skipReason = 'modified-after-tool'
           break
         }
         prev = nextEntry
       }
-      if (modified || (prev.postHash !== undefined && current.hash !== prev.postHash)) {
-        skipped.push({ path: target, reason: 'modified-after-tool' })
+      if (!skipReason) {
+        if (prev.postHash === undefined) skipReason = 'unverified-after-tool'
+        else if (current.hash !== prev.postHash) skipReason = 'modified-after-tool'
+      }
+      if (skipReason) {
+        skipped.push({ path: target, reason: skipReason })
         continue
       }
       const bytes = entry.existed && entry.data !== null ? Buffer.from(entry.data, 'base64') : null

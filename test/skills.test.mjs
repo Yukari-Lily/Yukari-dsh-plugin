@@ -423,3 +423,20 @@ test('modifying a bundle attachment changes revision and blocks stale delete', a
     assert.equal((await readSkill('pkg', 'bundle')).item.revision === item.revision, false)
   })
 })
+
+test('readSkill preserves the bundle revision so saving edited SKILL.md succeeds', async () => {
+  await withHome(async home => {
+    const archive = zipBuffer([
+      { name: 'bundle-edit/SKILL.md', data: SKILL('bundle-edit', 'Initial.') },
+      { name: 'bundle-edit/references/note.md', data: 'attached\n' },
+    ])
+    const { item: installed } = await installUpload({ bytes: archive, filename: 'bundle-edit.zip' })
+    const read = await readSkill('bundle-edit', 'bundle')
+    assert.equal(read.item.revision, installed.revision)
+    const saved = await saveSkill('bundle-edit', 'bundle', SKILL('bundle-edit', 'Updated.'), read.item)
+    assert.equal(saved.item.description, 'Updated.')
+    // Modifying an attachment after reading must still trigger skill-stale on save.
+    await writeFile(path.join(home, 'skills', 'bundle-edit', 'references', 'note.md'), 'changed externally\n')
+    await assert.rejects(saveSkill('bundle-edit', 'bundle', SKILL('bundle-edit', 'Stale.'), saved.item), { appCode: 'skill-stale' })
+  })
+})

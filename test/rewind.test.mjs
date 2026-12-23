@@ -145,6 +145,9 @@ async function storeFixture() {
 const captureFile = (store, work, target, anchorSeq = 5, sessionId = 's1') =>
   store.capture({ sessionId, anchorSeq, workspaceRoot: work, target })
 
+const confirmFile = (store, target, anchorSeq = 5, sessionId = 's1') =>
+  store.confirm({ sessionId, anchorSeq, targets: [target], dropIfMissing: [], failed: false })
+
 const planFiles = (store, work, seq, sessionId = 's1') => store.planRestore(sessionId, seq, { workspaceRoot: work })
 
 test('a capture restores the bytes that were there before the tool wrote', async () => {
@@ -153,6 +156,7 @@ test('a capture restores the bytes that were there before the tool wrote', async
   await fs.writeFile(file, 'before')
   await captureFile(store, work, file)
   await fs.writeFile(file, 'after')
+  await confirmFile(store, file)
   assert.deepEqual((await planFiles(store, work, 3)).files, [{ path: file, action: 'write' }])
   const result = await store.restore('s1', 3, { workspaceRoot: work, io: testIo() })
   assert.equal(result.restored, 1)
@@ -165,6 +169,7 @@ test('a file created after the rewind point is deleted again', async () => {
   const file = path.join(work, 'new.txt')
   await captureFile(store, work, file)
   await fs.writeFile(file, 'created')
+  await confirmFile(store, file)
   assert.deepEqual((await planFiles(store, work, 4)).files, [{ path: file, action: 'delete' }])
   const result = await store.restore('s1', 4, { workspaceRoot: work, io: testIo() })
   assert.equal(result.deleted, 1)
@@ -188,6 +193,7 @@ test('snapshots at or before the rewind point are left alone', async () => {
   await fs.writeFile(file, 'old')
   await captureFile(store, work, file, 2)
   await fs.writeFile(file, 'new')
+  await confirmFile(store, file, 2)
   assert.deepEqual((await planFiles(store, work, 3)).files, [])
   const result = await store.restore('s1', 3, { workspaceRoot: work, io: testIo() })
   assert.equal(result.restored, 0)
@@ -277,6 +283,7 @@ test('P1-31: a denied write leaves the file and the snapshots untouched, then ro
   await fs.writeFile(file, 'before')
   await captureFile(store, work, file)
   await fs.writeFile(file, 'after')
+  await confirmFile(store, file)
 
   const io = testIo({ deny: new Set([file]) })
   const result = await store.restore('s1', 3, { workspaceRoot: work, io })
@@ -302,11 +309,13 @@ test('P1-33: the rescue copy restores the state before the restore on rollback',
   await fs.writeFile(file, 'before')
   await captureFile(store, work, file)
   await fs.writeFile(file, 'after')
+  await confirmFile(store, file)
 
   const io = testIo({ deny: new Set([path.join(work, 'other.txt')]) })
   const other = path.join(work, 'other.txt')
   await captureFile(store, work, other)
   await fs.writeFile(other, 'other-after')
+  await confirmFile(store, other)
   const result = await store.restore('s1', 3, { workspaceRoot: work, io })
   assert.equal(result.failed.length, 1)
   assert.equal(await fs.readFile(file, 'utf8'), 'before', '成功的那份已经写回')
@@ -328,6 +337,7 @@ test('P1-33: the rescue copy keeps the relative path inside the snapshot directo
   await fs.writeFile(file, 'before')
   await captureFile(store, work, file)
   await fs.writeFile(file, 'after')
+  await confirmFile(store, file)
 
   const io = testIo({ deny: new Set([file]) })
   await store.restore('s1', 3, { workspaceRoot: work, io })
@@ -545,6 +555,8 @@ test('P1-34: edit and apply_patch are captured like write', async () => {
   await fs.writeFile(added, 'created')
   await fs.writeFile(moved, 'created')
   await fs.rm(removed)
+  await rewind.confirm(exec('edit', { file_path: edited }), editReceipts, { isError: false })
+  await rewind.confirm(exec('apply_patch', { input: patch }), patchReceipts, { isError: false })
   const plan = await rewind.plan({ sessionId: 's1', seq: 1 })
   assert.deepEqual(
     plan.files.map((file) => [path.basename(file.path), file.action]).sort(),
@@ -585,6 +597,7 @@ test('P1-31: apply writes files through the host filesystem, not bare fs', async
   await fs.writeFile(file, 'before')
   await captureFile(store, work, file)
   await fs.writeFile(file, 'after')
+  await confirmFile(store, file)
 
   const host = fakeHostFs(work, new Set([file]))
   const live = fakeSession('s1', [appended(0, 'system/message'), appended(1)], { cwd: work })
@@ -841,6 +854,7 @@ test('a preview cannot expand to new paths or overwrite changed contents', async
   const first = await rewind.plan(request)
   await captureFile(store, work, target)
   await fs.writeFile(target, 'new')
+  await confirmFile(store, target)
   await assert.rejects(rewind.apply({ ...request, planToken: first.planToken }), { appCode: 'rewind-stale' })
   const next = await rewind.plan(request)
   await fs.writeFile(target, 'edited outside the agent')
@@ -856,6 +870,7 @@ test('a missed initial snapshot blocks an intermediate restore', async () => {
   await fs.writeFile(file, 'intermediate')
   await captureFile(store, work, file, 4)
   await fs.writeFile(file, 'last')
+  await confirmFile(store, file, 4)
   const plan = await planFiles(store, work, 0)
   assert.deepEqual(plan.files, [])
   assert.deepEqual(plan.skipped, [{ path: file, reason: 'too-large' }])
@@ -874,7 +889,7 @@ test('only snapshots in the requested range need to be read', async () => {
     readFile: async file => {
       if (!file.endsWith('.json') || file.endsWith('.journal.json')) throw Object.assign(new Error(), { code: 'ENOENT' })
       reads++
-      return JSON.stringify({ path: target, existed: false, root: work, anchorSeq: 5001 })
+      return JSON.stringify({ path: target, existed: false, root: work, anchorSeq: 5001, postHash: null })
     },
   }
   const plan = await planFiles(createSnapshotStore({ root, fs: fake }), work, 5000)
@@ -889,6 +904,7 @@ for (const mode of ['continue', 'rollback']) {
     await fs.writeFile(file, 'before')
     await captureFile(store, work, file, 1)
     await fs.writeFile(file, 'after')
+    await confirmFile(store, file, 1)
     const { live, rewind, request, ctx, fsService } = transaction(work, store)
     const original = live.append
     live.append = () => { throw new Error('no marker') }
@@ -914,6 +930,7 @@ test('flush failure after append only retries persistence, never file writes or 
   await fs.writeFile(file, 'before')
   await captureFile(store, work, file, 1)
   await fs.writeFile(file, 'after')
+  await confirmFile(store, file, 1)
   const { live, rewind, request, ctx, fsService } = transaction(work, store)
   let fail = true
   ctx.get('sessions').flush = async () => { if (fail) throw new Error('flush interrupted') }
@@ -937,6 +954,7 @@ test('two captures at the same anchor preserve the first version', async () => {
   await fs.writeFile(file, 'intermediate')
   await captureFile(store, work, file, 1)
   await fs.writeFile(file, 'final')
+  await confirmFile(store, file, 1)
   await store.restore('s1', 0, { workspaceRoot: work, io: testIo() })
   assert.equal(await fs.readFile(file, 'utf8'), 'original')
 })
@@ -955,6 +973,7 @@ test('expiration leaves no contents or paths and cannot promote an intermediate 
   await fs.writeFile(file, 'intermediate')
   await captureFile(store, work, file, 4)
   await fs.writeFile(file, 'last')
+  await confirmFile(store, file, 4)
   const fresh = createSnapshotStore({ root })
   await fresh.sweep()
   await assert.rejects(fs.stat(entry.file), /ENOENT/)
@@ -975,6 +994,7 @@ test('a sweep interrupted while saving expiry markers never drops the only origi
   const file = path.join(work, 'private.txt')
   await fs.writeFile(file, 'before')
   await captureFile(store, work, file)
+  await confirmFile(store, file)
   const broken = createSnapshotStore({ root, now: () => Date.now() + MAX_AGE_MS + 1000,
     fs: { ...fs, async rename(source, dest) {
       if (dest.endsWith('skipped.jsonl')) throw new Error('disk full')
@@ -993,6 +1013,7 @@ test('a multi-file restore survives a lost completion record and avoids per-file
     await fs.writeFile(file, 'original')
     await captureFile(store, work, file)
     await fs.writeFile(file, 'latest')
+    await confirmFile(store, file)
   }
   let writes = 0
   const interrupted = createSnapshotStore({ root, fs: {
@@ -1025,6 +1046,7 @@ test('a rescue copy failure is detected before any workspace file changes', asyn
     await fs.writeFile(file, 'before')
     await captureFile(store, work, file)
     await fs.writeFile(file, 'after')
+    await confirmFile(store, file)
   }
   const broken = createSnapshotStore({ root, fs: {
     ...fs, async rename(source, dest) {
@@ -1089,4 +1111,55 @@ test('a new human turn appended after preview invalidates apply before cancellin
   await live.append('user/message', { id: 'u-new', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'new turn' }] })
   await assert.rejects(scoped.apply({ ...request, planToken: plan.planToken }), { appCode: 'rewind-stale' })
   assert.equal(cancelled, false, 'must reject stale preview before cancelling a new turn')
+})
+
+test('snapshots missing postHash (>1 MiB writes, >1 MiB creates, legacy, or mid-chain) are skipped as unverified', async () => {
+  const { root, work, store } = await storeFixture()
+
+  // 1. Existing file overwritten with >1 MiB (no postHash), then manually edited down.
+  const largeEdit = path.join(work, 'large-edit.txt')
+  await fs.writeFile(largeEdit, 'v0')
+  await captureFile(store, work, largeEdit, 2)
+  await fs.writeFile(largeEdit, Buffer.alloc(1024 * 1024 + 1, 0x62))
+  await confirmFile(store, largeEdit, 2)
+  await fs.writeFile(largeEdit, 'manual-small')
+
+  // 2. Newly created >1 MiB file (no postHash), then manually edited down.
+  const largeCreate = path.join(work, 'large-create.txt')
+  await captureFile(store, work, largeCreate, 2)
+  await fs.writeFile(largeCreate, Buffer.alloc(1024 * 1024 + 1, 0x63))
+  await confirmFile(store, largeCreate, 2)
+  await fs.writeFile(largeCreate, 'manual-keep')
+
+  // 3. Legacy pre-0.9.3 snapshot without postHash.
+  const legacy = path.join(work, 'legacy.txt')
+  await fs.writeFile(legacy, 'v0')
+  await captureFile(store, work, legacy, 2)
+  await fs.writeFile(legacy, 'manual-legacy')
+
+  // 4. First snapshot in a chain missing postHash before the second tool write.
+  const chain = path.join(work, 'chain-unverified.txt')
+  await fs.writeFile(chain, 'v0')
+  await captureFile(store, work, chain, 2)
+  await fs.writeFile(chain, 'v1')
+  await captureFile(store, work, chain, 4)
+  await fs.writeFile(chain, 'v2')
+  await confirmFile(store, chain, 4)
+
+  const plan = await planFiles(store, work, 0)
+  assert.deepEqual(plan.files, [])
+  assert.deepEqual(plan.skipped, [
+    { path: chain, reason: 'unverified-after-tool' },
+    { path: largeCreate, reason: 'unverified-after-tool' },
+    { path: largeEdit, reason: 'unverified-after-tool' },
+    { path: legacy, reason: 'unverified-after-tool' },
+  ])
+  const result = await store.restore('s1', 0, { workspaceRoot: work, io: testIo() })
+  assert.equal(result.restored, 0)
+  assert.equal(result.deleted, 0)
+  assert.equal(await fs.readFile(largeEdit, 'utf8'), 'manual-small')
+  assert.equal(await fs.readFile(largeCreate, 'utf8'), 'manual-keep')
+  assert.equal(await fs.readFile(legacy, 'utf8'), 'manual-legacy')
+  assert.equal(await fs.readFile(chain, 'utf8'), 'v2')
+  void root
 })

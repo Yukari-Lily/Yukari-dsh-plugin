@@ -256,7 +256,7 @@ export async function readSkill(key, form, selected) {
   const found = await locate(key, form, selected)
   const head = await readHead(skillFile(found.base, key, form), MAX_TEXT_BYTES)
   const item = await describeEntry(found.base, found.state, key, form)
-  return { item: { ...item, revision: head.revision }, text: head.text, truncated: head.size > MAX_TEXT_BYTES }
+  return { item, text: head.text, truncated: head.size > MAX_TEXT_BYTES }
 }
 
 /** Write a file atomically: the visible path is either old or new, never half. */

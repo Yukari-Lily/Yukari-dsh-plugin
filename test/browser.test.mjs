@@ -1286,3 +1286,63 @@ test('persistent profile saves and clears session cookies on graceful close whil
   await temp.close()
   assert.equal(existsSync(cookieFile), false)
 })
+
+test('expired session cookie snapshots are discarded instead of restored and save failures warn without deleting', async t => {
+  const dir = await temporary(t)
+  const profile = path.join(dir, 'profile')
+  const cookieFile = path.join(profile, 'dsh-session-cookies.json')
+  const executable = path.join(dir, 'chrome')
+  await writeFile(executable, '#!/bin/sh\nexit 0\n')
+  await chmod(executable, 0o755)
+  const { mkdirSync, writeFileSync } = await import('node:fs')
+  mkdirSync(profile, { recursive: true })
+  const staleAt = Date.now() - 15 * 24 * 60 * 60 * 1000
+  writeFileSync(cookieFile, JSON.stringify({
+    version: 1,
+    savedAt: staleAt,
+    cookies: [{ name: 'cookie2', value: 'old', domain: '.goofish.com', path: '/', expires: -1, session: true }],
+  }))
+  const restored = []
+  let failGetCookies = false
+  const make = () => new BrowserManager({
+    executablePath: executable,
+    userDataDir: profile,
+    homeDir: path.join(dir, 'home'),
+    screenshotDir: path.join(dir, 'shots'),
+    settleMs: 0,
+  }, { ensureReady: async () => executable, environment: async () => ({}) }, {
+    launch: async options => ({ options, endpoint: 'ws://127.0.0.1:9125/devtools/browser/ck2', stop: async () => {} }),
+    connect: async () => {
+      const client = fakeCdpClient([])
+      const send = client.send.bind(client)
+      client.send = async (method, params = {}) => {
+        if (method === 'Storage.getCookies') {
+          if (failGetCookies) throw new Error('getCookies boom')
+          return { cookies: [{ name: 'cookie2', value: 'fresh', domain: '.goofish.com', path: '/', expires: -1, session: true }] }
+        }
+        if (method === 'Storage.setCookies') { restored.push(...params.cookies); return {} }
+        return send(method, params)
+      }
+      return client
+    },
+  })
+
+  const expired = make()
+  await expired.tabs('list')
+  assert.deepEqual(restored, [])
+  assert.equal(existsSync(cookieFile), false)
+  // Save fresh cookie, then ensure a failing getCookies logs a warning and keeps the snapshot.
+  await expired.close()
+  assert.equal(existsSync(cookieFile), true)
+
+  const warnings = []
+  const origWarn = console.warn
+  console.warn = (...args) => warnings.push(args.join(' '))
+  t.after(() => { console.warn = origWarn })
+  const second = make()
+  await second.tabs('list')
+  failGetCookies = true
+  await second.close()
+  assert.equal(existsSync(cookieFile), true)
+  assert.ok(warnings.some(line => line.includes('getCookies boom')), `expected warning, got: ${warnings.join('; ')}`)
+})

@@ -153,7 +153,6 @@ export function mountPanel(routes = {}, options = {}) {
       return () => disposer?.()
     },
     logger: { warn: () => {}, info: () => {} },
-    get: () => undefined,
   }
   for (const name of module.inject ?? []) {
     if (!(name in ctx)) ctx[name] = {}
