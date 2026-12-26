@@ -173,7 +173,8 @@ function AgentBrowser({ t, useTabInfo }) {
       if (blocking || navigating || tabAction) { setDraft(null); setError('') }
       return reply
     } catch (e) {
-      if (channel.current !== connection || type === 'hover' || e.status === 409 || e.name === 'AbortError') return
+      const ignoreStale = ['hover', 'move', 'down', 'up', 'click', 'wheel', 'key', 'text', 'copy', 'cut', 'selectAll', 'undo', 'redo', 'cursor', 'resize'].includes(type)
+      if (channel.current !== connection || type === 'hover' || (e.status === 409 && ignoreStale) || e.name === 'AbortError') return
       setError(messageOf(e))
     } finally {
       if (type === 'close' && args.id) closing.current.delete(args.id)
@@ -195,7 +196,9 @@ function AgentBrowser({ t, useTabInfo }) {
     const url = pendingAddress.current
     pendingAddress.current = null
     if (manual) { setBusy(false); return }
-    send(active ? 'open' : 'start', { url })
+    // Only `start` owns `busy`; clear it before handing off to `open`.
+    if (active) { setBusy(false); void send('open', { url }) }
+    else void send('start', { url })
   }, [view])
   React.useEffect(() => {
     setDraft(null)
@@ -284,7 +287,7 @@ function AgentBrowser({ t, useTabInfo }) {
             button('bLarger', 'plus', () => zoomBy(1), zoom === CAST_ZOOM.at(-1))),
           menuItem(desktop ? 'bFit' : 'bActual', desktop ? 'fit' : 'desktop', () => { setZoom(100); setDesktop(!desktop) }),
           url && menuItem('bCopyLink', 'link', () => copy(url)),
-          active && menuItem('bCloseTab', 'close', () => send('close')),
+          active && menuItem('bCloseTab', 'close', () => send('close', { id: active.id })),
           active && h('div', { className: 'yk-castInfo' },
             h('span', null, browserModeLabel(t, view)), h('span', null, t(view.blockWebRtcApi === false ? 'bRtcUdpOnly' : 'bRtcOff')))))),
 

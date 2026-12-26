@@ -1425,7 +1425,7 @@ async function caseRewindHiding() {
   const ActionBar = ({ extraActions }) => h('div', { className: 'hostActions' }, extraActions ?? null)
   const HostUserRow = ({ actions }) => h('div', { className: 'hostRow' }, typeof actions === 'function' ? actions('value') : null)
   const chatNode = { options: { key: 'user' }, component: (props) => h(HostUserRow, { actions: () => h(ActionBar, {}) }) }
-  const cut = { start: 9, target: 9, marker: 47, ids: ['u9', 'a10'] }
+  const cut = { start: 9, target: 9, marker: 47, ids: ['u9', 'a10'], turns: [30] }
   const panel = mountPanel({
     ...routes,
     '/rewind/api/cuts': (url) => (url.includes('sessionId=s1') ? { ok: true, cuts: [cut] } : { ok: true, cuts: [] }),
@@ -1435,6 +1435,19 @@ async function caseRewindHiding() {
   const scope = document.createElement('div')
   scope.setAttribute('data-conversation-session', 's1')
   document.body.appendChild(scope)
+  const rail = document.createElement('nav')
+  rail.setAttribute('aria-label', '轮次导航')
+  const markOf = (index, label) => {
+    const button = document.createElement('button')
+    button.setAttribute('data-index', String(index))
+    button.setAttribute('aria-label', label)
+    rail.appendChild(button)
+    return button
+  }
+  const mark29 = markOf(0, '跳转到第 29 轮')
+  const mark30 = markOf(1, '跳转到第 30 轮')
+  const mark31 = markOf(2, '跳转到第 31 轮')
+  scope.appendChild(rail)
   const rowOf = (key, tag, turn) => {
     const element = document.createElement('div')
     element.setAttribute('data-chat-flow-key', key)
@@ -1458,6 +1471,9 @@ async function caseRewindHiding() {
   assert.equal(hidden(answer), true, 'the assistant row inside the span is hidden')
   assert.equal(hidden(checkpoint), false, 'a row appended after the marker stays visible')
   assert.equal(hidden(later), false, 'the next user message stays visible')
+  assert.equal(hidden(mark29), false, 'the previous turn mark stays visible')
+  assert.equal(hidden(mark30), true, 'the rewound turn mark is hidden')
+  assert.equal(hidden(mark31), false, 'the post-rewind turn mark stays visible')
 
   const facts = [
     { key: '1:u9', tag: 9, turn: '30' },

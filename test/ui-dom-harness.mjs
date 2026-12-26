@@ -194,6 +194,9 @@ export function mountPanel(routes = {}, options = {}) {
     }
     // 不在 act 里卸载：node:test 退出阶段 act 会留下一个永不落地的微任务。
     reactRoot.unmount()
+    // React 的调度任务可能排在 setImmediate；先让它跑完再关 window，否则
+    // 回调会访问已经被清掉的全局 window。
+    await new Promise(resolve => setImmediate(resolve))
     dom.window.close()
     for (const key of ['window', 'document', 'localStorage', 'fetch', 'MutationObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'ResizeObserver', 'IntersectionObserver', 'IS_REACT_ACT_ENVIRONMENT']) {
       delete globalThis[key]

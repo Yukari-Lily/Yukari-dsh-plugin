@@ -3108,17 +3108,46 @@ window.__ModuleLoader__.load({
       }
 
       const disconnected = () => new DOMException('Disconnected', 'AbortError')
+      const timeoutError = () => new Error('浏览器响应超时，请稍后重试')
+      const budgetFor = action => action?.type === 'start' ? 45000 : 25000
       const sendLive = (target, action) => new Promise((resolve, reject) => {
         if (signal.aborted || live !== target || target.readyState !== 1) return reject(disconnected())
         const key = ++id
-        target.send(JSON.stringify({ id: key, action }))
-        pending.set(key, { resolve, reject })
+        const timer = setTimeout(() => {
+          if (!pending.delete(key)) return
+          reject(timeoutError())
+        }, budgetFor(action))
+        try {
+          target.send(JSON.stringify({ id: key, action }))
+        } catch (error) {
+          clearTimeout(timer)
+          return reject(error)
+        }
+        pending.set(key, {
+          resolve: value => { clearTimeout(timer); resolve(value) },
+          reject: error => { clearTimeout(timer); reject(error) },
+        })
       })
+      const isInputAction = action => ['hover', 'move', 'down', 'up', 'click', 'wheel', 'key', 'text', 'copy', 'cut', 'selectAll', 'undo', 'redo', 'cursor'].includes(action?.type)
       const send = action => {
         if (signal.aborted) return Promise.reject(signal.reason)
         const target = live
-        if (target) return httpTail ? httpTail.then(() => sendLive(target, action)) : sendLive(target, action)
-        const run = () => postJson(API.browser + '/control', action, signal)
+        // Keep input ordered across reconnects while letting toolbar commands bypass a stalled HTTP fallback POST.
+        if (target) return httpTail && isInputAction(action) ? httpTail.then(() => sendLive(target, action)) : sendLive(target, action)
+        const run = () => {
+          const local = new AbortController()
+          let timedOut = false
+          const onParentAbort = () => local.abort(signal.reason)
+          signal.addEventListener('abort', onParentAbort, { once: true })
+          const timer = setTimeout(() => { timedOut = true; local.abort(timeoutError()) }, budgetFor(action))
+          return postJson(API.browser + '/control', action, local.signal).catch(error => {
+            if (timedOut && !signal.aborted) throw timeoutError()
+            throw error
+          }).finally(() => {
+            clearTimeout(timer)
+            signal.removeEventListener('abort', onParentAbort)
+          })
+        }
         const request = httpTail ? httpTail.then(run) : run()
         const done = httpTail = request.catch(() => {})
         done.then(() => { if (httpTail === done) httpTail = undefined })
@@ -3204,16 +3233,22 @@ window.__ModuleLoader__.load({
 
     const castFlags = e => ({ alt: e.altKey, control: e.ctrlKey, meta: e.metaKey, shift: e.shiftKey })
 
-    // Leading events go out immediately. Keep at most two requests in
-    // flight, accumulating wheel distance and replacing obsolete positions.
+    // Leading events go out immediately. Keep at most two requests in flight,
+    // accumulating wheel distance and replacing obsolete pointer positions so
+    // clicks and drags never stall behind a backlog of stale hovers.
     function castMotion(send, onHover) {
       let pending, latest, inFlight = 0
+      const withAge = args => {
+        if (typeof args?.t !== 'number') return args
+        const { t, ...rest } = args
+        return { ...rest, age: Math.max(0, Math.round(performance.now() - t)) }
+      }
       const flush = () => {
-        if (!pending) return
+        if (!pending || inFlight >= 2) return
         const event = latest = pending
         pending = undefined
         inFlight++
-        send(event.type, event.args).then(reply => {
+        send(event.type, withAge(event.args)).then(reply => {
           if (reply && event === latest && event.type === 'hover') onHover(reply.cursor)
         }).finally(() => {
           inFlight--
@@ -3242,6 +3277,7 @@ window.__ModuleLoader__.load({
       const move = React.useMemo(() => castMotion(send, cursor => {
         if (screen.current && !drag.current) screen.current.style.cursor = cursor || 'default'
       }), [version])
+      const ageOf = e => Math.max(0, Math.round(performance.now() - e.timeStamp))
       const point = e => {
         const box = screen.current.getBoundingClientRect()
         const unit = value => Math.max(0, Math.min(1, value))
@@ -3287,10 +3323,10 @@ window.__ModuleLoader__.load({
         if (down.touch) {
           if (!cancel && !down.scroll) {
             focusAt(e)
-            send('click', { ...point(e), double: down.clickCount === 2 })
+            send('click', { ...point(e), double: down.clickCount === 2, age: ageOf(e) })
           }
         } else {
-          send('up', { ...point(e), ...castFlags(e), button: down.button, clickCount: down.clickCount })
+          send('up', { ...point(e), ...castFlags(e), button: down.button, clickCount: down.clickCount, age: ageOf(e) })
         }
       }
       const canvasProps = {
@@ -3311,7 +3347,7 @@ window.__ModuleLoader__.load({
           drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, version, touch, button, clickCount }
           if (touch) return
           focusAt(e)
-          send('down', { ...point(e), ...castFlags(e), button, buttons: e.buttons, clickCount })
+          send('down', { ...point(e), ...castFlags(e), button, buttons: e.buttons, clickCount, age: ageOf(e) })
         },
         onPointerMove: e => {
           if (!version || !e.isPrimary) return
@@ -3323,8 +3359,8 @@ window.__ModuleLoader__.load({
               Object.assign(down, { x: e.clientX, y: e.clientY, scroll: true })
             }
           } else if (down) {
-            move.push('move', { ...point(e), ...castFlags(e), button: down.button, buttons: e.buttons })
-          } else if (e.pointerType !== 'touch') move.push('hover', { ...point(e), ...castFlags(e) })
+            move.push('move', { ...point(e), ...castFlags(e), button: down.button, buttons: e.buttons, t: e.timeStamp })
+          } else if (e.pointerType !== 'touch') move.push('hover', { ...point(e), ...castFlags(e), t: e.timeStamp })
         },
         onPointerUp: e => release(e),
         onPointerCancel: e => release(e, true),
@@ -3546,7 +3582,8 @@ window.__ModuleLoader__.load({
           if (blocking || navigating || tabAction) { setDraft(null); setError('') }
           return reply
         } catch (e) {
-          if (channel.current !== connection || type === 'hover' || e.status === 409 || e.name === 'AbortError') return
+          const ignoreStale = ['hover', 'move', 'down', 'up', 'click', 'wheel', 'key', 'text', 'copy', 'cut', 'selectAll', 'undo', 'redo', 'cursor', 'resize'].includes(type)
+          if (channel.current !== connection || type === 'hover' || (e.status === 409 && ignoreStale) || e.name === 'AbortError') return
           setError(messageOf(e))
         } finally {
           if (type === 'close' && args.id) closing.current.delete(args.id)
@@ -3568,7 +3605,9 @@ window.__ModuleLoader__.load({
         const url = pendingAddress.current
         pendingAddress.current = null
         if (manual) { setBusy(false); return }
-        send(active ? 'open' : 'start', { url })
+        // Only `start` owns `busy`; clear it before handing off to `open`.
+        if (active) { setBusy(false); void send('open', { url }) }
+        else void send('start', { url })
       }, [view])
       React.useEffect(() => {
         setDraft(null)
@@ -3657,7 +3696,7 @@ window.__ModuleLoader__.load({
                 button('bLarger', 'plus', () => zoomBy(1), zoom === CAST_ZOOM.at(-1))),
               menuItem(desktop ? 'bFit' : 'bActual', desktop ? 'fit' : 'desktop', () => { setZoom(100); setDesktop(!desktop) }),
               url && menuItem('bCopyLink', 'link', () => copy(url)),
-              active && menuItem('bCloseTab', 'close', () => send('close')),
+              active && menuItem('bCloseTab', 'close', () => send('close', { id: active.id })),
               active && h('div', { className: 'yk-castInfo' },
                 h('span', null, browserModeLabel(t, view)), h('span', null, t(view.blockWebRtcApi === false ? 'bRtcUdpOnly' : 'bRtcOff')))))),
 
@@ -8901,6 +8940,12 @@ window.__ModuleLoader__.load({
       return first === -1 ? null : [first, last]
     }
 
+    // Localized labels used by DSH's TurnNavigator `<nav>` rail.
+    const TURN_RAIL_LABELS = new Set([
+      '轮次导航', 'Turn navigation', 'ターン移動', 'Navegación por turnos',
+      'Navigation entre les tours', 'Rundennavigation', 'Навигация по ходам', 'Navegação entre turnos',
+    ])
+
     // One observer per visible transcript, only while it actually has cuts.
     function watchTranscript(scope, sessionId) {
       let watcher = rewindScopes.get(scope)
@@ -8921,12 +8966,28 @@ window.__ModuleLoader__.load({
         const update = () => {
           frame = undefined
           if (scope.getAttribute('data-conversation-session') !== sessionId) return stop()
+          const cuts = rewindCuts.get(sessionId) ?? []
           const list = [...scope.querySelectorAll('[data-chat-flow-key]')]
           const facts = list.map(rowFactsOf)
           const wanted = new Set()
-          for (const cut of rewindCuts.get(sessionId) ?? []) {
+          const hiddenTurns = new Set()
+          for (const cut of cuts) {
             const range = rewindHiddenRange(facts, cut)
             if (range) for (let i = range[0]; i <= range[1]; i++) wanted.add(list[i])
+            if (Array.isArray(cut?.turns)) {
+              for (const turn of cut.turns) if (Number.isSafeInteger(turn)) hiddenTurns.add(turn)
+            }
+          }
+          if (hiddenTurns.size > 0) {
+            for (const nav of scope.querySelectorAll('nav')) {
+              const isRail = TURN_RAIL_LABELS.has(nav.getAttribute('aria-label'))
+                || (!nav.closest('[data-chat-flow]') && nav.querySelector('button[data-index][aria-label]') !== null)
+              if (!isRail) continue
+              for (const mark of nav.querySelectorAll('button[data-index]')) {
+                const match = /\d+/.exec(mark.getAttribute('aria-label') ?? '')
+                if (match && hiddenTurns.has(Number(match[0]))) wanted.add(mark)
+              }
+            }
           }
           for (const row of hidden.keys()) if (!wanted.has(row)) reveal(row)
           for (const row of wanted) {
@@ -8942,11 +9003,12 @@ window.__ModuleLoader__.load({
             observer = new MutationObserver(records => {
               if (records.some(r => r.type === 'childList'
                 ? [...r.addedNodes, ...r.removedNodes].some(node => node.nodeType === 1 &&
-                  (node.hasAttribute('data-chat-flow-key') || node.querySelector('[data-chat-flow-key]')))
+                  (node.hasAttribute('data-chat-flow-key') || node.hasAttribute('data-index')
+                    || node.tagName === 'NAV' || node.querySelector('[data-chat-flow-key], nav, button[data-index]')))
                 : r.attributeName !== 'style' || hidden.has(r.target))) schedule()
             })
             observer.observe(scope, { childList: true, subtree: true, attributes: true,
-              attributeFilter: ['style', 'data-chat-node-key', 'data-chat-flow-key', 'data-chat-turn'] })
+              attributeFilter: ['style', 'aria-label', 'data-chat-node-key', 'data-chat-flow-key', 'data-chat-turn'] })
           }
           if (frame === undefined) frame = requestAnimationFrame(update)
         }

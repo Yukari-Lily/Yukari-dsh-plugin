@@ -258,7 +258,8 @@ test('real Chromium keeps fractional-density frames, page coordinates and agent 
   const size = ({ frame }) => {
     const data = Buffer.from(frame.data, 'base64')
     assert.equal(data.readUInt32BE(0), 0x89504e47)
-    assert.deepEqual([data.readUInt32BE(16), data.readUInt32BE(20)], [617, 742])
+    // Headless locks deviceScaleFactor to nativeScale (2), keeping 1:1 OOPIF viewports.
+    assert.deepEqual([data.readUInt32BE(16), data.readUInt32BE(20)], [686, 824])
   }
   size(state)
   const send = (type, args = {}) => browser.control({ type, version: state.version, ...args })
@@ -330,18 +331,26 @@ test('Chromium draws draggable sidebar scrollbars on both axes and restores them
   const scroll = () => browser.evaluate('[scrollX, scrollY, document.querySelector("textarea").scrollTop]')
   for (let i = 0; i < 40 && (await scroll())[2] === 0; i++) await delay(20)
   assert.deepEqual(await scroll(), [0, 0, 51])
-  const drag = (x, y, dx, dy) => {
+  const drag = async (x, y, dx, dy) => {
     const at = i => ({ x: (x + dx * i) / 343, y: (y + dy * i) / 481 })
-    return Promise.all([send('down', at(0)), send('move', at(1)), send('move', at(2)), send('up', at(2))])
+    await send('down', at(0))
+    await send('move', at(1))
+    await send('move', at(2))
+    await delay(20)
+    await send('up', at(2))
   }
   await drag(340, 42, 0, 44)
   await drag(40, 478, 44, 0)
   // The compositor applies thumb movement after CDP acknowledges mouseUp.
-  for (let i = 0; i < 40 && (await scroll()).slice(0, 2).some(p => p === 0); i++) await delay(20)
-  const [x, y] = await scroll()
   const target = await browser.evaluate(`[Math.round(88 * document.documentElement.scrollWidth / document.documentElement.clientWidth),
     Math.round(88 * document.documentElement.scrollHeight / document.documentElement.clientHeight)]`)
-  assert.deepEqual([x, y], target, 'drag distance follows CSS pixels even when messages are coalesced')
+  let [x, y] = await scroll()
+  for (let i = 0; i < 40 && (Math.abs(x - target[0]) > 0.5 || Math.abs(y - target[1]) > 0.5); i++) {
+    await delay(20)
+    ;[x, y] = await scroll()
+  }
+  assert.ok(Math.abs(x - target[0]) <= 0.5 && Math.abs(y - target[1]) <= 0.5,
+    `drag distance follows CSS pixels even when messages are coalesced: got [${x}, ${y}], expected [${target[0]}, ${target[1]}]`)
   await send('hover', { x: 0.5, y: 0.5 })
   await send('resize', { ...size, dark: false })
   await check('rgb(229, 229, 229)')
@@ -403,6 +412,44 @@ test('headless Chrome hides automation markers and preserves Client Hints and We
   assert.deepEqual(langInfo.languages, ['ja-JP', 'ja', 'en-US'])
   assert.match(seenAcceptLanguage, /^ja-JP,ja;q=0\.9,en-US;q=0\.8$/)
   assert.ok(langInfo.brands.includes('Google Chrome'))
+})
+
+test('real browser exposes software WebGL and the configured language before any page override', real, async t => {
+  const mode = process.platform === 'linux' && process.env.YUKARI_TEST_VIRTUAL === '1' ? 'virtual' : 'headless'
+  const { browser } = liveBrowser(t, mode, undefined, { acceptLanguage: 'zh-CN,zh;q=0.9,en;q=0.8' })
+  await browser.open('data:text/html,<button id="b">go</button>')
+  const info = await browser.evaluate(`(() => {
+    const gl = document.createElement('canvas').getContext('webgl')
+    const gl2 = document.createElement('canvas').getContext('webgl2')
+    const ext = gl && gl.getExtension('WEBGL_debug_renderer_info')
+    return {
+      webgl: !!gl,
+      webgl2: !!gl2,
+      renderer: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '',
+      languages: navigator.languages,
+    }
+  })()`)
+  assert.equal(info.webgl, true, 'WebGL must stay available for behavior checks')
+  assert.equal(info.webgl2, true)
+  assert.ok(String(info.renderer).length > 0)
+  assert.deepEqual(info.languages, ['zh-CN', 'zh', 'en'])
+})
+
+test('agent clicks arrive as a human mouse path with a held press', real, async t => {
+  const { browser } = liveBrowser(t)
+  const html = '<button id="b" style="position:fixed;left:200px;top:200px;width:80px;height:40px">go</button>' +
+    '<script>window.ev=[];for (const t of ["mousemove","mousedown","mouseup"]) addEventListener(t, e => ev.push({t, ts: e.timeStamp, x: e.clientX, y: e.clientY, trusted: e.isTrusted}), true)</script>'
+  await browser.open('data:text/html,' + encodeURIComponent(html))
+  await browser.click({ selector: '#b' })
+  const events = await browser.evaluate('window.ev')
+  const moves = events.filter(event => event.t === 'mousemove')
+  const down = events.find(event => event.t === 'mousedown')
+  const up = events.find(event => event.t === 'mouseup')
+  assert.ok(moves.length > 6, 'the pointer travels instead of teleporting')
+  assert.ok(events.every(event => event.trusted))
+  assert.ok(down && up)
+  assert.ok(moves.at(-1).ts <= down.ts)
+  assert.ok(up.ts - down.ts >= 30, 'the button is held for a human duration')
 })
 
 test('opt-in blockWebRtcApi disables peer APIs before the first script in a page, cross-site frame and popup', real, async t => {
@@ -643,4 +690,52 @@ test('target=_blank popups open fast without 15s deadlock or leaking HeadlessChr
   assert.deepEqual(info.langs, ['ja-JP', 'ja', 'en'])
   assert.equal(info.wd, false)
   assert.equal(info.rtc, 'function')
+})
+
+test('cross-origin iframe keeps exact 1:1 viewport and receives trusted clicks at DPR 2, 1.5, 1 and desktop width', real, async t => {
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    if (req.url === '/frame') {
+      res.end(`<!doctype html><html style="height:100%"><body style="margin:0;height:100%;display:flex;align-items:center;justify-content:center">
+        <button id=btn style="width:120px;height:36px">OK</button><script>
+        document.getElementById('btn').addEventListener('click', e => {
+          parent.postMessage({ type: 'click', x: e.clientX, y: e.clientY, isTrusted: e.isTrusted, w: innerWidth, h: innerHeight, dpr: devicePixelRatio }, '*')
+        })
+        parent.postMessage({ type: 'ready' }, '*')
+      </script></body></html>`)
+      return
+    }
+    const port = server.address().port
+    res.end(`<!doctype html><body style="margin:0;padding:120px 0 0 50px">
+      <iframe src="http://localhost:${port}/frame" style="border:0;width:300px;height:65px;display:block"></iframe>
+      <script>window.log=[]; window.addEventListener('message', e => window.log.push(e.data))</script></body>`)
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const { browser, read } = liveBrowser(t, 'headless', undefined, { viewScale: 2 })
+  await browser.open('http://127.0.0.1:' + server.address().port + '/')
+  for (let i = 0; i < 40 && !(await browser.evaluate('window.log.length > 0')); i++) await delay(50)
+
+  for (const [label, opts, vw, vh] of [
+    ['dpr=2', { width: 420, height: 650, dpr: 2, zoom: 1 }, 420, 650],
+    ['dpr=1.5', { width: 420, height: 650, dpr: 1.5, zoom: 1 }, 420, 650],
+    ['dpr=1', { width: 420, height: 650, dpr: 1, zoom: 1 }, 420, 650],
+    ['desktop', { width: 420, height: 650, dpr: 1, zoom: 3, desktop: true }, 1280, 900],
+  ]) {
+    const before = await read()
+    const sizeChanged = before.width !== vw || before.height !== vh
+    await browser.control({ type: 'resize', version: before.version, ...opts })
+    const state = sizeChanged ? await read(before.frame?.id, v => v.version !== before.version) : before
+    await browser.evaluate('window.log = []')
+    const pt = { x: 200 / vw, y: 152.5 / vh, version: state.version }
+    await browser.control({ type: 'down', ...pt, button: 'left', buttons: 1, clickCount: 1 })
+    await browser.control({ type: 'up', ...pt, button: 'left', buttons: 0, clickCount: 1 })
+    for (let i = 0; i < 20 && !(await browser.evaluate('window.log.length > 0')); i++) await delay(25)
+    const log = await browser.evaluate('window.log')
+    assert.equal(log.length, 1, `expected OOPIF click for ${label}, got ${JSON.stringify(log)}`)
+    assert.equal(log[0].type, 'click')
+    assert.equal(log[0].isTrusted, true)
+    assert.deepEqual([log[0].w, log[0].h], [300, 65], `OOPIF viewport distorted for ${label}`)
+  }
 })

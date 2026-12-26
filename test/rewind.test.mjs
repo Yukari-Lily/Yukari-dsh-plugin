@@ -78,9 +78,25 @@ test('planCut takes the target and everything after it', () => {
 
 test('cutsOf reads the spans back out of the log', () => {
   const events = [appended(0, 'system/message'), appended(1), appended(2), replacement(3, 2, 2)]
-  assert.deepEqual(cutsOf(events), [{ start: 2, target: 2, marker: 3, ids: [] }])
+  assert.deepEqual(cutsOf(events), [{ start: 2, target: 2, marker: 3, ids: [], turns: [] }])
   // 普通用户消息不会被当成标记。
   assert.deepEqual(cutsOf([appended(0, 'system/message'), appended(1)]), [])
+  // 完整轮次按 opening user message 归属：撤整轮隐藏该轮，仅撤 steering 保留该轮。
+  const turnEvent = (seq, type, turn) => ({ seq, type, data: { turn } })
+  const withTurns = [
+    turnEvent(0, 'turn/start', 1),
+    appended(1, 'user/message', 't1'),
+    appended(2, 'assistant/message', 'a1'),
+    turnEvent(3, 'turn/end', 1),
+    turnEvent(4, 'turn/start', 2),
+    appended(5, 'user/message', 't2'),
+    appended(6, 'assistant/message', 'a2'),
+    appended(7, 'user/message', 's2', { kind: 'steering' }),
+    replacement(8, 7, 7),
+  ]
+  assert.deepEqual(cutsOf(withTurns).map(cut => cut.turns), [[]], 'rewinding steering keeps turn 2 visible')
+  const wholeTurn = [...withTurns.slice(0, 8), replacement(8, 5, 7), turnEvent(9, 'turn/start', 3), appended(10, 'user/message', 't3')]
+  assert.deepEqual(cutsOf(wholeTurn).map(cut => cut.turns), [[2]], 'rewinding opening prompt hides turn 2 only')
 })
 
 test('the marker carries a non-empty body, its own source kind and every shadowed seq', () => {
@@ -462,7 +478,7 @@ test('plan and apply run against a fake session', async () => {
   assert.deepEqual(live.snapshotEvents()[4].sourceEventSeqs, [1, 2, 3])
   // 目标消息也收起了，surface 停在标记上。
   assert.deepEqual(surfaceNodes(live.snapshotEvents()), [0, 4])
-  assert.deepEqual(await rewind.cuts('s1'), [{ start: 1, target: 1, marker: 4, ids: [] }])
+  assert.deepEqual(await rewind.cuts('s1'), [{ start: 1, target: 1, marker: 4, ids: [], turns: [] }])
 
   await assert.rejects(rewind.plan({ sessionId: 's1', seq: 3 }), /已经不在当前对话里/)
   await fs.rm(base, { recursive: true, force: true })

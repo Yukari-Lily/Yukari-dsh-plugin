@@ -166,6 +166,34 @@ test('the real sidebar aligns its controls, composition, wheel and touch with th
   assert.equal(socket.readyState, 3)
 })
 
+test('mouse motion coalesces obsolete samples and dispatches clicks immediately', async t => {
+  const { socket, actions, window, container, waitFor } = await sidebar(t)
+  const state = { active: 'tab', version: 'v1', tabs: [{ id: 'tab', url: 'https://example.com', title: 'sample' }] }
+  socket.receive({ view: state })
+  socket.receive(new Blob())
+  assert.ok(await waitFor(() => actions.some(action => action.type === 'resize')))
+  const canvas = container.querySelector('canvas')
+  canvas.setPointerCapture = () => {}
+  const pointer = (type, x, y, buttons) => {
+    const event = new window.MouseEvent(type, {
+      bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons,
+    })
+    Object.assign(event, { isPrimary: true, pointerType: 'mouse', pointerId: 1 })
+    canvas.dispatchEvent(event)
+  }
+  const before = actions.length
+  for (let step = 1; step <= 5; step++) pointer('pointermove', 100 + step * 10, 100 + step * 4, 0)
+  pointer('pointerdown', 150, 120, 1)
+  pointer('pointerup', 150, 120, 0)
+  const sent = actions.slice(before)
+  const motion = sent.filter(action => action.type === 'hover' || action.type === 'move')
+  assert.ok(motion.length <= 2, `expected obsolete hover samples to coalesce, got ${motion.length}`)
+  assert.ok(motion.every(action => Number.isFinite(action.age) && action.age >= 0))
+  const down = sent.findIndex(action => action.type === 'down')
+  const up = sent.findIndex(action => action.type === 'up')
+  assert.ok(down >= 0 && up > down, 'press and release dispatch promptly without waiting for a backlog')
+})
+
 test('reconnect keeps HTTP input ordered until the first live frame and ignores the old channel', async t => {
   const http = []
   const state = { active: 'tab', version: 'v1', tabs: [{ id: 'tab', url: 'https://example.com', title: 'sample' }] }
@@ -257,6 +285,8 @@ test('an address submitted during startup waits for the actual tab and navigates
   assert.deepEqual(actions.filter(a => ['open', 'start'].includes(a.type)), [
     { type: 'open', version: 'initial', url: 'https://example.org/' },
   ])
+  assert.equal(container.querySelector('[aria-label="bNew"]').disabled, false)
+  assert.equal(container.querySelector('[aria-label="bReload"]').disabled, false)
 })
 
 test('a server display reports its real mode without offering an unreachable window', async t => {

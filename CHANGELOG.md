@@ -2,6 +2,20 @@
 
 按提交时间倒序，只记用户可见的行为变化与结构性改动。版本号随功能提交递增，一段对应一次功能提交。
 
+## 0.9.7（2026-12-26，修复浏览器卡死与虚拟显示滚动卡顿、跨站 iframe 错位、WebGL/语言一致性及回撤轮次导航）
+
+- 浏览器：`virtual` 模式（Linux Xvfb）默认增加 `--disable-gpu-compositing`（保留 WebGL 1/2 可用，显式设置 `gpuCompositing: true` 时仍可开启），避免 `--ignore-gpu-blocklist` 把页面合成与滚动全部压到 CPU OpenGL（SwiftShader / llvmpipe）；实测 `2×` 缩放下滚动平均帧间隔从 351 ms（2.8 FPS）降至 122 ms（7.9 FPS），且保持完整高分屏分辨率推流。
+
+- 修复前端 `busy` 永久锁死：面板刚打开（`view === undefined`）时在地址栏回车提交网址，若到达后已有活动标签走 `open`，会先清除 `busy` 再导航，不再把后退/前进/刷新/提交/新建标签/接管按钮永久禁用。
+- 修复前端请求无超时及回退阻塞：`openCast` 为 WebSocket 命令（普通 25s、启动 45s）和 HTTP 回退 `POST` 补齐超时并清理定时器，WebSocket 重连后保留输入顺序并允许工具栏命令绕过卡住的旧 `httpTail`；工具栏显式操作不再静默吞掉 `409` 错误，菜单「关闭标签页」改为显式携带 `id`。
+- 解除后端 `#queue` / `#queueInput` 互等与 60s 阻塞：`resize` 不再同步等待 `styleScrollbars`（也避免拖住 `page.resizing = true`）；为 `styleScrollbars`、`cursorAt`、`pointer`、`#deviceScale`、`startScreencast`、`BrowserView.#capture`、导航与历史检查补齐短超时；交互式 `#checkLanding` 在渲染线程评估超时时回退读取浏览器进程 `Target.getTargetInfo`。
+- 工具栏 `open` / `back` / `forward` / `reload` 不再强绑帧版本号，避免导航重置帧版本导致点击被误拒成 `409`（画布输入与 `resize`/`window` 仍严格校验）。
+- 监听 `Page.javascriptDialogOpening`：非桌面接管模式下自动关闭 `alert`/`confirm`/`prompt`（`accept: false`）并放行 `beforeunload`（`accept: true`），避免网页弹窗冻住渲染线程。
+- 修复跨站 iframe（OOPIF）因 `deviceScaleFactor !== nativeScale` 导致视口按 `frameSize * nativeScale / dsf` 缩放裁切或偏移、点击落空的问题：`headless` 与 `virtual` 模式启动 Chromium 时按 `viewScale` 对齐 `--force-device-scale-factor`（默认 `2`，尊重显式配置），同步放大 Xvfb 屏幕保持 `screen` 为 `1920×1080`，并将 CDP `deviceScaleFactor` 固定对齐 `page.nativeScale`（不再走 `Emulation.setVisibleSize`），保证任意 DPR / 缩放 / 桌面宽度下跨站 iframe 均为精确 1:1。
+- 修复 Linux 下 `buildUserAgentOverride` 将 `userAgentMetadata.platformVersion` 设为内核版本号的问题（真实 Chrome on Linux 固定返回 `""`），并按 UA 而非宿主架构判断 `Linux x86_64` / `Linux aarch64`；`virtual` / `headless` 启动时放开软件 WebGL 并用 `--accept-lang` 固定语言列表（显式参数优先）。
+- 浏览器工具：`browser_click` 与 `browser_scroll` 改为分段指针轨迹/滚轮与按下停顿；侧栏手动输入保留 `age` 时间戳换算，同时恢复 `limit: 2` 过期悬停/移动合并与按下前 `move.clear()`，避免 120 条积压队列拖慢点击与拖拽跟手性。
+- 回撤界面：`cutsOf()` 推导被整轮撤掉的 `turns`（仅撤掉轮中 steering 消息时不误藏整轮），客户端同步隐藏左侧轮次快捷跳转栏（`TurnNavigator`）中对应的已回撤轮次按钮。
+
 ## 0.9.6（2026-12-23，隐藏已压缩消息回撤按钮与技能/回撤/Cookie 边界修复）
 
 - 回撤界面：订阅 DSH 原生会话 `compact-checkpoint` 替换事件（`sourceEventSeqs`），自动或手动压缩后隐藏实际被压缩消息的回撤按钮，保留未被压缩消息与文件回撤逻辑。

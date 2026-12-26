@@ -81,6 +81,12 @@ function rewindHiddenRange(rows, cut) {
   return first === -1 ? null : [first, last]
 }
 
+// Localized labels used by DSH's TurnNavigator `<nav>` rail.
+const TURN_RAIL_LABELS = new Set([
+  '轮次导航', 'Turn navigation', 'ターン移動', 'Navegación por turnos',
+  'Navigation entre les tours', 'Rundennavigation', 'Навигация по ходам', 'Navegação entre turnos',
+])
+
 // One observer per visible transcript, only while it actually has cuts.
 function watchTranscript(scope, sessionId) {
   let watcher = rewindScopes.get(scope)
@@ -101,12 +107,28 @@ function watchTranscript(scope, sessionId) {
     const update = () => {
       frame = undefined
       if (scope.getAttribute('data-conversation-session') !== sessionId) return stop()
+      const cuts = rewindCuts.get(sessionId) ?? []
       const list = [...scope.querySelectorAll('[data-chat-flow-key]')]
       const facts = list.map(rowFactsOf)
       const wanted = new Set()
-      for (const cut of rewindCuts.get(sessionId) ?? []) {
+      const hiddenTurns = new Set()
+      for (const cut of cuts) {
         const range = rewindHiddenRange(facts, cut)
         if (range) for (let i = range[0]; i <= range[1]; i++) wanted.add(list[i])
+        if (Array.isArray(cut?.turns)) {
+          for (const turn of cut.turns) if (Number.isSafeInteger(turn)) hiddenTurns.add(turn)
+        }
+      }
+      if (hiddenTurns.size > 0) {
+        for (const nav of scope.querySelectorAll('nav')) {
+          const isRail = TURN_RAIL_LABELS.has(nav.getAttribute('aria-label'))
+            || (!nav.closest('[data-chat-flow]') && nav.querySelector('button[data-index][aria-label]') !== null)
+          if (!isRail) continue
+          for (const mark of nav.querySelectorAll('button[data-index]')) {
+            const match = /\d+/.exec(mark.getAttribute('aria-label') ?? '')
+            if (match && hiddenTurns.has(Number(match[0]))) wanted.add(mark)
+          }
+        }
       }
       for (const row of hidden.keys()) if (!wanted.has(row)) reveal(row)
       for (const row of wanted) {
@@ -122,11 +144,12 @@ function watchTranscript(scope, sessionId) {
         observer = new MutationObserver(records => {
           if (records.some(r => r.type === 'childList'
             ? [...r.addedNodes, ...r.removedNodes].some(node => node.nodeType === 1 &&
-              (node.hasAttribute('data-chat-flow-key') || node.querySelector('[data-chat-flow-key]')))
+              (node.hasAttribute('data-chat-flow-key') || node.hasAttribute('data-index')
+                || node.tagName === 'NAV' || node.querySelector('[data-chat-flow-key], nav, button[data-index]')))
             : r.attributeName !== 'style' || hidden.has(r.target))) schedule()
         })
         observer.observe(scope, { childList: true, subtree: true, attributes: true,
-          attributeFilter: ['style', 'data-chat-node-key', 'data-chat-flow-key', 'data-chat-turn'] })
+          attributeFilter: ['style', 'aria-label', 'data-chat-node-key', 'data-chat-flow-key', 'data-chat-turn'] })
       }
       if (frame === undefined) frame = requestAnimationFrame(update)
     }

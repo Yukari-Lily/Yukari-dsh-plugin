@@ -245,12 +245,13 @@ export class CdpClient {
  */
 export async function launchChromium(options) {
   const { spawn } = await import('node:child_process')
-  const { executablePath, args = [], env = {}, timeoutMs = 30000, readEndpoint, virtual = false } = options
+  const { executablePath, args = [], env = {}, timeoutMs = 30000, readEndpoint, virtual = false, virtualScale = 1 } = options
   // Debian's launcher creates a private X authority cookie and disables TCP.
   // Launch it only for this Chrome process, never for the entire DSH host.
+  const screenScale = Number.isInteger(virtualScale) && virtualScale >= 1 && virtualScale <= 3 ? virtualScale : 1
   const command = virtual ? '/usr/bin/xvfb-run' : executablePath
   const argv = virtual
-    ? ['--auto-servernum', '--server-args=-screen 0 1920x1080x24', executablePath, ...args]
+    ? ['--auto-servernum', `--server-args=-screen 0 ${1920 * screenScale}x${1080 * screenScale}x24`, executablePath, ...args]
     : args
   const previous = readEndpoint?.()
   let child

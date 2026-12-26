@@ -98,17 +98,46 @@ function openCast(screen, onView, onFailure) {
   }
 
   const disconnected = () => new DOMException('Disconnected', 'AbortError')
+  const timeoutError = () => new Error('浏览器响应超时，请稍后重试')
+  const budgetFor = action => action?.type === 'start' ? 45000 : 25000
   const sendLive = (target, action) => new Promise((resolve, reject) => {
     if (signal.aborted || live !== target || target.readyState !== 1) return reject(disconnected())
     const key = ++id
-    target.send(JSON.stringify({ id: key, action }))
-    pending.set(key, { resolve, reject })
+    const timer = setTimeout(() => {
+      if (!pending.delete(key)) return
+      reject(timeoutError())
+    }, budgetFor(action))
+    try {
+      target.send(JSON.stringify({ id: key, action }))
+    } catch (error) {
+      clearTimeout(timer)
+      return reject(error)
+    }
+    pending.set(key, {
+      resolve: value => { clearTimeout(timer); resolve(value) },
+      reject: error => { clearTimeout(timer); reject(error) },
+    })
   })
+  const isInputAction = action => ['hover', 'move', 'down', 'up', 'click', 'wheel', 'key', 'text', 'copy', 'cut', 'selectAll', 'undo', 'redo', 'cursor'].includes(action?.type)
   const send = action => {
     if (signal.aborted) return Promise.reject(signal.reason)
     const target = live
-    if (target) return httpTail ? httpTail.then(() => sendLive(target, action)) : sendLive(target, action)
-    const run = () => postJson(API.browser + '/control', action, signal)
+    // Keep input ordered across reconnects while letting toolbar commands bypass a stalled HTTP fallback POST.
+    if (target) return httpTail && isInputAction(action) ? httpTail.then(() => sendLive(target, action)) : sendLive(target, action)
+    const run = () => {
+      const local = new AbortController()
+      let timedOut = false
+      const onParentAbort = () => local.abort(signal.reason)
+      signal.addEventListener('abort', onParentAbort, { once: true })
+      const timer = setTimeout(() => { timedOut = true; local.abort(timeoutError()) }, budgetFor(action))
+      return postJson(API.browser + '/control', action, local.signal).catch(error => {
+        if (timedOut && !signal.aborted) throw timeoutError()
+        throw error
+      }).finally(() => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', onParentAbort)
+      })
+    }
     const request = httpTail ? httpTail.then(run) : run()
     const done = httpTail = request.catch(() => {})
     done.then(() => { if (httpTail === done) httpTail = undefined })

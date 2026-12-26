@@ -42,20 +42,21 @@ export function styleScrollbars(page, css) {
   const task = page.scrollbarTask = { css }
   page.scrollbarCSS = undefined
   const install = async () => {
+    const send = (method, params, timeoutMs = 5000) => page.send(method, params, timeoutMs)
     if (task !== page.scrollbarTask) return
-    const frameId = page.frameId ?? (await page.send('Page.getFrameTree')).frameTree?.frame?.id
+    const frameId = page.frameId ?? (await send('Page.getFrameTree')).frameTree?.frame?.id
     if (!frameId || task !== page.scrollbarTask) return
-    await page.send('DOM.enable')
+    await send('DOM.enable')
     try {
-      await page.send('CSS.enable')
+      await send('CSS.enable')
       if (task !== page.scrollbarTask) return
-      const { styleSheetId } = await page.send('CSS.createStyleSheet', { frameId })
+      const { styleSheetId } = await send('CSS.createStyleSheet', { frameId })
       if (task !== page.scrollbarTask) return
-      await page.send('CSS.setStyleSheetText', { styleSheetId, text: css })
+      await send('CSS.setStyleSheetText', { styleSheetId, text: css })
       if (task === page.scrollbarTask) page.scrollbarCSS = css
     } finally {
-      await page.send('CSS.disable').catch(() => {})
-      await page.send('DOM.disable').catch(() => {})
+      await send('CSS.disable', undefined, 2000).catch(() => {})
+      await send('DOM.disable', undefined, 2000).catch(() => {})
     }
   }
   // Serialize inspector sessions. Navigation invalidates the task even when the frame id is reused.
@@ -189,7 +190,7 @@ export class BrowserView {
     this.#changes = 0
     try {
       const format = jpeg ? { format: 'jpeg', quality: 82 } : { format: 'png' }
-      await page.send('Page.startScreencast', { ...format, maxWidth: 4096, maxHeight: 4096 })
+      await page.send('Page.startScreencast', { ...format, maxWidth: 4096, maxHeight: 4096 }, 8000)
     } catch {
       if (stream !== this.#stream) return
       if (jpeg) {
@@ -262,7 +263,7 @@ export class BrowserView {
     const frame = this.#frame
     // Chrome temporarily changes device metrics to capture a still. Share
     // one transaction with other viewers and let the next resize await it.
-    page.still = page.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true })
+    page.still = page.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true }, 10000)
       .then(({ data }) => {
         if (this.version === version && this.#frame === frame) this.#publish(data)
       })
@@ -383,20 +384,37 @@ function rootThumb({ cssLayoutViewport: box, cssContentSize: size }, at) {
  * @param view - CSS viewport size.
  */
 export async function pointer(page, action, view = { viewportWidth: 1280, viewportHeight: 900 }) {
-  const send = (type, params) => page.send('Input.dispatchMouseEvent', { type, ...params })
+  // 客户端把事件发生到发送之间的等待作为 age 带来；用它折算成 CDP 的
+  // TimeSinceEpoch，页面看到的 event.timeStamp 才能保留人类移动的节奏，
+  // 而不是所有采样挤在宿主收到消息的那一刻。
+  const age = Number(action.age)
+  const timestamp = Number.isFinite(age) && age >= 0 && age <= 10000
+    ? (Date.now() - age) / 1000
+    : undefined
+  const send = (type, params) => page.send('Input.dispatchMouseEvent', {
+    type, ...params, ...(timestamp === undefined ? {} : { timestamp }),
+  }, 8000)
   const at = pointOf(action, view)
   const mask = modifiers(action)
   const button = action.button === 'right' ? 'right' : action.button === 'middle' ? 'middle' : 'left'
   const held = action.buttons === undefined ? (button === 'left' ? 1 : button === 'right' ? 2 : 4) : action.buttons
-  if (action.type === 'hover') return send('mouseMoved', { ...at, modifiers: mask })
-  if (action.type === 'move') return send('mouseMoved', { ...at, button: held ? button : 'none', buttons: held, modifiers: mask })
+  if (action.type === 'hover') {
+    page.pointer = at
+    return send('mouseMoved', { ...at, modifiers: mask })
+  }
+  if (action.type === 'move') {
+    page.pointer = at
+    return send('mouseMoved', { ...at, button: held ? button : 'none', buttons: held, modifiers: mask })
+  }
   if (action.type === 'wheel') {
     const { deltaX, deltaY } = action
     if (![deltaX, deltaY].every(n => Number.isFinite(n) && Math.abs(n) <= 10000)) throw new Error('Invalid wheel delta')
+    page.pointer = at
     return send('mouseWheel', { ...at, deltaX, deltaY, modifiers: mask })
   }
   if (action.type === 'down') {
     const clickCount = Number.isInteger(action.clickCount) && action.clickCount > 0 ? Math.min(3, action.clickCount) : 1
+    page.pointer = at
     // CDP preserves message order. Submit both events without a round trip
     // between positioning the mouse and pressing the button.
     return Promise.all([
@@ -406,10 +424,12 @@ export async function pointer(page, action, view = { viewportWidth: 1280, viewpo
   }
   if (action.type === 'up') {
     const clickCount = Number.isInteger(action.clickCount) && action.clickCount > 0 ? Math.min(3, action.clickCount) : 1
+    page.pointer = at
     return send('mouseReleased', { ...at, button, buttons: 0, clickCount, modifiers: mask })
   }
   const end = action.end ? pointOf(action.end, view) : at
   const click = { button, clickCount: action.double === true ? 2 : 1, modifiers: mask }
+  page.pointer = end
   await send('mouseMoved', at)
   await send('mousePressed', { ...at, ...click, buttons: 1 })
   try {
@@ -444,6 +464,6 @@ export async function cursorAt(page, action, view = { viewportWidth: 1280, viewp
       return /^[-a-z]+$/.test(cursor) ? cursor : ''
     })()`,
     returnByValue: true,
-  }).then(result => result?.result?.value)
+  }, 3000).then(result => result?.result?.value)
   return typeof value === 'string' && value !== '' ? value : null
 }
