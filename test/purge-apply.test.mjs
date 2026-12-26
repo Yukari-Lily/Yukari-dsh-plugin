@@ -105,8 +105,8 @@ async function withPlugin(t, configure) {
   return { home, ...harness }
 }
 
-const unrestricted = { agent: { session: { id: 'session-abcdef123', agentPreset: 'unrestricted' } } }
-const standard = { agent: { session: { id: 'session-standard', agentPreset: 'standard' } } }
+const unrestricted = { agent: { session: { id: 'session-abcdef123', header: { agentPreset: 'unrestricted' } } } }
+const standard = { agent: { session: { id: 'session-standard', header: { agentPreset: 'standard' } } } }
 
 test('apply: registers the three seams with the orders the plan requires', async (t) => {
   const { sections, contexts } = await withPlugin(t)
@@ -200,7 +200,7 @@ test('http: the probe assembles the most recent live session', async (t) => {
   const { routes, ctx, systemPrompt } = await withPlugin(t)
   await systemPrompt.assemble(unrestricted)
 
-  const agent = { session: { id: 'session-abcdef123', agentPreset: 'unrestricted' } }
+  const agent = { session: { id: 'session-abcdef123', header: { agentPreset: 'unrestricted' } } }
   ctx.agents = { get: (id) => (id === agent.session.id ? agent : undefined), list: () => [agent] }
 
   const before = (await call(routes[0], 'GET', '/purge/api/config')).json.stats.assembled
@@ -217,7 +217,7 @@ test('http: the probe assembles the most recent live session', async (t) => {
 
 test('http: the probe does not count an empty anchor as injected', async (t) => {
   const { routes, ctx } = await withPlugin(t)
-  const chat = { session: { id: 'session-plain123', agentPreset: 'chat' } }
+  const chat = { session: { id: 'session-plain123', header: { agentPreset: 'chat' } } }
   ctx.agents = { get: (id) => (id === chat.session.id ? chat : undefined), list: () => [chat] }
 
   const { json } = await call(routes[0], 'GET', `/purge/api/probe?sessionId=${chat.session.id}`, undefined)
@@ -229,7 +229,7 @@ test('http: the probe does not count an empty anchor as injected', async (t) => 
 test('http: the probe reports no anchor once the anchor switch is off', async (t) => {
   const { routes, ctx } = await withPlugin(t)
   await call(routes[0], 'POST', '/purge/api/config', { anchor: false })
-  const agent = { session: { id: 'session-abcdef123', agentPreset: 'unrestricted' } }
+  const agent = { session: { id: 'session-abcdef123', header: { agentPreset: 'unrestricted' } } }
   ctx.agents = { get: (id) => (id === agent.session.id ? agent : undefined), list: () => [agent] }
 
   const { json } = await call(routes[0], 'GET', `/purge/api/probe?sessionId=${agent.session.id}`, undefined)
@@ -320,7 +320,7 @@ function gateContext(id, presetOf) {
   const presets = { composedPreset: () => presetOf() }
   return {
     agent: { session: { id }, ctx: { get: (name) => (name === 'agentPresets' ? presets : undefined) } },
-    session: { agentPreset: 'unrestricted' },
+    session: { header: { agentPreset: 'unrestricted' } },
   }
 }
 

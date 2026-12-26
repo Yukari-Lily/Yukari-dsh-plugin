@@ -16,6 +16,7 @@
  * @module @local/chat-manager/admin
  */
 import { readSessionEvents } from '../../shared/events.js'
+import { workspaceDirectories } from '../../shared/workspace.js'
 import { createHash } from 'node:crypto'
 import nodeFs from 'node:fs/promises'
 import path from 'node:path'
@@ -200,25 +201,6 @@ export function resolveRoot({ persistence, config = {}, env = process.env } = {}
 }
 
 /**
- * Ask a JSONL backend where it keeps one Session, when the backend can say.
- * @param persistence - the persistence service.
- * @param header - the Session header.
- * @returns the artifact directory, or null when the backend cannot locate it.
- */
-export function locatedDirectory(persistence, header) {
-  if (persistence === undefined || typeof persistence.locate !== 'function') return null
-  try {
-    const location = persistence.locate({ id: header.id, cwd: header.cwd })
-    if (location !== null && typeof location === 'object' && typeof location.path === 'string' && location.path !== '') {
-      return path.dirname(location.path)
-    }
-  } catch {
-    /* a backend without a filesystem location simply falls through */
-  }
-  return null
-}
-
-/**
  * Build the admin surface over one plugin context.
  * @param args - plugin context, plugin config, and filesystem seams.
  * @returns listing, delete, and archive operations plus the resolved root.
@@ -339,22 +321,27 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
       return []
     }
     try {
-      return registry.list().map((workspace) => ({
-        id: String(workspace.id),
-        title: String(workspace.title ?? ''),
-        path: String(workspace.path ?? ''),
-        sessionIds: Array.isArray(workspace.sessionIds) ? workspace.sessionIds.map(String) : [],
-      }))
+      return registry.list().map((workspace) => {
+        const paths = workspaceDirectories(registry, workspace, { strict })
+        if (strict && paths.length === 0) throw new Error('无法确认已登记的工作区目录，已保留目录')
+        return {
+          id: String(workspace.id),
+          title: String(workspace.title ?? ''),
+          path: paths[0] ?? '',
+          paths,
+          sessionIds: Array.isArray(workspace.sessionIds) ? workspace.sessionIds.map(String) : [],
+        }
+      })
     } catch (error) {
       if (strict) throw error
       return []
     }
   }
 
-  /** Artifact directory for one header, preferring the backend's own answer. */
-  function directoryOf(header) {
-    const located = locatedDirectory(persistence, header)
-    if (located !== null) return located
+  /** Artifact directory for one header, preferring the public `list()` location. */
+  function directoryOf(header, item) {
+    const listed = item?.location?.path
+    if (typeof listed === 'string' && listed !== '') return path.dirname(listed)
     try {
       return artifactDirectory(root(), header.cwd, header.id)
     } catch {
@@ -433,7 +420,6 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
     const archived = archivedSet()
     const pinned = pinnedSet()
     const workspaces = workspaceList()
-    const byPath = new Map(workspaces.map((workspace) => [workspace.path, workspace]))
     const byMember = new Map()
     for (const workspace of workspaces) {
       for (const sessionId of workspace.sessionIds) byMember.set(sessionId, workspace)
@@ -462,8 +448,8 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
         ?? cachedTitle(header)
         ?? (remembered !== undefined && remembered.revision === revision ? remembered.title : null)
       if (title === null) pendingTitles.push({ id, revision })
-      const workspace = byMember.get(id) ?? (header.cwd === undefined ? undefined : byPath.get(header.cwd))
-      const directory = directoryOf(header)
+      const workspace = byMember.get(id)
+      const directory = directoryOf(header, item)
       // The store names the artifact it actually reads; the directory only dates
       // creation and rotation, so activity has to come from the file itself.
       const artifact = typeof item?.location?.path === 'string' && item.location.path !== '' ? item.location.path : null
@@ -699,8 +685,11 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
         throw appError(`该目录中还有 ${survivors} 个未选中的会话，请一并选中后再删除目录`, 'chats-unselected-remain', { count: survivors })
       }
       for (const workspace of workspaces) {
-        if (workspace.id !== registered?.id && await covered(workspace.path)) {
-          throw appError('目录中还有其他已登记的工作区，请先单独处理。', 'chats-nested-workspace')
+        if (workspace.id === registered?.id) continue
+        for (const dir of workspace.paths) {
+          if (await covered(dir)) {
+            throw appError('目录中还有其他已登记的工作区，请先单独处理。', 'chats-nested-workspace')
+          }
         }
       }
     }
@@ -745,7 +734,7 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
         failed.push({ id, reason: 'unsupported-store' })
         continue
       }
-      const directory = item ? path.dirname(item.location.path) : directoryOf(header)
+      const directory = directoryOf(header, item)
       const info = directory === null ? null : await pathStat(directory)
       if (info !== null && (!isInside(sessionRoot, directory) || !isArtifactDirectoryOf(sessionRoot, directory, id))) {
         failed.push({ id, reason: 'unsafe-path' })
@@ -784,7 +773,7 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
           persistence,
           header,
           directory,
-          roots: workspaces.map((workspace) => workspace.path),
+          roots: workspaces.flatMap((workspace) => workspace.paths),
           fs,
         })
         filesDeleted += cleaned.removed

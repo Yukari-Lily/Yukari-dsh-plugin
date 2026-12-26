@@ -49,13 +49,16 @@ async function fixture(t, options = {}) {
   const header = { id, cwd: ws, createdAt }
   const persistence = {
     root: sessions,
-    // 这是后端 list() 真实返回的形状：header / revision / sizeBytes / location，没有事件计数。
     list: async () => (empty ? [] : [{ header, revision: 'rev-1', sizeBytes: 100, location: { path: path.join(artifact, 'session.v3.jsonl.zstd') } }]),
-    locate: () => ({ path: path.join(artifact, 'session.v3.jsonl.zstd') }),
     open: async () => ({ read: async () => ({ events }), close: async () => {} }),
   }
+  const envs = new Map([['env-1', { id: 'env-1', resources: [{ kind: 'dir', path: ws }] }]])
   const registry = {
-    workspaces: [{ id: 'ws-1', title: 'Proj 1', path: ws, sessionIds: [id], detachSession: async () => {} }],
+    workspaces: [{ id: 'ws-1', title: 'Proj 1', defaultEnvironmentId: 'env-1', sessionIds: [id], detachSession: async () => {} }],
+    environments: {
+      get: (envId) => envs.get(envId),
+      mainDirectory: (envId) => envs.get(envId)?.resources?.[0]?.path ?? '',
+    },
     list() {
       return this.workspaces
     },
@@ -269,7 +272,13 @@ test('the folder guard compares real paths, so a symlinked cwd still counts as s
     ...f.ctx,
     sessionQuery: { listSessions: async () => [{ header: f.header, live: false }, { header: other, live: false }] },
     sessionPersistence: { root: f.sessions, list: async () => [] },
-    workspaceRegistry: { list: () => [{ id: 'ws-1', title: 'Proj 1', path: f.ws, sessionIds: ['session-123', 'session-other'] }] },
+    workspaceRegistry: {
+      list: () => [{ id: 'ws-1', title: 'Proj 1', defaultEnvironmentId: 'env-1', sessionIds: ['session-123', 'session-other'] }],
+      environments: {
+        get: (id) => (id === 'env-1' ? { id, resources: [{ kind: 'dir', path: f.ws }] } : undefined),
+        mainDirectory: (id) => (id === 'env-1' ? f.ws : ''),
+      },
+    },
   }
   const admin = createAdmin({ ctx, config: { sessionsRoot: f.sessions } })
   await assert.rejects(() => admin.remove({ ids: ['session-123'], deleteWorkspaceDir: true, workspaceId: 'ws-1' }), /未选中/)
@@ -360,8 +369,10 @@ test('deleting a parent takes its subagent chats, never a fork branch', async (t
   f.ctx.sessionQuery.listSessions = async () => headers.map((header) => ({ header, live: false }))
   f.ctx.sessionPersistence = {
     root: f.sessions,
-    list: async () => [],
-    locate: ({ id }) => (dirs.has(id) ? { path: path.join(dirs.get(id), 'session.v3.jsonl.zstd') } : null),
+    list: async () => headers.map((header) => ({
+      header, revision: 'r', sizeBytes: 6,
+      location: { path: path.join(dirs.get(header.id), 'session.v3.jsonl.zstd') },
+    })),
   }
   const admin = createAdmin({ ctx: f.ctx, config: { sessionsRoot: f.sessions } })
   const res = await admin.remove({ ids: ['parent'] })
@@ -563,4 +574,37 @@ test('a locked JSONL preset needs no full history replay, but mismatched rows do
   lockSeq = 3
   assert.equal(await selected(), 'recorded')
   assert.equal(reads, 1)
+})
+
+test('reads all DSH 0.4.0 environment directories, tracks membership only by sessionIds, and rejects missing dirs in strict delete', async t => {
+  const { admin, ctx } = await fixture(t)
+  const dir = ctx.workspaceRegistry.environments.mainDirectory('env-1')
+  const extraDir = path.join(path.dirname(dir), 'extra-dir')
+  await fs.mkdir(extraDir, { recursive: true })
+  const sessionId = ctx.workspaceRegistry.workspaces[0].sessionIds[0]
+  ctx.workspaceRegistry.workspaces = [{ id: 'ws-4', title: 'Proj V4', defaultEnvironmentId: 'env-4', sessionIds: [] }]
+  ctx.workspaceRegistry.environments = {
+    get(envId) {
+      if (envId === 'env-4') return { id: envId, resources: [{ kind: 'dir', path: dir }, { kind: 'dir', path: extraDir }] }
+      throw new Error('missing env')
+    },
+    mainDirectory(envId) {
+      if (envId === 'env-4') return dir
+      throw new Error('missing env')
+    },
+  }
+  // Session removed from sessionIds is unassigned even if its cwd sits inside dir.
+  const unassigned = await admin.snapshot()
+  assert.deepEqual(unassigned.workspaces[0].paths, [dir, extraDir])
+  assert.equal(unassigned.sessions[0].workspaceId, null)
+
+  ctx.workspaceRegistry.workspaces[0].sessionIds = [sessionId]
+  const assigned = await admin.snapshot()
+  assert.equal(assigned.sessions[0].workspaceId, 'ws-4')
+
+  ctx.workspaceRegistry.workspaces = [{ id: 'ws-bad', title: 'Broken', defaultEnvironmentId: 'env-missing', sessionIds: [] }]
+  await assert.rejects(
+    admin.remove({ ids: [], deleteWorkspace: true, deleteWorkspaceDir: true, workspaceId: 'ws-bad' }),
+    /missing env/,
+  )
 })

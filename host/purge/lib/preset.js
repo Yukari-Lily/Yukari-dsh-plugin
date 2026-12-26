@@ -39,14 +39,10 @@ function resolvePlatforms(value) {
   return row
 }
 
-/**
- * Office tool package names across host generations.
- *
- * 0.2.3 renamed `dsh-tool-office` to `dsh-tool-document`; a preset that names
- * the wrong one keeps its remaining rows but stays unusable.
- */
-const OFFICE_PACKAGE = '@deepseek-ai/dsh-tool-office'
-const DOCUMENT_PACKAGE = '@deepseek-ai/dsh-tool-document'
+/** The same bundled definition drives disk installation and in-memory registration. */
+export function getPresetDefinition() {
+  return resolvePlatforms(withBundledSkills({ id: UNRESTRICTED_PRESET_ID, ...structuredClone(readBundledPreset()) }))
+}
 
 /** Absolute path of the installed dsh package, or null when the entry path is not inside one. */
 export function dshInstallBase() {
@@ -68,23 +64,6 @@ function hostPackage(name) {
   } catch {
     return null
   }
-}
-
-// Only positive evidence of an office-only installation justifies a downgrade.
-const useOffice = () => !hostPackage(DOCUMENT_PACKAGE) && !!hostPackage(OFFICE_PACKAGE)
-
-function portablePreset(legacy = useOffice()) {
-  const preset = structuredClone(readBundledPreset())
-  if (legacy) {
-    const row = preset.plugins.find(plugin => plugin.name === DOCUMENT_PACKAGE)
-    if (row) Object.assign(row, { id: 'tool-office', name: OFFICE_PACKAGE })
-  }
-  return preset
-}
-
-/** The same bundled definition drives disk installation and in-memory registration. */
-export function getPresetDefinition() {
-  return resolvePlatforms(withBundledSkills({ id: UNRESTRICTED_PRESET_ID, ...portablePreset() }))
 }
 
 /**
@@ -149,14 +128,8 @@ export function ensurePresetFiles(dshHome) {
   const targetDir = path.join(dshHome, '.agent-presets', UNRESTRICTED_PRESET_ID)
   try {
     fs.mkdirSync(targetDir, { recursive: true })
-    const legacy = useOffice()
     for (const file of ['preset.yml', 'preset.json', 'agent.cordis.yml']) {
-      let bundled = fs.readFileSync(path.join(BUNDLED_PRESET_DIR, file), 'utf8')
-      if (legacy && file === 'preset.json') bundled = JSON.stringify(portablePreset(legacy), null, 2) + '\n'
-      if (legacy && file === 'agent.cordis.yml') {
-        bundled = bundled.replace(/^(- id:\s*)tool-document\s*$/m, '$1tool-office')
-          .replace(/^(\s*name:\s*['"]?)@deepseek-ai\/dsh-tool-document(['"]?\s*)$/m, '$1' + OFFICE_PACKAGE + '$2')
-      }
+      const bundled = fs.readFileSync(path.join(BUNDLED_PRESET_DIR, file), 'utf8')
       const dst = path.join(targetDir, file)
       if (!fs.existsSync(dst)) {
         fs.writeFileSync(dst, bundled, 'utf8')

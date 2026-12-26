@@ -272,7 +272,7 @@ const en = {
   cDeleteFiles: 'Also delete file output',
   cDeleteFilesHint: 'Only verified, unchanged workspace files created with write / str_replace_editor. Edited or recreated files, files over 8 MiB and incomplete records are kept.',
   cDeleteWorkspaceDir: 'Also delete the workspace folder',
-  cDeleteWorkspaceDirHint: 'The folder {path} and everything inside it is deleted. Untick to remove only the workspace and keep the folder.',
+  cDeleteWorkspaceDirHint: 'Only the main folder {path} and everything inside it is deleted (other attached folders are kept). Untick to remove only the workspace and keep the folder.',
   cArchive: 'Archive',
   cUnarchive: 'Unarchive',
   cSelected: '{n} selected',

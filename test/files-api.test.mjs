@@ -61,7 +61,11 @@ async function mount(root, options = {}) {
         return {
           list: () => {
             counters.registry += 1
-            return [{ id: 'ws-1', title: 'Test', path: root, sessionIds: [] }]
+            return [{ id: 'ws-1', title: 'Test', defaultEnvironmentId: 'env-1', sessionIds: [] }]
+          },
+          environments: {
+            get: (id) => (id === 'env-1' ? { id, resources: [{ kind: 'dir', path: root }] } : undefined),
+            mainDirectory: (id) => (id === 'env-1' ? root : ''),
           },
         }
       }
@@ -466,4 +470,35 @@ test('download tickets expire and never silently include files added after prepa
   const later = Date.now() + 61_000
   t.mock.method(Date, 'now', () => later)
   assert.equal((await call(expired)).statusCode, 410)
+})
+
+test('reads all workspace directories from DSH 0.4.0 environments.get resources', async (t) => {
+  const root = await workspace(t)
+  const extra = await workspace(t)
+  let route = null
+  const registry = {
+    list: () => [{ id: 'ws-4', title: 'V4', defaultEnvironmentId: 'env-1', sessionIds: [] }],
+    environments: {
+      get: (envId) => (envId === 'env-1' ? { id: envId, resources: [{ kind: 'dir', path: root }, { kind: 'dir', path: extra }] } : undefined),
+      mainDirectory: (envId) => (envId === 'env-1' ? root : ''),
+    },
+  }
+  const ctx = {
+    webServer: { register: (value) => { route = value } },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+    effect: (callback) => { const cleanup = callback(); return () => cleanup?.() },
+    logger: { warn: () => {}, info: () => {} },
+    get: (name) => (name === 'workspaceRegistry' ? registry : undefined),
+    tools: { register: () => {} },
+  }
+  apply(ctx, { includeCwd: false })
+  const res = response()
+  await route.handler(request('/files/api/roots'), res)
+  assert.equal(res.statusCode, 200)
+  const realRoot = await realpath(root)
+  const realExtra = await realpath(extra)
+  assert.deepEqual(res.json().roots, [
+    { id: realRoot, title: 'V4', path: realRoot },
+    { id: realExtra, title: `V4 · ${path.basename(extra)}`, path: realExtra },
+  ])
 })

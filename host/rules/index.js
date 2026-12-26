@@ -374,6 +374,8 @@ export function apply(ctx, config = {}) {
 
   function workspacePayload(id) {
     const workspace = workspaceOf(id)
+    // Intentionally scoped to the workspace's main directory (`workspace.path`):
+    // one canonical `rules.md` per workspace, even with multiple environment dirs.
     const file = workspaceFile(workspace.path)
     const realRoot = realPathOf(workspace.path)
     const realFile = realPathOf(file)

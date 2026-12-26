@@ -13,6 +13,7 @@ import { lstat, open, readdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { markMounted } from '../shared/mounted.js'
 import { fileTag } from '../shared/revision.js'
+import { workspaceDirectories } from '../shared/workspace.js'
 import { planZip, writeZip, MAX_ARCHIVE_FILES } from '../shared/zip-writer.js'
 import { appError, attachmentHeader, guardRoute, readJsonBody, sendJson, streamToResponse } from '../shared/http.js'
 
@@ -333,9 +334,12 @@ export function apply(ctx, config = {}) {
     const list = []
     try {
       for (const workspace of registry?.list?.() ?? []) {
-        if (typeof workspace.path === 'string' && workspace.path !== '') {
-          list.push({ id: workspace.path, title: workspace.title || path.basename(workspace.path), path: workspace.path })
-        }
+        const dirs = workspaceDirectories(registry, workspace)
+        dirs.forEach((directory, index) => {
+          const baseTitle = workspace.title || path.basename(directory)
+          const title = index === 0 ? baseTitle : `${baseTitle} · ${path.basename(directory) || directory}`
+          list.push({ id: directory, title, path: directory })
+        })
       }
     } catch { /* a composition without workspaces still browses the cwd */ }
     if (list.length === 0 || config.includeCwd === true) {

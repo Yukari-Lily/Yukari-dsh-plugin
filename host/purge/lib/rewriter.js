@@ -172,29 +172,27 @@ function sessionOfContext(context) {
   return context?.session ?? context?.agent?.session ?? null
 }
 
+/** The preset recorded for the session via the DSH 0.4 projection handle. */
+function projectedPreset(context, session) {
+  if (!session) return ''
+  const presets = serviceOf(context, 'agentPresets')
+  if (!presets || typeof presets.presetForSession !== 'function') return ''
+  try {
+    return presetLabel(presets.presetForSession(session))
+  } catch {
+    return ''
+  }
+}
+
 /**
- * Resolve the session's agent preset without trusting a single source: the live
- * composition first, then the session log, then the projected header.
+ * Resolve the session's agent preset from DSH 0.4 seams: the live agent
+ * composition, then the projected preset handle, then the session header.
  */
 function sessionAgentPreset(context) {
   const composed = composedPreset(context)
   if (composed) return composed
-
   const session = sessionOfContext(context)
-  if (session && Array.isArray(session.events)) {
-    for (let i = session.events.length - 1; i >= 0; i -= 1) {
-      const event = session.events[i]
-      if (event?.type !== 'agent-preset/selected') continue
-      const name = presetLabel(event.data?.agentPreset ?? event.data?.preset ?? event.data?.name)
-      if (name) return name
-    }
-  }
-
-  return (
-    presetLabel(session?.projectionValues?.agentPreset) ||
-    presetLabel(session?.agentPreset) ||
-    presetLabel(session?.header?.agentPreset)
-  )
+  return projectedPreset(context, session) || presetLabel(session?.header?.agentPreset)
 }
 
 /** Whether the assembly context belongs to Unrestricted Mode. */

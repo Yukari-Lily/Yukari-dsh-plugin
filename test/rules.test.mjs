@@ -239,15 +239,30 @@ test('scope: the project root is the nearest ancestor carrying .git', async (t) 
   assert.equal(findProjectRoot(loose), loose)
 })
 
-test('scope: session membership beats cwd ancestry, otherwise the longest root wins', () => {
+function v4Registry(workspaces) {
+  const envs = new Map()
+  const list = workspaces.map((ws) => {
+    const envId = ws.defaultEnvironmentId ?? `env-${ws.id}`
+    const paths = ws.paths ?? (ws.path ? [ws.path] : [])
+    envs.set(envId, { id: envId, resources: paths.map((p) => ({ kind: 'dir', path: p })) })
+    return { id: ws.id, title: ws.title, defaultEnvironmentId: envId, sessionIds: ws.sessionIds ?? [] }
+  })
+  return {
+    list: () => list,
+    environments: {
+      get: (id) => envs.get(id),
+      mainDirectory: (id) => envs.get(id)?.resources?.[0]?.path ?? '',
+    },
+  }
+}
+
+test('scope: session membership is authoritative and ignores cwd for unassigned sessions', () => {
   const list = [
-    { id: 'a', title: 'A', path: '/repo', sessionIds: ['s1'] },
-    { id: 'b', title: 'B', path: '/repo/pkg', sessionIds: [] },
-    { id: 'c', title: 'C', path: '/other', sessionIds: [] },
+    { id: 'a', title: 'A', path: '/repo', paths: ['/repo'], sessionIds: ['s1'] },
+    { id: 'b', title: 'B', path: '/repo/pkg', paths: ['/repo/pkg'], sessionIds: [] },
   ]
-  assert.equal(workspaceFor(list, 's1', '/other/deep')?.id, 'a')
-  assert.equal(workspaceFor(list, 's2', '/repo/pkg/src')?.id, 'b')
-  assert.equal(workspaceFor(list, 's3', '/elsewhere')?.id, undefined)
+  assert.equal(workspaceFor(list, 's1')?.id, 'a')
+  assert.equal(workspaceFor(list, 's2'), null)
 })
 
 test('scope: a session without a registry falls back to its cwd', () => {
@@ -257,16 +272,17 @@ test('scope: a session without a registry falls back to its cwd', () => {
   const session = { id: 's1', header: { cwd: process.cwd() } }
   assert.equal(sessionCwd(ctx, session), path.resolve(process.cwd()))
   const scope = resolveScope(ctx, session)
-  assert.equal(scope.source, 'workspace')
+  assert.equal(scope.source, 'cwd')
   assert.equal(scope.projectRoot, path.resolve(process.cwd()))
   assert.equal(scope.file, workspaceFile(process.cwd()))
 })
 
 test('scope: the workspace registry and working-directory service drive resolution', () => {
   const workspaceRoot = path.resolve('/tmp/yk-rules-ws')
+  const registry = v4Registry([{ id: 'w1', title: 'WS', path: workspaceRoot, sessionIds: ['s1'] }])
   const ctx = {
     get(name) {
-      if (name === 'workspaceRegistry') return { list: () => [{ id: 'w1', title: 'WS', path: workspaceRoot, sessionIds: ['s1'] }] }
+      if (name === 'workspaceRegistry') return registry
       if (name === 'workingDirectory') return { get: () => path.join(workspaceRoot, 'src') }
       return undefined
     },
@@ -292,4 +308,56 @@ test('settings: defaults < row config < saved file, and the file is atomic', asy
   assert.equal(readSettings(file).tailAnchor, false)
   const mode = (await stat(file)).mode & 0o777
   if (process.platform !== 'win32') assert.equal(mode, 0o600)
+})
+
+test('workspaceList reads all DSH 0.4.0 environment directories and keeps distinct workspaces sharing one main dir', async (t) => {
+  const dir1 = await temporary(t, 'yk-rules-v4a-')
+  const dir2 = await temporary(t, 'yk-rules-v4b-')
+  const registry = v4Registry([
+    { id: 'ws-4', title: 'V4 Primary', paths: [dir1, dir2], sessionIds: ['s1'] },
+    { id: 'ws-5', title: 'V4 Shared', paths: [dir1], sessionIds: ['s2'] },
+  ])
+  const ctx = { get: (name) => (name === 'workspaceRegistry' ? registry : undefined) }
+  const degraded = []
+  const list = workspaceList(ctx, { onDegrade: (info) => degraded.push(info) })
+  assert.deepEqual(degraded, [])
+  assert.deepEqual(list, [
+    { id: 'ws-4', title: 'V4 Primary', path: path.resolve(dir1), paths: [path.resolve(dir1), path.resolve(dir2)], sessionIds: ['s1'] },
+    { id: 'ws-5', title: 'V4 Shared', path: path.resolve(dir1), paths: [path.resolve(dir1)], sessionIds: ['s2'] },
+  ])
+})
+
+test('resolveScope inherits the workspace main-dir rules.md for subagents in subdirs or extra dirs', async (t) => {
+  const mainDir = await temporary(t, 'yk-rules-main-')
+  const subDir = path.join(mainDir, 'sub')
+  const extraDir = await temporary(t, 'yk-rules-extra-')
+  await mkdir(subDir, { recursive: true })
+  const registry = v4Registry([{ id: 'ws-1', title: 'Main', paths: [mainDir, extraDir], sessionIds: ['root-1'] }])
+  const live = new Map([
+    ['child-1', { id: 'child-1', header: { origin: 'subagent', parentSession: 'root-1', delegationDepth: 1, cwd: subDir } }],
+    ['grand-1', { id: 'grand-1', header: { origin: 'subagent', parentSession: 'child-1', delegationDepth: 2, cwd: extraDir } }],
+    ['cycle-a', { id: 'cycle-a', header: { origin: 'subagent', parentSession: 'cycle-b', delegationDepth: 1, cwd: subDir } }],
+    ['cycle-b', { id: 'cycle-b', header: { origin: 'subagent', parentSession: 'cycle-a', delegationDepth: 2, cwd: subDir } }],
+    ['unassigned', { id: 'unassigned', header: { cwd: subDir } }],
+    ['fork-1', { id: 'fork-1', header: { parentSession: 'root-1', cwd: subDir } }],
+  ])
+  const ctx = {
+    get(name) {
+      if (name === 'workspaceRegistry') return registry
+      if (name === 'sessions') return { get: (id) => live.get(id) }
+      return undefined
+    },
+  }
+  for (const id of ['child-1', 'grand-1']) {
+    const scope = resolveScope(ctx, live.get(id))
+    assert.equal(scope.source, 'workspace')
+    assert.equal(scope.workspace.id, 'ws-1')
+    assert.equal(scope.file, path.join(path.resolve(mainDir), 'rules.md'))
+  }
+  // Cycles, forks, and unassigned root sessions never inherit via parent/cwd guessing.
+  for (const id of ['cycle-a', 'unassigned', 'fork-1']) {
+    const scope = resolveScope(ctx, live.get(id))
+    assert.equal(scope.workspace, null)
+    assert.equal(scope.file, path.join(path.resolve(subDir), 'rules.md'))
+  }
 })

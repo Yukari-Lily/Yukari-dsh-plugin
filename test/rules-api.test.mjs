@@ -68,7 +68,16 @@ function createCtx({ workspaces, cwd, registryFailure = null }) {
           }
         }
         if (registryFailure === 'missing') return undefined
-        return { list: () => workspaces }
+        return {
+          list: () => workspaces.map((ws) => ({ id: ws.id, title: ws.title, defaultEnvironmentId: `env-${ws.id}`, sessionIds: ws.sessionIds ?? [] })),
+          environments: {
+            get: (id) => {
+              const ws = workspaces.find((item) => `env-${item.id}` === id)
+              return ws ? { id, resources: [{ kind: 'dir', path: ws.path }] } : undefined
+            },
+            mainDirectory: (id) => workspaces.find((item) => `env-${item.id}` === id)?.path ?? '',
+          },
+        }
       }
       if (name === 'workingDirectory') return { get: (session) => session?.cwd ?? cwd }
       return undefined

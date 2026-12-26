@@ -19,8 +19,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-const unrestricted = { session: { agentPreset: 'unrestricted' } }
-const standard = { session: { agentPreset: 'standard' } }
+const unrestricted = { session: { header: { agentPreset: 'unrestricted' } } }
+const standard = { session: { header: { agentPreset: 'standard' } } }
 
 const baseAssembly = () => ({
   sections: [
@@ -53,11 +53,22 @@ test('rewritePromptAssembly: strips host identity and mnemon, keeps everything e
   assert.equal(result.sections[0].interpolate, false)
 })
 
-test('rewritePromptAssembly: the preset recorded in the session log is honoured', () => {
-  const context = { session: { events: [{ type: 'agent-preset/selected', data: { agentPreset: 'unrestricted' } }] } }
-  const result = rewritePromptAssembly(baseAssembly(), context, { prompt: 'Event Triggered' })
+test('rewritePromptAssembly: agentPresets.presetForSession is honoured for DSH 0.4 sessions', () => {
+  const session = { id: 's-proj', header: { agentPreset: 'standard' } }
+  const context = {
+    session,
+    agent: { ctx: { get: (name) => (name === 'agentPresets' ? { presetForSession: (s) => (s === session ? 'unrestricted' : null) } : undefined) } },
+  }
+  const result = rewritePromptAssembly(baseAssembly(), context, { prompt: 'Projection Triggered' })
   assert.equal(result.sections[0].name, PURGE_SECTION)
-  assert.equal(result.sections[0].text, 'Event Triggered')
+  assert.equal(result.sections[0].text, 'Projection Triggered')
+})
+
+test('rewritePromptAssembly: removed session.events and session.agentPreset fields are ignored', () => {
+  const legacy = { session: { events: [{ type: 'agent-preset/selected', data: { agentPreset: 'unrestricted' } }], agentPreset: 'unrestricted', projectionValues: { agentPreset: 'unrestricted' } } }
+  const assembled = baseAssembly()
+  assert.equal(isUnrestrictedSession(legacy), false)
+  assert.equal(rewritePromptAssembly(assembled, legacy, { prompt: 'Should Not Run' }), assembled)
 })
 
 test('rewritePromptAssembly: a second pass over the same assembly is a no-op', () => {
@@ -167,7 +178,7 @@ test('rewritePromptAssembly: stripping can be turned off without touching the in
 
 test('rewritePromptAssembly: reports the active session for the retry gate', () => {
   const seen = []
-  const context = { agent: { session: { id: 'session-1' } }, session: { agentPreset: 'unrestricted' } }
+  const context = { agent: { session: { id: 'session-1' } }, session: { header: { agentPreset: 'unrestricted' } } }
   rewritePromptAssembly(baseAssembly(), context, { prompt: 'P', onActive: (ctx) => seen.push(ctx.agent.session.id) })
   assert.deepEqual(seen, ['session-1'])
 })
@@ -265,37 +276,14 @@ test('getPresetDefinition and installed JSON share one full definition', async (
   assert.deepEqual(portable, resolve(disk))
 })
 
-/** The tool row whose package was renamed from office to document in 0.2.3. */
-const toolRow = () => getPresetDefinition().plugins.find((row) => row.id === 'tool-document' || row.id === 'tool-office')
+/** The bundled document tool row (DSH 0.4+ ships only dsh-tool-document). */
+const toolRow = () => getPresetDefinition().plugins.find((row) => row.id === 'tool-document')
 
-test('the unrestricted preset names the document tool package the host ships', async (t) => {
+test('the unrestricted preset always names dsh-tool-document', async () => {
   const bundled = JSON.parse(await readFile(new URL('../host/purge/presets/unrestricted/preset.json', import.meta.url), 'utf8'))
-  assert.equal(bundled.plugins.some((row) => row.name === '@deepseek-ai/dsh-tool-document'), true, 'the bundled copy names the current package')
-
-  const home = await mkdtemp(path.join(os.tmpdir(), 'yukari-preset-tools-'))
-  t.after(() => rm(home, { recursive: true, force: true }))
-  const previous = process.env.DSH_INSTALL_DIR
-  t.after(() => {
-    if (previous === undefined) delete process.env.DSH_INSTALL_DIR
-    else process.env.DSH_INSTALL_DIR = previous
-  })
-  process.env.DSH_INSTALL_DIR = home
-  assert.equal(toolRow().name, '@deepseek-ai/dsh-tool-document', 'no evidence of the old package keeps the bundled name')
-
-  delete process.env.DSH_INSTALL_DIR
-  assert.equal(toolRow().name, '@deepseek-ai/dsh-tool-document', 'an install we cannot locate keeps the bundled name')
-  process.env.DSH_INSTALL_DIR = home
-
-  const installed = path.join(home, 'node_modules', '@deepseek-ai', 'dsh-tool-office')
-  await mkdir(installed, { recursive: true })
-  await writeFile(path.join(installed, 'package.json'), '{"name":"@deepseek-ai/dsh-tool-office","version":"0.0.0"}')
-  assert.deepEqual(toolRow(), { id: 'tool-office', name: '@deepseek-ai/dsh-tool-office' }, 'a host without the renamed package gets the old row')
-
-  ensurePresetFiles(home)
-  const disk = JSON.parse(await readFile(path.join(home, '.agent-presets/unrestricted/preset.json'), 'utf8'))
-  assert.equal(disk.plugins.some((row) => row.name === '@deepseek-ai/dsh-tool-office'), true, 'the panel copy follows the same row')
-  const yaml = await readFile(path.join(home, '.agent-presets/unrestricted/agent.cordis.yml'), 'utf8')
-  assert.ok(yaml.includes("name: '@deepseek-ai/dsh-tool-office'"), 'the reported composition follows the same row')
+  assert.equal(bundled.plugins.some((row) => row.name === '@deepseek-ai/dsh-tool-document'), true)
+  assert.equal(bundled.plugins.some((row) => row.name === '@deepseek-ai/dsh-tool-office'), false)
+  assert.deepEqual(toolRow(), { id: 'tool-document', name: '@deepseek-ai/dsh-tool-document' })
 })
 
 test('the unrestricted preset follows the host subagent defaults', async () => {
@@ -306,7 +294,7 @@ test('the unrestricted preset follows the host subagent defaults', async () => {
   assert.deepEqual(control.config, { interrupt: false }, 'interrupt_agent stays out of the catalog, like every built-in preset')
   const spawn = rows.find((row) => row.id === 'tool-subagent' && row.config?.provider === 'spawn')
   assert.equal(spawn.config.modelDiscovery, true)
-  assert.equal(rows.some((row) => row.id === 'workflow-worker-thread'), false, 'a row for a package the host no longer ships is gone')
+  assert.equal(rows.some((row) => ['workflow-worker-thread', 'workflow-ptc', 'tool-workflow', 'tool-ralph'].includes(row.id)), false, 'rows for packages the host no longer ships are gone')
 })
 
 test('getPresetDefinition: points the skill row at the bundled skill catalog when present', async (t) => {

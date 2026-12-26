@@ -2,6 +2,13 @@
 
 按提交时间倒序，只记用户可见的行为变化与结构性改动。版本号随功能提交递增，一段对应一次功能提交。
 
+## 0.9.8（2026-12-27，完整适配 DSH 0.4.0 多目录环境、会话 API 与无限制模式预设）
+
+- 最低宿主版本抬升至 `engines.dsh >=0.4.0-rc.1`，移除 `Workspace.path`、`dsh-tool-office`、`session.events`/`projectionValues`/`agentPreset` 与私有 `sessionPersistence.locate()` 等旧版兜底。
+- `host/shared/workspace.js` 提供 `workspaceDirectories()` 读取默认环境的全部 `dir` 资源；文件面板列出环境全部目录，约束面板/注入改按 `workspace.id` 去重（每个工作区约定在主目录维护一份 `rules.md`），根会话归属只认 `sessionIds`（未归属会话回退项目根/`cwd`），委托子会话沿 `parentSession` 继承父会话工作区约束；会话管理按全部环境目录校验嵌套工作区并传递清理根目录（删除目录仅删主目录并明确提示），日志定位改用 `persistence.list()` 的 `location.path`。
+- 无限制模式预设（`preset.json` 与 `agent.cordis.yml`）移除 DSH 0.4.0 已删除的 `workflow-ptc`、`tool-workflow`、`tool-ralph` 行及 `isolate.workflowEngine`；`host/purge/lib/rewriter.js` 改用 `agentPresets.composedPreset(ctx)` → `agentPresets.presetForSession(session)` → `session.header.agentPreset`。
+- 回撤按钮及 `conversation.view` 轮次导航保持现状（DSH 0.4.0 官方 `conversation.chat.user-actions` 暂不覆盖 `steering` 行）。
+
 ## 0.9.7（2026-12-27，浏览器稳定性与性能、回撤清理保护及并发编辑校验）
 
 - 浏览器流畅度与渲染：`virtual` 模式（Linux Xvfb）默认增加 `--disable-gpu-compositing`，避免 `--ignore-gpu-blocklist` 把页面合成与滚动压到 CPU OpenGL（SwiftShader / llvmpipe）；`headless` 与 `virtual` 默认放行软件 WebGL（`headed` 与显式 `arguments` 不变），运动期间保持完整高分屏分辨率；大画面（超出 4096 边长或 8M 像素预算）仅限制编码尺寸并按滚动偏移裁切静态截图，缩小窗口后恢复实时画面。

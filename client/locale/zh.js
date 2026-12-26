@@ -273,7 +273,7 @@ const zh = {
   cDeleteFiles: '同时删除文件产物',
   cDeleteFilesHint: '仅清理 write / str_replace_editor 在工作区新建且能核对原始内容和时间的文件。已修改、同名重建、超过 8 MiB 或记录不全的文件会保留。',
   cDeleteWorkspaceDir: '同时删除工作区目录',
-  cDeleteWorkspaceDirHint: '目录 {path} 及其内容将全部删除；不勾选则仅移除工作区，保留目录。',
+  cDeleteWorkspaceDirHint: '仅删除主目录 {path} 及其内容（其余挂载目录会保留）；不勾选则仅移除工作区，保留目录。',
   cArchive: '归档',
   cUnarchive: '取消归档',
   cSelected: '已选 {n}',
