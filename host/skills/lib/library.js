@@ -14,7 +14,7 @@
  * also what tells the host to refresh, so neither direction needs a restart.
  * @module yukari-dsh-plugin/skills/lib/library
  */
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { copyFile, cp, lstat, mkdir, open, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -84,53 +84,63 @@ async function statOrNull(target) {
   }
 }
 
-/** Read at most `limit` bytes from the start of a file. */
+const staleSkill = () => appError('技能已变化，请刷新后重试。', 'skill-stale', undefined, 409)
+const stamp = info => `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`
+
+/** Hash all editable bytes, even when discovery only needs the frontmatter. */
 async function readHead(file, limit) {
-  const handle = await open(file, 'r')
+  const handle = await open(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0))
   try {
     const info = await handle.stat()
-    const length = Math.min(info.size, limit)
+    if (!info.isFile()) throw staleSkill()
+    const editable = info.size <= MAX_TEXT_BYTES
+    const length = editable ? info.size : limit
     const buffer = Buffer.alloc(length)
     for (let pos = 0; pos < length;) {
       const { bytesRead } = await handle.read(buffer, pos, length - pos, pos)
-      if (!bytesRead) throw new Error('读取时文件已改变')
+      if (!bytesRead) throw staleSkill()
       pos += bytesRead
     }
-    const revision = createHash('sha256').update(`${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`)
-      .update(buffer.subarray(0, HEAD_BYTES)).digest('hex')
-    return { text: buffer.toString('utf8'), size: info.size, mtime: info.mtimeMs, revision }
+    const revision = createHash('sha256').update(stamp(info))
+      .update(editable ? buffer : buffer.subarray(0, HEAD_BYTES)).digest('hex')
+    return { text: buffer.toString('utf8', 0, limit), size: info.size, mtime: info.mtimeMs, stamp: stamp(info), revision }
   } finally {
     await handle.close()
   }
 }
 
-/** Recursive metadata digest for bundle attachments, ignoring symlinks. */
-async function bundleDigest(directory, prefix = '', digest = createHash('sha256')) {
+/** One walk supplies both the size and the version of all attachments. */
+async function bundleDigest(directory, digest, prefix = '', ignore) {
   const entries = (await readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))
+  let size = 0
   for (const entry of entries) {
-    if (entry.isSymbolicLink()) continue
-    const rel = prefix ? `${prefix}/${entry.name}` : entry.name
     const child = path.join(directory, entry.name)
+    if (entry.isSymbolicLink() || child === ignore) continue
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name
     if (entry.isDirectory()) {
       digest.update(`D:${rel}\0`)
-      await bundleDigest(child, rel, digest)
+      size += await bundleDigest(child, digest, rel, ignore)
     } else if (entry.isFile()) {
       const info = await lstat(child)
-      digest.update(`F:${rel}:${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}\0`)
+      if (!info.isFile()) throw staleSkill()
+      digest.update(`F:${rel}:${stamp(info)}\0`)
+      size += info.size
     }
   }
-  return digest
+  return size
 }
 
-/** Combine SKILL.md head revision with bundle attachment metadata when applicable. */
-async function entryRevision(base, key, form, headRevision) {
-  if (form !== 'bundle') return headRevision
-  try {
-    const digest = await bundleDigest(itemPath(base, key, form))
-    return createHash('sha256').update(headRevision).update(digest.digest('hex')).digest('hex')
-  } catch {
-    return headRevision
+async function versionOf(base, key, form, head, ignore) {
+  let size = head.size
+  let revision = head.revision
+  if (form === 'bundle') {
+    const digest = createHash('sha256')
+    size = await bundleDigest(itemPath(base, key, form), digest, '', ignore)
+    revision = createHash('sha256').update(revision).update(digest.digest('hex')).digest('hex')
   }
+  const current = await statOrNull(skillFile(base, key, form))
+  if (!current?.isFile() || head.stamp !== stamp(current)) throw staleSkill()
+  return { size, revision }
 }
 
 /** Every skill entry one library directory holds. */
@@ -157,18 +167,6 @@ export async function listEntries(base) {
   return found
 }
 
-/** Recursive byte size, ignoring symlinks so a link cannot inflate the count. */
-async function directorySize(directory) {
-  let total = 0
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    const child = path.join(directory, entry.name)
-    if (entry.isSymbolicLink()) continue
-    if (entry.isDirectory()) total += await directorySize(child)
-    else if (entry.isFile()) total += (await lstat(child)).size
-  }
-  return total
-}
-
 /**
  * Describe one entry as the panel sees it.
  * @param base - library directory holding it.
@@ -176,22 +174,18 @@ async function directorySize(directory) {
  * @param key - entry name.
  * @param form - `bundle` or `file`.
  */
-async function describeEntry(base, state, key, form) {
-  const target = itemPath(base, key, form)
+async function describeEntry(base, state, key, form, snapshot) {
   const file = skillFile(base, key, form)
   const item = { key, form, state, name: key, description: '', whenToUse: '', modelInvocable: true, userInvocable: true, path: file, size: 0, mtime: null, problem: null, detail: null }
   let head
   try {
-    head = await readHead(file, HEAD_BYTES)
+    head = snapshot ?? await readHead(file, HEAD_BYTES)
+    Object.assign(item, await versionOf(base, key, form, head))
   } catch (error) {
+    if (snapshot) throw error
     return { ...item, problem: 'unreadable', detail: `读不到这个技能：${messageOf(error)}` }
   }
   const parsed = readSkillText(head.text)
-  try {
-    item.size = form === 'bundle' ? await directorySize(target) : head.size
-  } catch {
-    item.size = head.size
-  }
   return {
     ...item,
     name: parsed.problem === null ? parsed.name : key,
@@ -200,7 +194,6 @@ async function describeEntry(base, state, key, form) {
     modelInvocable: parsed.modelInvocable,
     userInvocable: parsed.userInvocable,
     mtime: head.mtime,
-    revision: await entryRevision(base, key, form, head.revision),
     problem: parsed.problem,
     detail: parsed.detail,
   }
@@ -225,7 +218,7 @@ export async function scan() {
 }
 
 /** Resolve old clients only when the key is unambiguous. Never switch libraries on a stale selection. */
-async function locate(key, form, selected = {}) {
+async function locate(key, form, selected = {}, ignore) {
   assertKey(key)
   assertForm(form)
   const { root, disabledRoot } = libraries()
@@ -241,8 +234,8 @@ async function locate(key, form, selected = {}) {
   if (!result) throw appError('找不到这个技能。', 'skill-not-found', undefined, 404)
   if (selected.revision !== undefined) {
     const head = await readHead(skillFile(result.base, key, form), HEAD_BYTES)
-    const currentRevision = await entryRevision(result.base, key, form, head.revision)
-    if (currentRevision !== selected.revision) throw appError('技能已变化，请刷新后重试。', 'skill-stale', undefined, 409)
+    const { revision } = await versionOf(result.base, key, form, head, ignore)
+    if (revision !== selected.revision) throw staleSkill()
   }
   return result
 }
@@ -252,18 +245,20 @@ async function locate(key, form, selected = {}) {
  * @param key - entry name.
  * @param form - `bundle` or `file`.
  */
-export async function readSkill(key, form, selected) {
-  const found = await locate(key, form, selected)
+export async function readSkill(key, form, selected = {}) {
+  const found = await locate(key, form, { state: selected.state })
   const head = await readHead(skillFile(found.base, key, form), MAX_TEXT_BYTES)
-  const item = await describeEntry(found.base, found.state, key, form)
+  const item = await describeEntry(found.base, found.state, key, form, head)
+  if (selected.revision !== undefined && item.revision !== selected.revision) throw staleSkill()
   return { item, text: head.text, truncated: head.size > MAX_TEXT_BYTES }
 }
 
 /** Write a file atomically: the visible path is either old or new, never half. */
-async function writeAtomic(file, text) {
-  const temporary = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`)
+async function writeAtomic(file, text, beforeCommit) {
+  const temporary = path.join(path.dirname(file), `.${path.basename(file)}.${randomUUID()}.tmp`)
   try {
     await writeFile(temporary, text, { encoding: 'utf8', flag: 'wx', mode: 0o644 })
+    await beforeCommit?.(temporary)
     await rename(temporary, file)
   } catch (error) {
     await unlink(temporary).catch(() => {})
@@ -296,8 +291,9 @@ export async function saveSkill(key, form, text, selected) {
   const parsed = validate(text)
   const original = await lstat(skillFile(found.base, key, form))
   if (original.size > MAX_TEXT_BYTES) throw appError('原文超过编辑上限，仅可预览。', 'skill-readonly', undefined, 409)
-  await writeAtomic(skillFile(found.base, key, form), text)
-  const item = await describeEntry(found.base, found.state, key, form)
+  await writeAtomic(skillFile(found.base, key, form), text, temp => locate(key, form, { ...selected, state: found.state }, temp))
+  const { item, text: written } = await readSkill(key, form, { state: found.state })
+  if (written !== text) throw staleSkill()
   return { item, notes: parsed.name !== key ? ['name-differs'] : [] }
 }
 
@@ -352,6 +348,7 @@ export async function setEnabled(key, form, enabled, selected) {
   const destination = wanted === 'enabled' ? root : disabledRoot
   await mkdir(destination, { recursive: true })
   await assertFree(destination, key)
+  await locate(key, form, { ...selected, state: found.state })
   await moveEntry(found.base, destination, key, form)
   return describeEntry(destination, wanted, key, form)
 }

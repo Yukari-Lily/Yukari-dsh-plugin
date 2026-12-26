@@ -360,19 +360,7 @@ export class GitHubController {
       const token = await this.#store.readToken().catch(() => null)
       const meta = await this.#store.readMeta()
       const stored = registration(meta, await this.#signing.read())
-      const keyId = Number.isInteger(stored.keyId) ? stored.keyId : null
-      let error = null
-      if (keyId !== null) {
-        if (token === null) {
-          error = '尚未配置 GitHub 令牌，未能删除账号上的签名密钥。'
-        } else {
-          try {
-            await removeSigningKey(token, keyId, { fetchImpl: this.#fetchImpl })
-          } catch (failure) {
-            error = redact(`未能删除 GitHub 上的签名密钥：${messageOf(failure)}`, token)
-          }
-        }
-      }
+      const error = await this.#removeRegistration(token, stored)
       await this.#signing.remove()
       this.#signingError = error
       if (error !== null) this.#log(`could not finish disabling commit signing: ${error}`)
@@ -416,21 +404,27 @@ export class GitHubController {
     })
   }
 
-  /** Revoke: delete the token first, then remove the include and files. */
+  async #removeRegistration(token, stored) {
+    if (!Number.isInteger(stored.keyId)) {
+      return stored.manualAt ? '签名公钥由你手动登记，请到 GitHub 设置中移除。' : null
+    }
+    if (!token) return '无法读取令牌，请到 GitHub 设置中移除签名公钥。'
+    try {
+      await removeSigningKey(token, stored.keyId, { fetchImpl: this.#fetchImpl })
+      return null
+    } catch (failure) {
+      return redact(`未能删除 GitHub 上的签名公钥，请手动核对。${messageOf(failure)}`, token)
+    }
+  }
+
+  /** Local cleanup must still succeed if remote removal was unavailable. */
   async clear() {
     return this.#serial(async () => {
       const token = await this.#store.readToken().catch(() => null)
       const meta = await this.#store.readMeta()
       const stored = registration(meta, await this.#signing.read())
-      const keyId = Number.isInteger(stored.keyId) ? stored.keyId : null
-      if (keyId !== null && token !== null) {
-        try {
-          await removeSigningKey(token, keyId, { fetchImpl: this.#fetchImpl })
-        } catch (failure) {
-          // 令牌马上就删了，注销失败只能记日志；私钥随目录一起删掉。
-          this.#log(`could not remove the GitHub signing key: ${redact(messageOf(failure), token)}`)
-        }
-      }
+      this.#signingError = await this.#removeRegistration(token, stored)
+      if (this.#signingError) this.#log(this.#signingError)
       await this.#store.clear()
       try {
         if (this.#git.managed) await this.#git.uninstall()

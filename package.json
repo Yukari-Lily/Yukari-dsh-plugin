@@ -1,6 +1,6 @@
 {
   "name": "yukari-dsh-plugin",
-  "version": "0.9.6",
+  "version": "0.9.7",
   "scripts": {
     "build:client": "node scripts/build-client.mjs",
     "check:client": "node scripts/build-client.mjs --check",
@@ -98,6 +98,8 @@
     "dsh": ">=0.2.1-rc.5"
   },
   "dependencies": {
+    "saxes": "^6.0.0",
+    "semver": "^7.8.6",
     "undici": "^8.12.3",
     "ws": "^8.23.2",
     "yaml": "^2.9.1"

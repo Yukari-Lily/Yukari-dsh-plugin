@@ -98,18 +98,57 @@ function openCast(screen, onView, onFailure) {
   }
 
   const disconnected = () => new DOMException('Disconnected', 'AbortError')
-  const sendLive = (target, action) => new Promise((resolve, reject) => {
+  const timeoutError = () => new Error('浏览器响应超时，请稍后重试')
+  const budgetFor = action => action?.type === 'start' ? 45000 : 25000
+  const sendLive = (target, action, budget = budgetFor(action)) => new Promise((resolve, reject) => {
     if (signal.aborted || live !== target || target.readyState !== 1) return reject(disconnected())
+    if (budget <= 0) return reject(timeoutError())
     const key = ++id
-    target.send(JSON.stringify({ id: key, action }))
-    pending.set(key, { resolve, reject })
+    const timer = setTimeout(() => {
+      if (!pending.delete(key)) return
+      reject(timeoutError())
+    }, budget)
+    try {
+      target.send(JSON.stringify({ id: key, action }))
+    } catch (error) {
+      clearTimeout(timer)
+      return reject(error)
+    }
+    pending.set(key, {
+      resolve: value => { clearTimeout(timer); resolve(value) },
+      reject: error => { clearTimeout(timer); reject(error) },
+    })
   })
+  const isInputAction = action => ['hover', 'move', 'down', 'up', 'click', 'wheel', 'key', 'text', 'copy', 'cut', 'selectAll', 'undo', 'redo', 'cursor'].includes(action?.type)
   const send = action => {
     if (signal.aborted) return Promise.reject(signal.reason)
     const target = live
-    if (target) return httpTail ? httpTail.then(() => sendLive(target, action)) : sendLive(target, action)
-    const run = () => postJson(API.browser + '/control', action, signal)
-    const request = httpTail ? httpTail.then(run) : run()
+    // Keep input ordered across reconnects while letting toolbar commands bypass a stalled HTTP fallback POST.
+    if (target && (!httpTail || !isInputAction(action))) return sendLive(target, action)
+    const budget = budgetFor(action)
+    // The pending navigation cannot finish until its dialog is answered.
+    const previous = action.type === 'leave' ? undefined : httpTail
+    const expires = Date.now() + budget
+    const run = () => {
+      if (signal.aborted) throw disconnected()
+      const remaining = previous ? Math.min(budget, expires - Date.now()) : budget
+      if (remaining <= 0) throw timeoutError()
+      if (target) return sendLive(target, action, remaining)
+      const local = new AbortController()
+      let timedOut = false
+      const onParentAbort = () => local.abort(signal.reason)
+      signal.addEventListener('abort', onParentAbort, { once: true })
+      const timer = setTimeout(() => { timedOut = true; local.abort(timeoutError()) }, remaining)
+      return postJson(API.browser + '/control', action, local.signal).catch(error => {
+        if (timedOut && !signal.aborted) throw timeoutError()
+        throw error
+      }).finally(() => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', onParentAbort)
+      })
+    }
+    const request = previous ? previous.then(run) : run()
+    if (target || action.type === 'leave') return request
     const done = httpTail = request.catch(() => {})
     done.then(() => { if (httpTail === done) httpTail = undefined })
     return request

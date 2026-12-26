@@ -14,6 +14,9 @@ function RulesTab({ t, sources }) {
   const { signal, alive } = useAbortOnUnmount()
 
   const withDoc = (doc) => ({ ...doc, draft: doc.text })
+  const setDoc = scope => scope === 'global' ? setGlobalDoc : setProjectDoc
+  const refreshDoc = doc => current => current?.path === doc?.path && current?.draft !== current?.text
+    ? current : doc ? withDoc(doc) : null
 
   const load = React.useCallback(async (targetId) => {
     setBusy('load')
@@ -29,8 +32,8 @@ function RulesTab({ t, sources }) {
       if (!alive.current) return
       setWorkspaceId(id)
       setConfig(payload)
-      setGlobalDoc(withDoc(globalPayload.doc))
-      setProjectDoc(projectPayload === null ? null : withDoc(projectPayload.doc))
+      setGlobalDoc(refreshDoc(globalPayload.doc))
+      setProjectDoc(refreshDoc(projectPayload?.doc))
       setFailure(null)
       setPendingSwitch(null)
     } catch (error) {
@@ -78,14 +81,14 @@ function RulesTab({ t, sources }) {
     const state = scope === 'global' ? globalDoc : projectDoc
     if (state === null) return undefined
     return run(`save-${scope}`, async () => {
-      const body =
-        scope === 'global'
-          ? { scope: 'global', text: state.draft }
-          : { scope: 'workspace', id: workspaceId, text: state.draft }
+      const body = { scope, revision: state.revision, text: state.draft }
+      if (scope === 'workspace') body.id = workspaceId
       const payload = await postJson(`${API.rules}/doc`, body)
       if (!alive.current) return
-      if (scope === 'global') setGlobalDoc(withDoc(payload.doc))
-      else setProjectDoc(withDoc(payload.doc))
+      // Acknowledge only the submitted text. Typing can continue in flight.
+      setDoc(scope)(current => current?.path !== state.path ? current : {
+        ...payload.doc, draft: current.draft === state.draft ? payload.doc.text : current.draft,
+      })
       setProbe(null)
       show(`save-${scope}`, t('kSavedNext'))
       await refreshConfig()
@@ -95,10 +98,10 @@ function RulesTab({ t, sources }) {
   const clearDoc = (scope) =>
     run(`clear-${scope}`, async () => {
       const body = scope === 'global' ? { scope: 'global' } : { scope: 'workspace', id: workspaceId }
+      body.revision = (scope === 'global' ? globalDoc : projectDoc).revision
       const payload = await postJson(`${API.rules}/reset`, body)
       if (!alive.current) return
-      if (scope === 'global') setGlobalDoc(withDoc(payload.doc))
-      else setProjectDoc(withDoc(payload.doc))
+      setDoc(scope)(withDoc(payload.doc))
       setProbe(null)
       show(`clear-${scope}`, t('kClearDone'))
       await refreshConfig()
@@ -114,8 +117,7 @@ function RulesTab({ t, sources }) {
         return
       }
       const file = String(payload.source).split(/[\\/]/).pop()
-      if (scope === 'global') setGlobalDoc((current) => ({ ...current, draft: payload.text }))
-      else setProjectDoc((current) => ({ ...current, draft: payload.text }))
+      setDoc(scope)(current => ({ ...current, draft: payload.text }))
       show(`import-${scope}`, fill(t('kImported'), { file }))
     })
 
@@ -186,11 +188,11 @@ function RulesTab({ t, sources }) {
         value: doc.draft,
         placeholder: t('kPlaceholder'),
         spellCheck: false,
-        disabled: busy === 'load',
+        readOnly: doc.truncated === true,
+        disabled: busy === 'load' || (scope === 'workspace' && busy === 'doc') || busy === `import-${scope}` || busy === `clear-${scope}`,
         onChange: (event) => {
           const value = event.target.value
-          if (scope === 'global') setGlobalDoc((current) => ({ ...current, draft: value }))
-          else setProjectDoc((current) => ({ ...current, draft: value }))
+          setDoc(scope)(current => ({ ...current, draft: value }))
         },
       }),
       // 面板显示全文不代表模型看得到全文：注入上限是另一道闸。
@@ -202,10 +204,10 @@ function RulesTab({ t, sources }) {
         { key: 'bar', className: 'yk-toolbar' },
         h(
           'button',
-          { type: 'button', className: 'yk-btn yk-btn-solid', onClick: () => saveDoc(scope), disabled: disabled || !dirty },
+          { type: 'button', className: 'yk-btn yk-btn-solid', onClick: () => saveDoc(scope), disabled: disabled || !dirty || doc.truncated },
           h(ActionLabel, { busy: busy === `save-${scope}` }, t('save')),
         ),
-        h('button', { type: 'button', className: 'yk-btn yk-btn-ghost', onClick: () => importDoc(scope), disabled }, t('kImport')),
+        h('button', { type: 'button', className: 'yk-btn yk-btn-ghost', onClick: () => importDoc(scope), disabled: disabled || doc.truncated }, t('kImport')),
         h('span', { className: 'yk-grow' }),
         confirmClear === scope
           ? h(
@@ -220,7 +222,7 @@ function RulesTab({ t, sources }) {
                 type: 'button',
                 className: 'yk-btn yk-btn-ghost yk-dangerHover',
                 onClick: () => setConfirmClear(scope),
-                disabled: disabled || !doc.exists,
+                disabled: disabled || !doc.exists || doc.truncated,
               },
               t('kClear'),
             ),
@@ -237,7 +239,7 @@ function RulesTab({ t, sources }) {
         'div',
         { key: 'note', className: 'yk-actionLine' },
         h('span', { className: 'yk-cardNote' }, dirty ? t('kUnsaved') : fill(t('kChars'), { n: doc.draft.length })),
-        h(FlashNote, { flash, keys: [`save-${scope}`, `import-${scope}`, `clear-${scope}`] }),
+        h(FlashNote, { flash: dirty && flash?.key === `save-${scope}` ? null : flash, keys: [`save-${scope}`, `import-${scope}`, `clear-${scope}`] }),
       ),
     ]
   }

@@ -283,6 +283,35 @@ test('a download serves one byte range and rejects an impossible one', async (t)
   assert.equal(impossible.body().length, 0)
 })
 
+test('If-Range requires a matching strong validator, even after a same-size replacement', async t => {
+  const root = await workspace(t)
+  const call = await mount(root)
+  const url = `/files/api/download?root=${encodeURIComponent(root)}&path=readme.md`
+  const part = (validator, range = 'bytes=5-') => call(url, { headers: { range, 'if-range': validator } })
+  const file = path.join(root, 'readme.md')
+  await writeFile(file, 'abcdefghij')
+  const first = await call(url)
+  const tag = first.headers.etag
+  assert.equal((await part(tag)).body().toString(), 'fghij')
+  assert.equal((await part(tag, 'bytes=50-')).statusCode, 416)
+  await writeFile(file, 'ABCDEFGHIJ')
+  const second = await call(url)
+  assert.notEqual(tag, second.headers.etag)
+  for (const validator of [tag, 'W/' + second.headers.etag, first.headers['last-modified'], 'invalid']) {
+    const result = await part(validator)
+    assert.equal(result.statusCode, 200)
+    assert.equal(result.body().toString(), 'ABCDEFGHIJ')
+    assert.equal(result.headers['content-range'], undefined)
+  }
+  assert.equal((await part(tag, 'bytes=50-')).statusCode, 200)
+  const large = Buffer.alloc(2 * 1024 * 1024 + 1, 1)
+  await writeFile(file, large)
+  const chunk = await call(url, { headers: { range: 'bytes=1-3' } })
+  assert.equal(chunk.body().length, 3)
+  assert.match(chunk.headers.etag, /^W\//)
+  assert.equal((await part(chunk.headers.etag)).body().length, large.length)
+})
+
 test('a non-ASCII file name is offered in both disposition forms', async (t) => {
   const root = await workspace(t)
   await writeFile(path.join(root, '报告.txt'), '正文\n')

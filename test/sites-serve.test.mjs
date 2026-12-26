@@ -7,6 +7,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { Writable } from 'node:stream'
+import { once } from 'node:events'
+import { createServer, request } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { apply, API_PATH, DEFAULT_SITE_PATH } from '../host/sites/index.js'
@@ -67,9 +69,15 @@ async function mount(t) {
     assert.equal(typeof route?.handler, 'function', 'the publish root route is registered')
     return route
   }
-  const call = async (target, method = 'GET', headers = {}) => {
+  const call = async (target, method = 'GET', headers = {}, body = '') => {
     const res = response()
-    await siteRoute().handler({ url: target, method, headers }, res)
+    await siteRoute().handler({ url: target, method, headers,
+      async *[Symbol.asyncIterator]() {
+        const bytes = Buffer.from(body)
+        yield bytes.subarray(0, 9)
+        yield bytes.subarray(9)
+      },
+    }, res)
     return res
   }
   /** 走真实的 settings 接口换路径，返回新注册的路径。 */
@@ -171,6 +179,53 @@ test('serve: PROPFIND depth 0 describes one collection without listing children'
   assert.equal((await call('/p/demo/', 'PROPFIND', { depth: '2' })).statusCode, 400)
 })
 
+test('serve: PROPFIND honors names, property selection, include and unknown namespaces', async t => {
+  const { call } = await mount(t)
+  const query = body => call('/p/demo/index.html', 'PROPFIND', { depth: '0' },
+    `<?xml version="1.0"?><propfind xmlns="DAV:" xmlns:z="urn:custom">${body}</propfind>`)
+  const names = await query('<propname/>')
+  assert.equal(names.statusCode, 207)
+  assert.match(names.text(), /<D:displayname\/>/)
+  assert.doesNotMatch(names.text(), /<D:displayname>index/)
+  const mixed = await query('<prop><displayname/><z:displayname/><nope/></prop>')
+  assert.match(mixed.text(), /<D:displayname>index.html<\/D:displayname>/)
+  assert.doesNotMatch(mixed.text(), /getcontentlength/)
+  assert.match(mixed.text(), /200 OK.*<X:displayname xmlns:X="urn:custom"\/><D:nope\/>.*404 Not Found/)
+  const missing = await query('<prop><z:only/></prop>')
+  assert.doesNotMatch(missing.text(), /200 OK/)
+  assert.match(missing.text(), /404 Not Found/)
+  const include = await query('<allprop/><include><z:only/></include>')
+  assert.match(include.text(), /getcontentlength.*404 Not Found/)
+  assert.equal((await query('<propname/><allprop/>')).statusCode, 400)
+  for (const input of ['<invalid', '<root/>', '<!DOCTYPE doc><propfind xmlns="DAV:"><allprop/></propfind>']) {
+    assert.equal((await call('/p/demo/', 'PROPFIND', {}, input)).statusCode, 400)
+  }
+  assert.equal((await call('/p/demo/', 'PROPFIND', {}, ' '.repeat(65537))).statusCode, 413)
+  const namespace = 'urn:' + 'x'.repeat(4096)
+  assert.equal((await query(`<prop xmlns:m="${namespace}"><m:a/><m:b/></prop>`)).statusCode, 400)
+})
+
+test('serve: chunked PROPFIND over HTTP rejects oversized bodies without resetting the connection', async t => {
+  const { siteRoute } = await mount(t)
+  const server = createServer(siteRoute().handler)
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const query = body => new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port: server.address().port, path: '/p/demo/', method: 'PROPFIND',
+      headers: { depth: '1', 'transfer-encoding': 'chunked' } }, res => {
+      res.resume()
+      res.on('error', reject)
+      res.on('end', () => resolve(res.statusCode))
+    })
+    req.on('error', reject)
+    req.write(body.slice(0, 8))
+    req.end(body.slice(8))
+  })
+  assert.equal(await query(' '.repeat(65537)), 413)
+  assert.equal(await query('<propfind xmlns="DAV:"><propname/></propfind>'), 207)
+})
+
 test('serve: PROPFIND describes files with size, type and etag', async (t) => {
   const { call } = await mount(t)
   const res = await call('/p/demo/index.html', 'PROPFIND', { depth: '0' })
@@ -179,7 +234,10 @@ test('serve: PROPFIND describes files with size, type and etag', async (t) => {
   assert.match(xml, /<D:href>\/p\/demo\/index\.html<\/D:href>/)
   assert.match(xml, new RegExp(`<D:getcontentlength>${Buffer.byteLength('<h1>demo</h1>')}</D:getcontentlength>`))
   assert.match(xml, /<D:getcontenttype>text\/html; charset=utf-8<\/D:getcontenttype>/)
-  assert.match(xml, /<D:getetag>/)
+  const tag = (await call('/p/demo/index.html', 'HEAD')).headers.etag
+  assert.match(tag, /^W\//)
+  assert.equal((await call('/p/demo/index.html')).headers.etag, tag)
+  assert.ok(xml.includes(`<D:getetag>${tag.replaceAll('"', '&quot;')}</D:getetag>`))
   assert.doesNotMatch(xml, /<D:collection\/>/)
 })
 
@@ -228,6 +286,15 @@ test('serve: all-images exposes album images as one flat folder gallery', async 
   ]))
 
   const listing = await call('/p/demo/all-images/', 'PROPFIND', { depth: '1' })
+  const parent = await call('/p/demo/', 'PROPFIND', { depth: '1' })
+  assert.match(parent.text(), /<D:href>\/p\/demo\/all-images\/<\/D:href>/)
+  assert.doesNotMatch(parent.text(), /0001\.jpg/)
+  const tree = await call('/p/demo/', 'PROPFIND', { depth: 'infinity' })
+  assert.match(tree.text(), /all-images\/0001\.jpg/)
+  const selected = await call('/p/demo/all-images/', 'PROPFIND', { depth: '1' },
+    '<D:propfind xmlns:D="DAV:"><D:prop><D:displayname/></D:prop></D:propfind>')
+  assert.match(selected.text(), /<D:displayname>0001\.jpg/)
+  assert.doesNotMatch(selected.text(), /getcontentlength/)
   assert.equal(listing.statusCode, 207)
   const xml = listing.text()
   assert.equal((xml.match(/<D:response>/g) ?? []).length, 3, 'self plus the two existing images')
@@ -250,6 +317,22 @@ test('serve: all-images exposes album images as one flat folder gallery', async 
   const options = await call('/p/demo/all-images/', 'OPTIONS')
   assert.equal(options.statusCode, 200)
   assert.equal(options.headers.dav, '1')
+})
+
+test('serve: a fresh directory listing rebuilds numbering and every cached file is rechecked', async t => {
+  const { call, root } = await mount(t)
+  const site = path.join(root, 'demo')
+  const manifest = path.join(site, 'albums.json')
+  const photo = '/p/demo/all-images/0001.jpg'
+  await writeFile(path.join(site, 'one.jpg'), 'first')
+  await writeFile(path.join(site, 'second.jpg'), 'second')
+  await writeFile(manifest, JSON.stringify([{ images: ['one.jpg'] }]))
+  assert.equal((await call(photo)).text(), 'first')
+  await rm(path.join(site, 'one.jpg'))
+  assert.equal((await call(photo, 'HEAD')).statusCode, 404)
+  await writeFile(manifest, JSON.stringify([{ images: ['second.jpg'] }]))
+  await call('/p/demo/all-images/', 'PROPFIND', { depth: '1' })
+  assert.equal((await call(photo)).text(), 'second')
 })
 
 test('serve: all-images merges photos from every gallery site', async (t) => {

@@ -406,6 +406,50 @@ async function caseFileLineLimit() {
   }
 }
 
+async function caseRulesSave() {
+  let finish
+  let sent
+  const panel = mountPanel({
+    ...routes,
+    '/rules/api/config': { ok: true, settings: {}, workspaces: [] },
+    '/rules/api/doc': (_, init) => {
+      if (init?.method !== 'POST') return { ok: true, doc: { path: '/global', text: '', exists: true, revision: 'r1' } }
+      sent = JSON.parse(init.body)
+      return new Promise(resolve => { finish = () => resolve({ ok: true, doc: { path: '/global', text: sent.text, exists: true, revision: 'r2' } }) })
+    },
+  })
+  try {
+    await panel.renderMain()
+    tabOf(panel.window, 'rules').click()
+    const tab = () => panelOf(panel.window, 'rules')
+    const findEditor = () => tab()?.querySelector('textarea')
+    assert.ok(await panel.waitFor(findEditor))
+    const editor = tab().querySelector('textarea')
+    const type = value => {
+      Object.getOwnPropertyDescriptor(panel.window.HTMLTextAreaElement.prototype, 'value').set.call(editor, value)
+      editor.dispatchEvent(new panel.window.Event('input', { bubbles: true }))
+    }
+    const save = () => [...tab().querySelectorAll('button')].find(b => b.textContent === 'save')
+    type('A')
+    assert.ok(await panel.waitFor(() => save() && !save().disabled))
+    save().click()
+    assert.ok(await panel.waitFor(() => finish))
+    assert.deepEqual(sent, { scope: 'global', text: 'A', revision: 'r1' })
+    type('B')
+    finish()
+    assert.ok(await panel.waitFor(() => save() && !save().disabled))
+    assert.equal(editor.value, 'B')
+    assert.equal(tab().textContent.includes('kSavedNext'), false)
+    save().click()
+    assert.ok(await panel.waitFor(() => sent.revision === 'r2'))
+    assert.equal(sent.text, 'B')
+    finish()
+    assert.ok(await panel.waitFor(() => tab().textContent.includes('kSavedNext')))
+  } finally {
+    await panel.close()
+  }
+}
+
 async function caseDisabledAnchor() {
   const probe = { ok: true, sessionId: 'session-ab1234567890', hasHead: true, hasInject: true, hasAnchor: false }
   const panel = mountPanel({
@@ -878,7 +922,7 @@ async function caseRestartAlreadyDone() {
     },
   )
   await panel.renderMain()
-  await panel.tick()
+  await panel.waitFor(() => panelOf(panel.window, 'overview') || panel.window.document.querySelector('.yk-overlayTitle'))
   assert.equal(panel.window.document.querySelector('.yk-overlayTitle')?.textContent ?? null, null, 'a finished restart does not show the wait again')
   assert.equal(panelOf(panel.window, 'overview')?.hidden, false, 'the panel is usable right away')
   assert.equal(panel.window.localStorage.getItem('yukari-dsh-plugin:restarting'), null, 'the stale intent is dropped')
@@ -1425,7 +1469,7 @@ async function caseRewindHiding() {
   const ActionBar = ({ extraActions }) => h('div', { className: 'hostActions' }, extraActions ?? null)
   const HostUserRow = ({ actions }) => h('div', { className: 'hostRow' }, typeof actions === 'function' ? actions('value') : null)
   const chatNode = { options: { key: 'user' }, component: (props) => h(HostUserRow, { actions: () => h(ActionBar, {}) }) }
-  const cut = { start: 9, target: 9, marker: 47, ids: ['u9', 'a10'] }
+  const cut = { start: 9, target: 9, marker: 47, ids: ['u9', 'a10'], turns: [30] }
   const panel = mountPanel({
     ...routes,
     '/rewind/api/cuts': (url) => (url.includes('sessionId=s1') ? { ok: true, cuts: [cut] } : { ok: true, cuts: [] }),
@@ -1435,6 +1479,19 @@ async function caseRewindHiding() {
   const scope = document.createElement('div')
   scope.setAttribute('data-conversation-session', 's1')
   document.body.appendChild(scope)
+  const rail = document.createElement('nav')
+  rail.setAttribute('aria-label', '轮次导航')
+  const markOf = (index, label) => {
+    const button = document.createElement('button')
+    button.setAttribute('data-index', String(index))
+    button.setAttribute('aria-label', label)
+    rail.appendChild(button)
+    return button
+  }
+  const mark29 = markOf(0, '跳转到第 29 轮')
+  const mark30 = markOf(1, '跳转到第 30 轮')
+  const mark31 = markOf(2, '跳转到第 31 轮')
+  scope.appendChild(rail)
   const rowOf = (key, tag, turn) => {
     const element = document.createElement('div')
     element.setAttribute('data-chat-flow-key', key)
@@ -1458,6 +1515,9 @@ async function caseRewindHiding() {
   assert.equal(hidden(answer), true, 'the assistant row inside the span is hidden')
   assert.equal(hidden(checkpoint), false, 'a row appended after the marker stays visible')
   assert.equal(hidden(later), false, 'the next user message stays visible')
+  assert.equal(hidden(mark29), false, 'the previous turn mark stays visible')
+  assert.equal(hidden(mark30), true, 'the rewound turn mark is hidden')
+  assert.equal(hidden(mark31), false, 'the post-rewind turn mark stays visible')
 
   const facts = [
     { key: '1:u9', tag: 9, turn: '30' },
@@ -1471,6 +1531,38 @@ async function caseRewindHiding() {
 
   root.unmount()
   await panel.close()
+}
+
+async function caseRewindRail() {
+  const h = React.createElement
+  const items = Array.from({ length: 200 }, (_, i) => ({ turn: i + 1, anchor: { kind: i < 130 ? 'unloaded' : 'loaded' } }))
+  let clicked
+  function Rail({ items, onNavigate }) {
+    return h('nav', { style: { height: items.length * 10 + 2 } },
+      items.map(item => h('button', { key: item.turn, onClick: () => onNavigate(item) }, item.turn)))
+  }
+  const official = () => h('div', {}, h(Rail, { items, activeTurn: 200, busyTurn: null, onNavigate: item => { clicked = item } }), h('aside'))
+  const view = { options: { id: 'chat' }, component: official }
+  const cuts = [{ turns: items.slice(1, -1).map(item => item.turn) }]
+  const panel = mountPanel({
+    '/rewind/api/state': { ok: true },
+    '/rewind/api/cuts': url => ({ ok: true, cuts: url.includes('cut-session') ? cuts : [] }),
+  }, { chatViews: [view] })
+  const target = panel.window.document.body.appendChild(panel.window.document.createElement('div'))
+  const root = ReactDOMClient.createRoot(target)
+  try {
+    root.render(h(view.component, { sessionId: 'cut-session' }))
+    assert.ok(await panel.waitFor(() => target.querySelectorAll('button').length === 2))
+    assert.equal(target.querySelector('nav')?.style.height, '22px')
+    target.querySelector('button:last-child').click()
+    assert.equal(clicked, items.at(-1))
+    root.render(h(view.component, { sessionId: 'other' }))
+    assert.ok(await panel.waitFor(() => target.querySelectorAll('button').length === 200))
+  } finally {
+    root.unmount()
+    await panel.close()
+  }
+  assert.equal(view.component, official)
 }
 
 async function caseRewindCompaction() {
@@ -1716,6 +1808,8 @@ async function caseNoRewindScans() {
 
 const cases = [['summary-requests', caseOneRequestPerSource], ['progressive-tabs', caseProgressiveTabs], ['disabled-stored-tab', caseDisabledStoredTab], ['browser-downloads', caseBrowserDownloads], ['file-navigation', caseFileNavigation], ['no-rewind-scans', caseNoRewindScans], ['failure-retry', caseFailureRetry], ['failure-network', caseFailureNetwork], ['tabs', caseTabs], ['keep-alive', caseKeepAlive], ['confirm-focus', caseConfirmFocus], ['chat-counts', caseChatCounts], ['chat-preview', caseChatPreview], ['chat-preview-below', caseChatPreviewBelow], ['chat-preview-tap', caseChatPreviewTap], ['chat-preview-gone', caseChatPreviewGone], ['files-markdown', caseFilesMarkdown], ['file-line-limit', caseFileLineLimit], ['disabled-anchor', caseDisabledAnchor], ['probe-note', caseProbeNote], ['restart-watch', caseRestartWatch], ['update-applies', caseUpdateApplies], ['update-unknown-version', caseUpdateUnknownVersion], ['update-restarts', caseUpdateRestarts], ['update-windows', caseUpdateWindows], ['update-error', caseUpdateError], ['update-manual', caseUpdateManual], ['restart-resume', caseRestartResume], ['restart-already-done', caseRestartAlreadyDone], ['runtime-rollback', caseRuntimeRollback], ['rewind-hiding', caseRewindHiding], ['inline-checks', caseInlineChecks], ['github-signing', caseGithubSigning], ['skills', caseSkills], ['picker-memory', casePickerMemory], ['picker-memory-seeded', casePickerMemorySeeded], ['picker-memory-stale', casePickerMemoryStale], ['import-preview', caseImportPreview], ['sites-links', caseSitesLinks], ['proxy-bypass', caseProxyBypass]]
 cases.push(['rewind-compaction', caseRewindCompaction])
+cases.push(['rewind-rail', caseRewindRail])
+cases.push(['rules-save', caseRulesSave])
 for (const [name, run] of cases) {
   await run()
   process.stdout.write(`ok ${name}\n`)

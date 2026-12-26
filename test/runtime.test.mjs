@@ -54,6 +54,10 @@ test('isVersionText: surrounding whitespace is trimmed, inner text is not accept
 })
 
 test('satisfiesRange: the forms npm engines actually use', () => {
+  for (const range of ['24', '~24', '>= 22', '<=24', '20 - 24']) assert.equal(satisfiesRange('24.9.0', range), true, range)
+  assert.equal(satisfiesRange('24.0.0', '>24.x'), false)
+  assert.equal(satisfiesRange('25.0.0', '>24.x'), true)
+  assert.equal(pickLatest(['1.0.0', 'latest', '01.0.1', '1.5.5-'], 'stable'), '1.0.0')
   assert.equal(satisfiesRange('24.22.2', '>=24.9.0'), true)
   assert.equal(satisfiesRange('24.8.0', '>=24.9.0'), false)
   assert.equal(satisfiesRange('22.12.0', '>=24.9.0 <25'), false)

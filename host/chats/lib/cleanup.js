@@ -10,14 +10,15 @@
  *   `str_replace_editor` with `command: create`, which refuses to overwrite);
  *   shell commands are not tracked;
  * - the file must still be a regular file inside the chat's working directory
- *   (or a registered workspace), outside DSH_HOME, and — when the filesystem
- *   records it — born after the chat started;
+ *   (or a registered workspace), outside DSH_HOME, created within the tool
+ *   call, with the exact bytes it wrote and no subsequent changes;
  * - a workspace directory is only removed when it is a registered workspace
  *   or the working directory of a chat being deleted, and never when it is or
  *   contains a system directory, the home directory, or DSH_HOME.
  * @module @local/chat-manager/cleanup
  */
 import nodeFs from 'node:fs/promises'
+import { constants } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
@@ -136,17 +137,17 @@ function resultCallId(message) {
  * @param cwd - the chat's starting working directory.
  * @returns absolute paths.
  */
-export function createdFilesFromEvents(events, cwd) {
+function creationReceipts(events, cwd) {
   const calls = new Map()
   const results = new Map()
-  let directory = typeof cwd === 'string' && cwd !== '' ? cwd : process.cwd()
+  let directory = cwd
   for (const event of events ?? []) {
     const type = event?.type
     const data = event?.data
     if (data === null || typeof data !== 'object') continue
     if (type === 'working-directory/change') {
       const next = [data.cwd, data.path, data.to, data.directory].find((value) => typeof value === 'string' && value !== '')
-      if (next !== undefined) directory = next
+      directory = next
       continue
     }
     if (type === 'tool/call' && typeof data.callId === 'string') {
@@ -158,16 +159,19 @@ export function createdFilesFromEvents(events, cwd) {
           args = null
         }
       }
-      calls.set(data.callId, { name: String(data.name ?? ''), args, cwd: directory })
+      calls.set(data.callId, { name: String(data.name ?? ''), args, cwd: directory, start: event.time })
       continue
     }
     if (type === 'tool/result') {
       const id = resultCallId(data.message)
-      if (id !== null) results.set(id, { text: resultText(data.message), isError: data.message?.isError === true || data.error !== undefined })
+      if (id !== null) results.set(id, {
+        end: event.time, text: resultText(data.message).trim(),
+        isError: data.message?.isError === true || data.isError === true || data.error != null,
+      })
     }
   }
 
-  const created = []
+  const created = new Map()
   for (const [id, call] of calls) {
     const args = call.args
     if (args === null || typeof args !== 'object') continue
@@ -175,12 +179,43 @@ export function createdFilesFromEvents(events, cwd) {
     if (result === undefined || result.isError) continue
     let target = null
     if (call.name === 'str_replace_editor' && args.command === 'create') target = args.path
-    else if ((call.name === 'write' || call.name === 'Write') && /Created file/i.test(result.text)) target = args.file_path
+    else if ((call.name === 'write' || call.name === 'Write') &&
+      (result.text === 'Created file' || /<content>\s*Created file\s*<\/content>$/u.test(result.text))) target = args.file_path
     if (typeof target !== 'string' || target.trim() === '') continue
+    if (!path.isAbsolute(target) && (typeof call.cwd !== 'string' || !path.isAbsolute(call.cwd))) continue
     const absolute = path.isAbsolute(target) ? path.resolve(target) : path.resolve(call.cwd, target)
-    if (!created.includes(absolute)) created.push(absolute)
+    const text = call.name === 'str_replace_editor' ? args.file_text : args.content
+    created.set(absolute, { text, start: call.start, end: result.end })
   }
   return created
+}
+
+export function createdFilesFromEvents(events, cwd) {
+  return [...creationReceipts(events, cwd).keys()]
+}
+
+// File timestamps have finer precision than the millisecond event clock.
+// A matching path, or even matching bytes after a later recreation, is
+// insufficient. Ambiguous/old receipts and changed metadata are kept.
+async function matchesCreation(fs, file, info, { text, start, end }) {
+  if (typeof text !== 'string' || !Number.isFinite(start) || !Number.isFinite(end) || start <= 0 || end < start) return false
+  if (![info.birthtimeMs, info.mtimeMs, info.ctimeMs].every(time => time > 0 && Math.floor(time) >= start && Math.floor(time) <= end)) return false
+  if (info.size > 8 * 1024 * 1024 || info.size !== Buffer.byteLength(text) || info.nlink !== 1) return false
+  const same = other => other.isFile() && ['dev', 'ino', 'size', 'birthtimeMs', 'mtimeMs', 'ctimeMs', 'nlink'].every(key => other[key] === info[key])
+  const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0))
+  try {
+    if (!same(await handle.stat())) return false
+    const bytes = Buffer.alloc(info.size)
+    for (let pos = 0; pos < bytes.length;) {
+      const { bytesRead } = await handle.read(bytes, pos, bytes.length - pos, pos)
+      if (!bytesRead) return false
+      pos += bytesRead
+    }
+    if (!bytes.equals(Buffer.from(text))) return false
+  } finally {
+    await handle.close()
+  }
+  return same(await fs.lstat(file))
 }
 
 /**
@@ -192,13 +227,13 @@ export async function removeCreatedFiles({ persistence, header, directory, roots
   const notes = []
   let removed = 0
   const events = (await eventsFromPersistence(persistence, String(header.id))) ?? (directory === null ? [] : await eventsFromDirectory(directory, fs))
-  const candidates = createdFilesFromEvents(events, header.cwd)
+  const candidates = creationReceipts(events, header.cwd)
   const allowed = [header.cwd, ...roots].filter((entry) => typeof entry === 'string' && entry !== '').map((entry) => path.resolve(entry))
   const createdAt = Number(header.createdAt) || 0
   const home = dshHome()
   const emptied = new Set()
 
-  for (const file of candidates) {
+  for (const [file, receipt] of candidates) {
     const base = allowed.find((root) => isInside(root, file))
     if (base === undefined || isInside(home, file)) {
       notes.push(`跳过工作区外的文件：${file}`)
@@ -210,7 +245,10 @@ export async function removeCreatedFiles({ persistence, header, directory, roots
     } catch {
       continue // already gone
     }
-    if (!info.isFile() && !info.isSymbolicLink()) continue
+    if (!info.isFile() || info.isSymbolicLink()) {
+      notes.push(`保留已变为链接或非普通文件的路径：${file}`)
+      continue
+    }
     // An ancestor may have become a junction after the tool created the file.
     const realBase = await fs.realpath(base).catch(() => null)
     const realParent = await fs.realpath(path.dirname(file)).catch(() => null)
@@ -223,6 +261,10 @@ export async function removeCreatedFiles({ persistence, header, directory, roots
     const born = Number(info.birthtimeMs) || 0
     if (born > 0 && createdAt > 0 && born < createdAt - 5000) {
       notes.push(`保留会话前已存在的文件：${file}`)
+      continue
+    }
+    if (!await matchesCreation(fs, file, info, receipt).catch(() => false)) {
+      notes.push(`保留已变化或无法核对创建版本的文件：${file}`)
       continue
     }
     try {

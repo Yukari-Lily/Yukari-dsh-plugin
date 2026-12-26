@@ -8,10 +8,11 @@
  * @module yukari-dsh-plugin/files
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { constants } from 'node:fs'
 import { lstat, open, readdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { markMounted } from '../shared/mounted.js'
+import { fileTag } from '../shared/revision.js'
 import { planZip, writeZip, MAX_ARCHIVE_FILES } from '../shared/zip-writer.js'
 import { appError, attachmentHeader, guardRoute, readJsonBody, sendJson, streamToResponse } from '../shared/http.js'
 
@@ -135,9 +136,57 @@ export function archiveLimitBytes(config = {}) {
   return megabytes * 1048576
 }
 
-/** 强校验用的实体标记：大小或 mtime 变一个就算不同文件。 */
-function etagOf(info) {
-  return `"${info.size.toString(16)}-${Math.floor(info.mtimeMs).toString(16)}"`
+/** Serve from one open file, so pathname replacement cannot switch versions. */
+async function download(req, res, file, inline) {
+  const before = await lstat(file)
+  if (!before.isFile()) throw new Error('只能下载普通文件')
+  const handle = await open(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0))
+  try {
+    const info = await handle.stat()
+    if (!info.isFile() || before.dev !== info.dev || before.ino !== info.ino) {
+      throw appError('下载期间文件已改变。', 'files-changed', undefined, 409)
+    }
+    // Small responses can be tagged by the exact bytes being sent. For
+    // large streams avoid a second full read or a false strong validator.
+    let bytes = null
+    if (info.size <= 2 * 1024 * 1024) {
+      bytes = Buffer.alloc(info.size)
+      for (let pos = 0; pos < bytes.length;) {
+        const { bytesRead } = await handle.read(bytes, pos, bytes.length - pos, pos)
+        if (!bytesRead) throw appError('下载期间文件已改变。', 'files-changed', undefined, 409)
+        pos += bytesRead
+      }
+    }
+    const tag = fileTag(info, bytes)
+    const validator = req.headers?.['if-range']
+    // Last-Modified cannot distinguish two writes in the same second.
+    const range = validator === undefined || (bytes && typeof validator === 'string' && validator.trim() === tag)
+      ? parseRange(req.headers?.range, info.size) : null
+    res.setHeader('x-content-type-options', 'nosniff')
+    res.setHeader('accept-ranges', 'bytes')
+    res.setHeader('etag', tag)
+    res.setHeader('last-modified', info.mtime.toUTCString())
+    if (range === 'invalid') {
+      res.statusCode = 416
+      res.setHeader('content-range', `bytes */${info.size}`)
+      res.end()
+      return
+    }
+    const extension = path.extname(file).slice(1).toLowerCase()
+    const type = !inline || extension === 'svg'
+      ? 'application/octet-stream'
+      : INLINE_MIME[extension] ?? 'text/plain; charset=utf-8'
+    res.statusCode = range ? 206 : 200
+    res.setHeader('content-type', type)
+    res.setHeader('content-length', String(range ? range.end - range.start + 1 : info.size))
+    if (range) res.setHeader('content-range', `bytes ${range.start}-${range.end}/${info.size}`)
+    if (inline) res.setHeader('content-security-policy', 'sandbox')
+    else res.setHeader('content-disposition', attachmentHeader(path.basename(file)))
+    if (bytes) res.end(range ? bytes.subarray(range.start, range.end + 1) : bytes)
+    else await streamToResponse(handle.createReadStream(range ?? { end: info.size - 1 }), res)
+  } finally {
+    await handle.close()
+  }
 }
 
 /**
@@ -349,41 +398,7 @@ export function apply(ctx, config = {}) {
             const root = await rootOf(url.searchParams.get('root') ?? '')
             const relative = safeRelative(url.searchParams.get('path') ?? '')
             const file = await resolveInside(root.id, relative, fs)
-            const info = await stat(file)
-            if (!info.isFile()) throw new Error('只能下载普通文件')
-            // inline=1 供面板预览取图：浏览器按真实类型解码，不再强制下载。
-            // SVG 例外——同源内联的 SVG 会执行脚本，按二进制返回只触发下载。
-            const inline = url.searchParams.get('inline') === '1'
-            const extension = path.extname(file).slice(1).toLowerCase()
-            // SVG 即使要求内联也按二进制返回：同源内联的 SVG 会执行脚本。
-            const type = !inline || extension === 'svg'
-              ? 'application/octet-stream'
-              : INLINE_MIME[extension] ?? 'text/plain; charset=utf-8'
-            const range = parseRange(req.headers?.range, info.size)
-
-            res.setHeader('x-content-type-options', 'nosniff')
-            res.setHeader('accept-ranges', 'bytes')
-            if (range === 'invalid') {
-              res.statusCode = 416
-              res.setHeader('content-range', `bytes */${info.size}`)
-              res.end()
-              return
-            }
-
-            res.statusCode = range === null ? 200 : 206
-            res.setHeader('content-type', type)
-            res.setHeader('content-length', String(range === null ? info.size : range.end - range.start + 1))
-            res.setHeader('etag', etagOf(info))
-            res.setHeader('last-modified', info.mtime.toUTCString())
-            if (range !== null) res.setHeader('content-range', `bytes ${range.start}-${range.end}/${info.size}`)
-            if (inline) {
-              // 内联只给图片用；CSP 再兜一层，万一被当成文档打开也不会执行脚本。
-              res.setHeader('content-security-policy', 'sandbox')
-            } else {
-              res.setHeader('content-disposition', attachmentHeader(path.basename(file)))
-            }
-            const stream = createReadStream(file, range === null ? {} : { start: range.start, end: range.end })
-            await streamToResponse(stream, res)
+            await download(req, res, file, url.searchParams.get('inline') === '1')
             return
           }
           const prepare = action === 'archive/prepare' && req.method === 'POST'

@@ -225,10 +225,28 @@ test('http: reset removes a document and the next assembly drops it', async (t) 
   const agent = agentAt('s1', home)
   assert.match(joined(await systemPrompt.assemble({ agent })), /GLOBAL-RULE/u)
 
-  const reset = await call(routes[0], 'POST', '/rules/api/reset', { scope: 'global' })
+  const { revision } = (await call(routes[0], 'GET', '/rules/api/doc?scope=global')).json.doc
+  const reset = await call(routes[0], 'POST', '/rules/api/reset', { scope: 'global', revision })
   assert.equal(reset.status, 200)
   assert.equal(reset.json.doc.exists, false)
   assert.equal(joined(await systemPrompt.assemble({ agent })), '')
+})
+
+test('the rules editor rejects a stale save/reset and cannot replace a truncated document', async t => {
+  const { home, routes } = await withPlugin(t)
+  const file = path.join(home, 'rules.md')
+  const read = async () => (await call(routes[0], 'GET', '/rules/api/doc?scope=global')).json.doc
+  const save = (revision, action) => call(routes[0], 'POST', '/rules/api/' + action, { scope: 'global', text: 'draft', revision })
+  await writeFile(file, 'first')
+  const before = await read()
+  await writeFile(file, 'other')
+  for (const action of ['doc', 'reset']) assert.equal((await save(before.revision, action)).status, 409)
+  assert.equal(await readFile(file, 'utf8'), 'other')
+  assert.equal((await save((await read()).revision, 'doc')).status, 200)
+  await writeFile(file, 'x'.repeat(1048577))
+  const long = await read()
+  for (const action of ['doc', 'reset']) assert.equal((await save(long.revision, action)).status, 409)
+  assert.equal((await readFile(file)).length, 1048577)
 })
 
 test('http: the config lists both workspaces and the effective page state', async (t) => {

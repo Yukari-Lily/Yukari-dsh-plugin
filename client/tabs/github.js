@@ -483,6 +483,8 @@ function GithubTab({ t, sources }) {
             action: h(Chip, { kind: 'warn', dot: true }, t('ghUnconfigured')),
           },
           !managed ? h('p', { className: 'yk-cardText' }, t('ghAccountOnly')) : null,
+          state.signing?.error ? h(Banner, { kind: 'warn', text: state.signing.error }) : null,
+          state.git?.error ? h(Banner, { kind: 'warn', text: state.git.error }) : null,
           tokenFields(true),
         ),
   )

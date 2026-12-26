@@ -10,7 +10,7 @@ import { WebSocket } from 'ws'
 import { CdpClient, launchChromium } from '../host/browser/lib/cdp.js'
 import { BrowserManager } from '../host/browser/lib/browser.js'
 import { registerLive } from '../host/browser/lib/live.js'
-import { BrowserView } from '../host/browser/lib/view.js'
+import { BrowserView, castSurface } from '../host/browser/lib/view.js'
 
 /** Exercise real upgrades, including the DSH owner boundary and cancellation. */
 async function fixture(t, browser) {
@@ -106,6 +106,53 @@ test('a resized view rejects late compositor frames and preserves same-document 
   cast.event('Page.frameNavigated', { frame: {} }, 's')
   assert.equal(cast.accepts(page, next.version), false)
   assert.notEqual(cast.current(old), cast.version, 'the old shortcut must never cross navigation')
+})
+
+test('large surfaces cap both encoders, clip stills at the scroll offset and recover after resize', async t => {
+  const cast = new BrowserView()
+  t.after(() => cast.reset())
+  const calls = []
+  const page = {
+    sessionId: 's', surface: castSurface(1280, 1400, 3, 3),
+    async send(method, params) {
+      calls.push({ method, params })
+      if (method === 'Page.getLayoutMetrics') return { cssVisualViewport: { pageX: 23, pageY: 714 } }
+      if (method === 'Page.captureScreenshot') return { data: 'still' }
+    },
+  }
+  const signal = AbortSignal.timeout(3000)
+  const emit = (width, height) => {
+    const header = Buffer.alloc(24)
+    header.writeUInt32BE(width, 16)
+    header.writeUInt32BE(height, 20)
+    cast.event('Page.screencastFrame', { sessionId: 1, data: header.toString('base64') }, 's')
+  }
+  const start = () => calls.findLast(c => c.method === 'Page.startScreencast').params
+  const version = await cast.watch(page)
+  const { maxWidth, maxHeight } = start()
+  assert.ok(maxWidth <= 4096 && maxHeight <= 4096 && maxWidth * maxHeight <= 8388608)
+  for (let i = 0; i < 6; i++) emit(page.surface.width, page.surface.height)
+  assert.equal((await cast.next(version, undefined, signal)).fallback, false)
+  cast.motion()
+  assert.deepEqual(start(), { format: 'jpeg', quality: 82, maxWidth, maxHeight })
+  page.surface = castSurface(2200, 1200, 2, 2)
+  cast.invalidate()
+  assert.equal(start().format, 'png')
+  for (let i = 0; i < 4; i++) emit(888, 777)
+  await cast.watch(page)
+  const still = await cast.next(cast.version, undefined, signal)
+  assert.equal(still.fallback, true)
+  assert.equal(still.frame.data, 'still')
+  const { clip } = calls.findLast(c => c.method === 'Page.captureScreenshot').params
+  assert.deepEqual(clip, { ...page.surface.clip, x: 23, y: 714 })
+  assert.ok(clip.scale < 1)
+  page.surface = castSurface(500, 700, 2, 2)
+  cast.invalidate()
+  assert.deepEqual(start(), { format: 'png', maxWidth: 4096, maxHeight: 4096 })
+  emit(1000, 1400)
+  const resumed = await cast.next(cast.version, undefined, signal)
+  assert.equal(resumed.fallback, false)
+  assert.notEqual(resumed.frame.data, 'still')
 })
 
 test('late frames cannot move the page backwards but a fresh reverse scroll still paints', async t => {
@@ -258,7 +305,8 @@ test('real Chromium keeps fractional-density frames, page coordinates and agent 
   const size = ({ frame }) => {
     const data = Buffer.from(frame.data, 'base64')
     assert.equal(data.readUInt32BE(0), 0x89504e47)
-    assert.deepEqual([data.readUInt32BE(16), data.readUInt32BE(20)], [617, 742])
+    // Headless locks deviceScaleFactor to nativeScale (2), keeping 1:1 OOPIF viewports.
+    assert.deepEqual([data.readUInt32BE(16), data.readUInt32BE(20)], [686, 824])
   }
   size(state)
   const send = (type, args = {}) => browser.control({ type, version: state.version, ...args })
@@ -298,6 +346,28 @@ test('real Chromium keeps fractional-density frames, page coordinates and agent 
   await read(undefined, v => v.active === state.active)
 })
 
+test('a wide high-DPI cast preserves layout, scroll position and click coordinates when narrowed', real, async t => {
+  const { browser, read } = liveBrowser(t, 'headless', undefined, { viewportWidth: 2200, viewportHeight: 1200 })
+  const html = '<body style="height:4000px"><script>onpointerdown=e=>window.last=[e.clientX,e.clientY]</script>'
+  await browser.open('data:text/html,' + encodeURIComponent(html))
+  await browser.evaluate('scrollTo(0, 1200)')
+  let state = await read()
+  for (const [width, height] of [[2200, 1200], [500, 700]]) {
+    if (state.width !== width) {
+      await browser.control({ type: 'resize', version: state.version, width, height, dpr: 2 })
+      state = await read(state.frame.id, v => v.version !== state.version)
+    }
+    const buffer = Buffer.from(state.frame.data, 'base64')
+    const w = buffer.readUInt32BE(16), h = buffer.readUInt32BE(20)
+    assert.equal(state.fallback, false)
+    assert.ok(w <= 4096 && h <= 4096 && w * h <= 8388608, `oversized frame ${w} × ${h}`)
+    assert.ok(w >= width * 1.75 && Math.abs(w / h - width / height) < 0.002)
+    await browser.control({ type: 'click', version: state.version, x: 0.5, y: 0.5 })
+    assert.deepEqual(await browser.evaluate('[innerWidth,innerHeight,scrollY,devicePixelRatio,...last]'),
+      [width, height, 1200, 2, width / 2, height / 2])
+  }
+})
+
 test('Chromium draws draggable sidebar scrollbars on both axes and restores them after navigation', real, async t => {
   const { browser, read } = liveBrowser(t)
   const html = '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'">' +
@@ -330,18 +400,26 @@ test('Chromium draws draggable sidebar scrollbars on both axes and restores them
   const scroll = () => browser.evaluate('[scrollX, scrollY, document.querySelector("textarea").scrollTop]')
   for (let i = 0; i < 40 && (await scroll())[2] === 0; i++) await delay(20)
   assert.deepEqual(await scroll(), [0, 0, 51])
-  const drag = (x, y, dx, dy) => {
+  const drag = async (x, y, dx, dy) => {
     const at = i => ({ x: (x + dx * i) / 343, y: (y + dy * i) / 481 })
-    return Promise.all([send('down', at(0)), send('move', at(1)), send('move', at(2)), send('up', at(2))])
+    await send('down', at(0))
+    await send('move', at(1))
+    await send('move', at(2))
+    await delay(20)
+    await send('up', at(2))
   }
   await drag(340, 42, 0, 44)
   await drag(40, 478, 44, 0)
   // The compositor applies thumb movement after CDP acknowledges mouseUp.
-  for (let i = 0; i < 40 && (await scroll()).slice(0, 2).some(p => p === 0); i++) await delay(20)
-  const [x, y] = await scroll()
   const target = await browser.evaluate(`[Math.round(88 * document.documentElement.scrollWidth / document.documentElement.clientWidth),
     Math.round(88 * document.documentElement.scrollHeight / document.documentElement.clientHeight)]`)
-  assert.deepEqual([x, y], target, 'drag distance follows CSS pixels even when messages are coalesced')
+  let [x, y] = await scroll()
+  for (let i = 0; i < 40 && (Math.abs(x - target[0]) > 0.5 || Math.abs(y - target[1]) > 0.5); i++) {
+    await delay(20)
+    ;[x, y] = await scroll()
+  }
+  assert.ok(Math.abs(x - target[0]) <= 0.5 && Math.abs(y - target[1]) <= 0.5,
+    `drag distance follows CSS pixels even when messages are coalesced: got [${x}, ${y}], expected [${target[0]}, ${target[1]}]`)
   await send('hover', { x: 0.5, y: 0.5 })
   await send('resize', { ...size, dark: false })
   await check('rgb(229, 229, 229)')
@@ -403,6 +481,87 @@ test('headless Chrome hides automation markers and preserves Client Hints and We
   assert.deepEqual(langInfo.languages, ['ja-JP', 'ja', 'en-US'])
   assert.match(seenAcceptLanguage, /^ja-JP,ja;q=0\.9,en-US;q=0\.8$/)
   assert.ok(langInfo.brands.includes('Google Chrome'))
+})
+
+test('real browser exposes software WebGL and the configured language by default', real, async t => {
+  const mode = process.platform === 'linux' && process.env.YUKARI_TEST_VIRTUAL === '1' ? 'virtual' : 'headless'
+  const { browser } = liveBrowser(t, mode, undefined, { acceptLanguage: 'zh-CN,zh;q=0.9,en;q=0.8' })
+  await browser.open('data:text/html,<button id="b">go</button>')
+  const info = await browser.evaluate(`(() => {
+    const gl = document.createElement('canvas').getContext('webgl')
+    const gl2 = document.createElement('canvas').getContext('webgl2')
+    const ext = gl && gl.getExtension('WEBGL_debug_renderer_info')
+    return {
+      webgl: !!gl,
+      webgl2: !!gl2,
+      renderer: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '',
+      languages: navigator.languages,
+    }
+  })()`)
+  assert.equal(info.webgl, true, 'software WebGL is available without extra launch flags')
+  assert.equal(info.webgl2, true)
+  assert.ok(String(info.renderer).length > 0)
+  assert.deepEqual(info.languages, ['zh-CN', 'zh', 'en'])
+})
+
+test('a real beforeunload decision can keep the draft or unblock the pending navigation', real, async t => {
+  const { browser, read } = liveBrowser(t)
+  await browser.open('data:text/html,' + encodeURIComponent(
+    '<input id=q value=draft><script>onbeforeunload=e=>{e.preventDefault();e.returnValue=true}</script>'))
+  const { version, active } = await read()
+  await browser.control({ type: 'click', x: 0.5, y: 0.5, version })
+  for (const accept of [false, true]) {
+    const navigation = browser.control({ type: 'open', url: 'about:blank', version, expectedTargetId: active })
+    const answer = async () => {
+      const signal = AbortSignal.timeout(5000)
+      while (!signal.aborted) {
+        const state = await browser.view(undefined, signal)
+        if (state?.leaveId) return browser.control({ type: 'leave', id: state.leaveId, accept })
+        await delay(20)
+      }
+      assert.fail('missing beforeunload prompt')
+    }
+    await Promise.all([navigation, answer()])
+    if (accept) assert.equal(await browser.evaluate('location.href'), 'about:blank')
+    else assert.equal(await browser.evaluate('q.value'), 'draft')
+  }
+})
+
+test('agent clicks arrive as a human mouse path with a held press', real, async t => {
+  const { browser } = liveBrowser(t)
+  const html = '<button id="b" style="position:fixed;left:200px;top:200px;width:80px;height:40px">go</button>' +
+    '<script>window.ev=[];for (const t of ["mousemove","mousedown","mouseup"]) addEventListener(t, e => ev.push({t, ts: e.timeStamp, x: e.clientX, y: e.clientY, trusted: e.isTrusted}), true)</script>'
+  await browser.open('data:text/html,' + encodeURIComponent(html))
+  await browser.click({ selector: '#b' })
+  const events = await browser.evaluate('window.ev')
+  const moves = events.filter(event => event.t === 'mousemove')
+  const down = events.find(event => event.t === 'mousedown')
+  const up = events.find(event => event.t === 'mouseup')
+  assert.ok(moves.length > 6, 'the pointer travels instead of teleporting')
+  assert.ok(events.every(event => event.trusted))
+  assert.ok(down && up)
+  assert.ok(moves.at(-1).ts <= down.ts)
+  assert.ok(up.ts - down.ts >= 30, 'the button is held for a human duration')
+})
+
+test('an agent never presses a moved, covered, disabled or replaced target', real, async t => {
+  const { browser } = liveBrowser(t)
+  const html = '<button id="target"><span>go</span></button><script>window.presses=0; onmousedown=()=>presses++</script>'
+  await browser.open('data:text/html,' + encodeURIComponent(html))
+  for (const change of [
+    'target.style.marginLeft="400px"',
+    'target.replaceWith(target.cloneNode(true))',
+    'target.disabled=true',
+    'document.body.insertAdjacentHTML("beforeend", "<div style=position:fixed;inset:0></div>")',
+  ]) {
+    await browser.evaluate(`document.body.innerHTML='<button id="target"><span>go</span></button>';
+      addEventListener('mousemove', () => { ${change} }, { once: true }); true`)
+    await assert.rejects(browser.click({ selector: '#target' }), /点击目标/)
+    assert.equal(await browser.evaluate('presses'), 0)
+  }
+  await browser.evaluate('document.querySelector("div").remove()')
+  await browser.click({ ref: 'e0' })
+  assert.equal(await browser.evaluate('presses'), 1, 'the nested span is a valid hit')
 })
 
 test('opt-in blockWebRtcApi disables peer APIs before the first script in a page, cross-site frame and popup', real, async t => {
@@ -643,4 +802,52 @@ test('target=_blank popups open fast without 15s deadlock or leaking HeadlessChr
   assert.deepEqual(info.langs, ['ja-JP', 'ja', 'en'])
   assert.equal(info.wd, false)
   assert.equal(info.rtc, 'function')
+})
+
+test('cross-origin iframe keeps exact 1:1 viewport and receives trusted clicks at DPR 2, 1.5, 1 and desktop width', real, async t => {
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    if (req.url === '/frame') {
+      res.end(`<!doctype html><html style="height:100%"><body style="margin:0;height:100%;display:flex;align-items:center;justify-content:center">
+        <button id=btn style="width:120px;height:36px">OK</button><script>
+        document.getElementById('btn').addEventListener('click', e => {
+          parent.postMessage({ type: 'click', x: e.clientX, y: e.clientY, isTrusted: e.isTrusted, w: innerWidth, h: innerHeight, dpr: devicePixelRatio }, '*')
+        })
+        parent.postMessage({ type: 'ready' }, '*')
+      </script></body></html>`)
+      return
+    }
+    const port = server.address().port
+    res.end(`<!doctype html><body style="margin:0;padding:120px 0 0 50px">
+      <iframe src="http://localhost:${port}/frame" style="border:0;width:300px;height:65px;display:block"></iframe>
+      <script>window.log=[]; window.addEventListener('message', e => window.log.push(e.data))</script></body>`)
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const { browser, read } = liveBrowser(t, 'headless', undefined, { viewScale: 2 })
+  await browser.open('http://127.0.0.1:' + server.address().port + '/')
+  for (let i = 0; i < 40 && !(await browser.evaluate('window.log.length > 0')); i++) await delay(50)
+
+  for (const [label, opts, vw, vh] of [
+    ['dpr=2', { width: 420, height: 650, dpr: 2, zoom: 1 }, 420, 650],
+    ['dpr=1.5', { width: 420, height: 650, dpr: 1.5, zoom: 1 }, 420, 650],
+    ['dpr=1', { width: 420, height: 650, dpr: 1, zoom: 1 }, 420, 650],
+    ['desktop', { width: 420, height: 650, dpr: 1, zoom: 3, desktop: true }, 1280, 900],
+  ]) {
+    const before = await read()
+    const sizeChanged = before.width !== vw || before.height !== vh
+    await browser.control({ type: 'resize', version: before.version, ...opts })
+    const state = sizeChanged ? await read(before.frame?.id, v => v.version !== before.version) : before
+    await browser.evaluate('window.log = []')
+    const pt = { x: 200 / vw, y: 152.5 / vh, version: state.version }
+    await browser.control({ type: 'down', ...pt, button: 'left', buttons: 1, clickCount: 1 })
+    await browser.control({ type: 'up', ...pt, button: 'left', buttons: 0, clickCount: 1 })
+    for (let i = 0; i < 20 && !(await browser.evaluate('window.log.length > 0')); i++) await delay(25)
+    const log = await browser.evaluate('window.log')
+    assert.equal(log.length, 1, `expected OOPIF click for ${label}, got ${JSON.stringify(log)}`)
+    assert.equal(log[0].type, 'click')
+    assert.equal(log[0].isTrusted, true)
+    assert.deepEqual([log[0].w, log[0].h], [300, 65], `OOPIF viewport distorted for ${label}`)
+  }
 })

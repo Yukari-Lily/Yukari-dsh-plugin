@@ -353,6 +353,21 @@ test('create: a duplicate, reserved or malformed definition is refused and write
 
 /* ------------------------------------------------------------------- update */
 
+test('stale composition revisions cannot overwrite or delete a preset edited in another panel', async t => {
+  const plugin = await withPlugin(t)
+  await plugin.post('create', { id: 'yk-demo', name: 'first', plugins: [] })
+  for (const id of ['yk-demo', 'novel']) {
+    const read = async () => (await plugin.get('/presets/api/get?id=' + id)).json
+    const { item: { revision } } = await read()
+    assert.ok(revision)
+    const body = { id, revision, name: 'second', plugins: [] }
+    assert.equal((await plugin.post('update', body)).status, 200)
+    assert.equal((await plugin.post('update', { ...body, name: 'stale' })).status, 409)
+    if (id === 'yk-demo') assert.equal((await plugin.post('delete', { id, revision })).status, 409)
+    assert.equal((await read()).item.name, 'second')
+  }
+})
+
 test('update: a stored preset takes new metadata and rows', async (t) => {
   const plugin = await withPlugin(t)
   await plugin.post('create', { id: 'yk-demo', name: '演示', plugins: standardPlugins() })
@@ -446,7 +461,7 @@ test('delete: declared, built-in and runtime presets are refused', async (t) => 
 /* ----------------------------------------------------------------- declared */
 
 test('update: a declared preset goes through the config editor with a complete config', async (t) => {
-  const plugin = await withPlugin(t)
+  const plugin = await withPlugin(t, { declared: [{ id: 'novel', name: '小说模式', plugins: [], extra: { keep: true } }] })
   const rows = [{ id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: '新的身份' } }]
   const response = await plugin.post('update', { id: 'novel', name: '小说模式', description: '改过', order: 26, plugins: rows })
   assert.equal(response.status, 200, JSON.stringify(response.json))
@@ -454,6 +469,7 @@ test('update: a declared preset goes through the config editor with a complete c
   assert.equal(plugin.editCalls[0].id, 'preset-novel')
   assert.deepEqual(plugin.editCalls[0].config, {
     id: 'novel',
+    extra: { keep: true },
     plugins: [{ id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: '新的身份' } }],
     name: '小说模式',
     description: '改过',

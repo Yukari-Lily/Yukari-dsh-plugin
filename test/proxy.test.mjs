@@ -412,6 +412,26 @@ test('controller: the startup reconnect recovers on a later attempt', async (t) 
   assert.equal(controller.state().running, false)
 })
 
+test('controller: malformed targets do not probe or disable the active node', async t => {
+  const calls = []
+  const controller = new ProxyController({
+    config: { stateFile: await tempStateFile(t), localPort: await unusedPort() },
+    probeThrough: async (_, target) => { calls.push(target); return healthyProbe() },
+  })
+  t.after(() => controller.dispose())
+  await controller.importNodes(SIP002)
+  await controller.enable()
+  calls.length = 0
+  for (const target of ['host:bad', 'host:0', 'host:65536', ':80', 'http://example.org', '[oops]:42']) {
+    await assert.rejects(controller.testAll(target), { appCode: 'proxy-target-invalid' })
+    await assert.rejects(controller.test(target), { appCode: 'proxy-target-invalid' })
+  }
+  assert.deepEqual(calls, [])
+  assert.equal(controller.state().running, true)
+  await controller.testAll('[::1]:8080')
+  assert.deepEqual(calls, [{ host: '::1', port: 8080 }])
+})
+
 test('controller: an active probe failure closes the route; another node does not', async (t) => {
   const stateFile = await tempStateFile(t)
   const localPort = await unusedPort()

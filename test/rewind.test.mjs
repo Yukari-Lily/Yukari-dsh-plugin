@@ -78,9 +78,35 @@ test('planCut takes the target and everything after it', () => {
 
 test('cutsOf reads the spans back out of the log', () => {
   const events = [appended(0, 'system/message'), appended(1), appended(2), replacement(3, 2, 2)]
-  assert.deepEqual(cutsOf(events), [{ start: 2, target: 2, marker: 3, ids: [] }])
+  assert.deepEqual(cutsOf(events), [{ start: 2, target: 2, marker: 3, ids: [], turns: [] }])
   // 普通用户消息不会被当成标记。
   assert.deepEqual(cutsOf([appended(0, 'system/message'), appended(1)]), [])
+  // 完整轮次按 opening user message 归属：撤整轮隐藏该轮，仅撤 steering 保留该轮。
+  const turnEvent = (seq, type, turn) => ({ seq, type, data: { turn } })
+  const withTurns = [
+    turnEvent(0, 'turn/start', 1),
+    appended(1, 'user/message', 't1'),
+    appended(2, 'assistant/message', 'a1'),
+    turnEvent(3, 'turn/end', 1),
+    turnEvent(4, 'turn/start', 2),
+    appended(5, 'user/message', 't2'),
+    appended(6, 'assistant/message', 'a2'),
+    appended(7, 'user/message', 's2', { kind: 'user', rpcId: 'next-step' }),
+    replacement(8, 7, 7),
+  ]
+  assert.deepEqual(cutsOf(withTurns).map(cut => cut.turns), [[]], 'rewinding steering keeps turn 2 visible')
+  const wholeTurn = [...withTurns.slice(0, 8), replacement(8, 5, 7), turnEvent(9, 'turn/start', 3), appended(10, 'user/message', 't3')]
+  assert.deepEqual(cutsOf(wholeTurn).map(cut => cut.turns), [[2]], 'rewinding opening prompt hides turn 2 only')
+  const steering = { ...appended(5), data: { id: 'msg-5', source: { kind: 'user' }, role: 'user' } }
+  const pending = { id: 'msg-5', source: { kind: 'user' } }
+  const contextTurn = [
+    turnEvent(0, 'turn/start', 1), appended(1, 'user/message', 'wake', { kind: 'runtime-context' }),
+    appended(2, 'assistant/message'),
+    { seq: 3, type: 'agent/inbox/spliced', data: { target: 'next-step', start: 0, inserted: [pending] } },
+    { seq: 4, type: 'agent/inbox/spliced', data: { target: 'next-step', start: 0, inserted: [], removedCount: 1 } },
+    steering, replacement(6, 5, 5),
+  ]
+  assert.deepEqual(cutsOf(contextTurn)[0].turns, [])
 })
 
 test('the marker carries a non-empty body, its own source kind and every shadowed seq', () => {
@@ -462,7 +488,7 @@ test('plan and apply run against a fake session', async () => {
   assert.deepEqual(live.snapshotEvents()[4].sourceEventSeqs, [1, 2, 3])
   // 目标消息也收起了，surface 停在标记上。
   assert.deepEqual(surfaceNodes(live.snapshotEvents()), [0, 4])
-  assert.deepEqual(await rewind.cuts('s1'), [{ start: 1, target: 1, marker: 4, ids: [] }])
+  assert.deepEqual(await rewind.cuts('s1'), [{ start: 1, target: 1, marker: 4, ids: [], turns: [] }])
 
   await assert.rejects(rewind.plan({ sessionId: 's1', seq: 3 }), /已经不在当前对话里/)
   await fs.rm(base, { recursive: true, force: true })
@@ -524,13 +550,15 @@ test('P1-34: edit and apply_patch are captured like write', async () => {
   const [{ anchorSeq: editAnchor, ...editRest }] = editReceipts
   assert.ok(Number.isSafeInteger(editAnchor), 'the receipt carries the anchor it was captured at')
   assert.deepEqual(editRest, { target: edited, stored: true, existed: true })
+  await fs.writeFile(edited, 'after')
+  await rewind.confirm(exec('edit', { file_path: edited }), editReceipts, { isError: false })
 
   const patch = [
     '*** Begin Patch',
     `*** Update File: ${edited}`,
     '@@',
-    '-before',
-    '+after',
+    '-after',
+    '+patched',
     `*** Add File: ${path.relative(work, added)}`,
     '+created',
     `*** Move to: ${path.relative(work, moved)}`,
@@ -544,18 +572,14 @@ test('P1-34: edit and apply_patch are captured like write', async () => {
   )
   assert.ok(patchReceipts.every((receipt) => receipt.stored === true))
   assert.equal(patchReceipts[0].reused, true)
-  const retry = exec('write', { file_path: added, content: 'retry' })
-  const reused = await rewind.capture(retry)
-  assert.equal(reused[0].reused, true)
-  assert.deepEqual(await rewind.confirm(retry, reused, { isError: true }), { dropped: 0 })
+  assert.equal(patchReceipts[0].renewed, true)
 
   // 现在把文件改成"工具写过之后"的样子，回撤必须能把四种改动都退回去。
-  await fs.writeFile(edited, 'after')
+  await fs.writeFile(edited, 'patched')
   await fs.mkdir(path.dirname(added), { recursive: true })
   await fs.writeFile(added, 'created')
   await fs.writeFile(moved, 'created')
   await fs.rm(removed)
-  await rewind.confirm(exec('edit', { file_path: edited }), editReceipts, { isError: false })
   await rewind.confirm(exec('apply_patch', { input: patch }), patchReceipts, { isError: false })
   const plan = await rewind.plan({ sessionId: 's1', seq: 1 })
   assert.deepEqual(
@@ -889,7 +913,7 @@ test('only snapshots in the requested range need to be read', async () => {
     readFile: async file => {
       if (!file.endsWith('.json') || file.endsWith('.journal.json')) throw Object.assign(new Error(), { code: 'ENOENT' })
       reads++
-      return JSON.stringify({ path: target, existed: false, root: work, anchorSeq: 5001, postHash: null })
+      return JSON.stringify({ path: target, existed: false, root: work, anchorSeq: 5001, outcome: 'ok', postHash: null })
     },
   }
   const plan = await planFiles(createSnapshotStore({ root, fs: fake }), work, 5000)
@@ -946,7 +970,7 @@ test('flush failure after append only retries persistence, never file writes or 
   assert.equal(await store.recovery('s1'), null)
 })
 
-test('two captures at the same anchor preserve the first version', async () => {
+test('overlapping writes at one anchor cannot claim the last writer’s bytes', async () => {
   const { work, store } = await storeFixture()
   const file = path.join(work, 'same.txt')
   await fs.writeFile(file, 'original')
@@ -956,7 +980,42 @@ test('two captures at the same anchor preserve the first version', async () => {
   await fs.writeFile(file, 'final')
   await confirmFile(store, file, 1)
   await store.restore('s1', 0, { workspaceRoot: work, io: testIo() })
-  assert.equal(await fs.readFile(file, 'utf8'), 'original')
+  assert.equal(await fs.readFile(file, 'utf8'), 'final')
+})
+
+test('a failed overlapping call and a late outside edit both block deletion after tool success', async () => {
+  const { store, work } = await storeFixture()
+  const { rewind, live } = transaction(work, store)
+  const overlap = path.join(work, 'overlap.txt'), changed = path.join(work, 'changed.txt')
+  const call = file_path => ({ name: 'write', arguments: { file_path, content: 'tool' }, agent: { session: live } })
+  for (const target of [overlap, changed]) {
+    const exec = call(target)
+    const first = await rewind.capture(exec)
+    if (target === overlap) {
+      const second = await rewind.capture(exec)
+      assert.ok(second[0].reused)
+      assert.deepEqual(await rewind.confirm(exec, second, { isError: true }), { dropped: 0 })
+    }
+    await fs.writeFile(target, target === overlap ? 'tool' : 'other')
+    await rewind.confirm(exec, first, { isError: false })
+  }
+  const plan = await planFiles(store, work, 0)
+  assert.deepEqual(plan.files, [])
+  assert.deepEqual(plan.skipped, [changed, overlap].map(path => ({ path, reason: 'unverified-after-tool' })))
+})
+
+test('a missed later capture cannot authorize restore even when the previous bytes reappear', async () => {
+  const { work, store } = await storeFixture()
+  const file = path.join(work, 'gap.txt')
+  await captureFile(store, work, file, 1)
+  await fs.writeFile(file, 'after')
+  await confirmFile(store, file, 1)
+  await fs.writeFile(file, Buffer.alloc(1024 * 1024 + 1))
+  await captureFile(store, work, file, 2)
+  await fs.writeFile(file, 'after')
+  const plan = await planFiles(store, work, 0)
+  assert.deepEqual(plan.files, [])
+  assert.deepEqual(plan.skipped, [{ path: file, reason: 'too-large' }])
 })
 
 test('expiration leaves no contents or paths and cannot promote an intermediate snapshot', async () => {
@@ -1066,7 +1125,7 @@ test('manual edits after a failed write or created file are skipped instead of o
   const existing = path.join(work, 'existing.txt')
   await fs.writeFile(existing, 'v0')
   await captureFile(store, work, existing, 2)
-  // Tool failed without changing existing.txt; confirm records postHash = hash('v0').
+  // Failed calls never establish what was written.
   await store.confirm({ sessionId: 's1', anchorSeq: 2, targets: [existing], dropIfMissing: [], failed: true })
   await fs.writeFile(existing, 'user-edit')
 
@@ -1080,8 +1139,61 @@ test('manual edits after a failed write or created file are skipped instead of o
   assert.deepEqual(plan.files, [])
   assert.deepEqual(plan.skipped, [
     { path: created, reason: 'modified-after-tool' },
-    { path: existing, reason: 'modified-after-tool' },
+    { path: existing, reason: 'failed-tool' },
   ])
+})
+
+test('failed tools never claim concurrent writes or partial patch results, even across restart and retry', async () => {
+  const { root, work, store } = await storeFixture()
+  const created = path.join(work, 'concurrent.txt')
+  const edited = path.join(work, 'edit.txt')
+  await fs.writeFile(edited, 'original')
+  for (const file of [created, edited]) {
+    await captureFile(store, work, file, 2)
+    await fs.writeFile(file, 'outside')
+  }
+  await store.confirm({ sessionId: 's1', anchorSeq: 2, targets: [created, edited], failed: true })
+  await captureFile(store, work, edited, 4)
+  await fs.writeFile(edited, 'later tool')
+  await confirmFile(store, edited, 4)
+  const fresh = createSnapshotStore({ root })
+  const plan = await planFiles(fresh, work, 0)
+  assert.deepEqual(plan.files, [])
+  assert.deepEqual(plan.skipped, [created, edited].map(path => ({ path, reason: 'failed-tool' })))
+  const io = testIo()
+  await fresh.restore('s1', 0, { workspaceRoot: work, io })
+  assert.deepEqual(io.calls, [])
+  assert.equal(await fs.readFile(created, 'utf8'), 'outside')
+  assert.equal(await fs.readFile(edited, 'utf8'), 'later tool')
+})
+
+test('old post hashes alone cannot certify successful execution', async () => {
+  const { store, work } = await storeFixture()
+  const file = path.join(work, 'old.txt')
+  await captureFile(store, work, file)
+  await fs.writeFile(file, 'from someone else')
+  await confirmFile(store, file)
+  const [entry] = await store.entries('s1')
+  const legacy = JSON.parse(await fs.readFile(entry.file, 'utf8'))
+  delete legacy.outcome
+  await fs.writeFile(entry.file, JSON.stringify(legacy))
+  assert.deepEqual((await planFiles(store, work, 0)).skipped, [{ path: file, reason: 'unverified-after-tool' }])
+})
+
+test('two confirmed writes at one anchor retain the original, with no adoption of intervening edits', async () => {
+  const { store, work } = await storeFixture()
+  const file = path.join(work, 'same.txt')
+  await fs.writeFile(file, 'initial')
+  for (const text of ['first', 'second']) {
+    await captureFile(store, work, file)
+    await fs.writeFile(file, text)
+    await confirmFile(store, file)
+  }
+  assert.deepEqual((await planFiles(store, work, 0)).files, [{ path: file, action: 'write' }])
+  await fs.writeFile(file, 'outside')
+  assert.equal((await captureFile(store, work, file)).renewed, undefined)
+  await confirmFile(store, file)
+  assert.deepEqual((await planFiles(store, work, 0)).files, [])
 })
 
 test('a manual edit between two tool snapshots also blocks reverting the earlier content', async () => {

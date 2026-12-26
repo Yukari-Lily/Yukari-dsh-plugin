@@ -8,6 +8,8 @@ const rewindLoading = new Map()
 /** 取失败的会话与剩余重试次数。 */
 const rewindRetries = new Map()
 const rewindScopes = new Map()
+const cutListeners = new Map()
+const emptyCuts = []
 /** 回撤区间的缓存上限：只记最近打开过的会话，避免长会话列表把 Map 撑爆。 */
 const REWIND_CACHE_SESSIONS = 50
 
@@ -17,6 +19,7 @@ function rememberCut(sessionId, cuts) {
   rewindRetries.delete(sessionId)
   rewindCuts.delete(sessionId)
   rewindCuts.set(sessionId, cuts)
+  for (const notify of cutListeners.get(sessionId) ?? []) notify()
   for (const watcher of rewindScopes.values()) {
     if (watcher.sessionId === sessionId) cuts.length ? watcher.schedule() : watcher.stop()
   }
@@ -81,6 +84,12 @@ function rewindHiddenRange(rows, cut) {
   return first === -1 ? null : [first, last]
 }
 
+// Localized labels used by DSH's TurnNavigator `<nav>` rail.
+const TURN_RAIL_LABELS = new Set([
+  '轮次导航', 'Turn navigation', 'ターン移動', 'Navegación por turnos',
+  'Navigation entre les tours', 'Rundennavigation', 'Навигация по ходам', 'Navegação entre turnos',
+])
+
 // One observer per visible transcript, only while it actually has cuts.
 function watchTranscript(scope, sessionId) {
   let watcher = rewindScopes.get(scope)
@@ -101,12 +110,26 @@ function watchTranscript(scope, sessionId) {
     const update = () => {
       frame = undefined
       if (scope.getAttribute('data-conversation-session') !== sessionId) return stop()
+      const cuts = rewindCuts.get(sessionId) ?? []
       const list = [...scope.querySelectorAll('[data-chat-flow-key]')]
       const facts = list.map(rowFactsOf)
       const wanted = new Set()
-      for (const cut of rewindCuts.get(sessionId) ?? []) {
+      const hiddenTurns = new Set()
+      for (const cut of cuts) {
         const range = rewindHiddenRange(facts, cut)
         if (range) for (let i = range[0]; i <= range[1]; i++) wanted.add(list[i])
+        if (Array.isArray(cut?.turns)) {
+          for (const turn of cut.turns) if (Number.isSafeInteger(turn)) hiddenTurns.add(turn)
+        }
+      }
+      if (hiddenTurns.size > 0) {
+        for (const nav of scope.querySelectorAll('nav')) {
+          if (!TURN_RAIL_LABELS.has(nav.getAttribute('aria-label'))) continue
+          for (const mark of nav.querySelectorAll('button[data-index]')) {
+            const match = /\d+/.exec(mark.getAttribute('aria-label') ?? '')
+            if (match && hiddenTurns.has(Number(match[0]))) wanted.add(mark)
+          }
+        }
       }
       for (const row of hidden.keys()) if (!wanted.has(row)) reveal(row)
       for (const row of wanted) {
@@ -122,11 +145,12 @@ function watchTranscript(scope, sessionId) {
         observer = new MutationObserver(records => {
           if (records.some(r => r.type === 'childList'
             ? [...r.addedNodes, ...r.removedNodes].some(node => node.nodeType === 1 &&
-              (node.hasAttribute('data-chat-flow-key') || node.querySelector('[data-chat-flow-key]')))
+              (node.hasAttribute('data-chat-flow-key') || node.hasAttribute('data-index')
+                || node.tagName === 'NAV' || node.querySelector('[data-chat-flow-key], nav, button[data-index]')))
             : r.attributeName !== 'style' || hidden.has(r.target))) schedule()
         })
         observer.observe(scope, { childList: true, subtree: true, attributes: true,
-          attributeFilter: ['style', 'data-chat-node-key', 'data-chat-flow-key', 'data-chat-turn'] })
+          attributeFilter: ['style', 'aria-label', 'data-chat-node-key', 'data-chat-flow-key', 'data-chat-turn'] })
       }
       if (frame === undefined) frame = requestAnimationFrame(update)
     }
@@ -444,6 +468,41 @@ function RewindButton({ t, seq, text, images, inputActions }) {
   )
 }
 
+// DSH 0.3 merges loaded and paged turns before handing them to a virtual
+// navigator. Filter at this boundary so its offsets, previews and keyboard
+// navigation all use the same list. Never edit the host's session history.
+function withRewindTurns(official) {
+  return function ChatWithRewind(props) {
+    const id = props.sessionId
+    const subscribe = React.useCallback(notify => {
+      if (!id) return () => {}
+      const listeners = cutListeners.get(id) ?? new Set()
+      cutListeners.set(id, listeners)
+      listeners.add(notify)
+      loadRewindCuts(id)
+      return () => {
+        listeners.delete(notify)
+        if (!listeners.size) cutListeners.delete(id)
+      }
+    }, [id])
+    const cuts = React.useSyncExternalStore(subscribe, () => rewindCuts.get(id) ?? emptyCuts)
+    const view = official(props)
+    const children = view?.props?.children
+    const rail = Array.isArray(children) && children.find(child => React.isValidElement(child)
+      && Array.isArray(child.props.items) && typeof child.props.onNavigate === 'function'
+      && 'activeTurn' in child.props && 'busyTurn' in child.props)
+    const items = rail?.props?.items
+    const visible = React.useMemo(() => {
+      if (!items || !cuts.length) return items
+      const removed = new Set(cuts.flatMap(cut => cut.turns ?? []))
+      return removed.size ? items.filter(item => !removed.has(item.turn)) : items
+    }, [items, cuts])
+    if (items === visible || !React.isValidElement(view)) return view
+    return React.cloneElement(view, null, ...children.map(child =>
+      child === rail ? React.cloneElement(child, { items: visible }) : child))
+  }
+}
+
 /** 取一个槽项组件的渲染函数（剥掉 memo / forwardRef）。 */
 function rendererOf(component) {
   if (typeof component === 'function') return component
@@ -493,11 +552,11 @@ function installRewindAction(ctx, t) {
       return React.cloneElement(row, { actions: wrapped })
     }
 
-  const takeOver = (entry) => {
+  const takeOver = (entry, wrap) => {
     if (taken.has(entry)) return false
     const official = rendererOf(entry.component)
     if (official === undefined) return false
-    const replacement = withAction(official)
+    const replacement = wrap(official)
     taken.set(entry, { original: entry.component, replacement })
     entry.component = replacement
     return true
@@ -507,13 +566,18 @@ function installRewindAction(ctx, t) {
     for (const entry of slots.entries('conversation.chat.node')) {
       const key = entry?.options?.key
       if (key === undefined || !keys.has(key)) continue
-      takeOver(entry)
+      takeOver(entry, withAction)
+    }
+    for (const entry of slots.entries('conversation.view') ?? []) {
+      if (entry?.options?.id === 'chat') takeOver(entry, withRewindTurns)
     }
   }
   sync()
   const unsubscribe = typeof slots.subscribe === 'function' ? slots.subscribe('conversation.chat.node', sync) : undefined
+  const offView = slots.subscribe?.('conversation.view', sync)
   return () => {
     if (typeof unsubscribe === 'function') unsubscribe()
+    if (typeof offView === 'function') offView()
     for (const [entry, record] of taken) {
       if (entry.component === record.replacement) entry.component = record.original
     }
@@ -521,6 +585,7 @@ function installRewindAction(ctx, t) {
     releaseRewindHiding()
     rewindLoading.clear()
     rewindCuts.clear()
+    cutListeners.clear()
     rewindRetries.clear()
   }
 }

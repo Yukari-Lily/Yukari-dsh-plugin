@@ -726,6 +726,23 @@ test('markSigningManual refuses before a key exists', { skip: needsHelper || nee
   await assert.rejects(() => controller.markSigningManual(), /尚未生成签名密钥/)
 })
 
+test('clear reports a remote signing cleanup failure after deleting the local token', { skip: needsHelper || needsSshKeygen }, async t => {
+  const { home, env } = await fixture(t)
+  const fake = signingFetch()
+  const controller = new GitHubController({ home, env, fetchImpl: (url, init) => {
+    if (init?.method === 'DELETE') return jsonResponse({ message: 'denied ' + TOKEN }, 403)
+    return fake.fetchImpl(url, init)
+  } })
+  await controller.init()
+  await controller.saveToken(TOKEN)
+  await controller.enableSigning()
+  const result = await controller.clear()
+  assert.equal(result.configured, false)
+  assert.match(result.signing.error, /GitHub/)
+  assert.ok(!JSON.stringify(result).includes(TOKEN))
+  await assert.rejects(stat(controller.paths.tokenFile))
+})
+
 test('disableSigning unregisters the key and stops signing', { skip: needsHelper || needsSshKeygen }, async (t) => {
   const { home, env } = await fixture(t)
   const fake = signingFetch()

@@ -127,7 +127,11 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
         anchorSeq: Number(parsed.anchorSeq),
         existed: parsed.existed === true,
         data: typeof parsed.data === 'string' ? parsed.data : null,
-        postHash: parsed.postHash === null || typeof parsed.postHash === 'string' ? parsed.postHash : undefined,
+        // Earlier versions also wrote a hash when a tool failed. Without
+        // explicit success that hash cannot establish ownership of a change.
+        outcome: parsed.outcome,
+        postHash: parsed.outcome === 'ok' && (parsed.postHash === null || typeof parsed.postHash === 'string')
+          ? parsed.postHash : undefined,
       }
     } catch {
       return null
@@ -195,6 +199,20 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
       await fs.lstat(snapshot)
       const original = await readEntry(snapshot)
       if (original?.path !== target || original.anchorSeq !== anchorSeq) throw conflict('已有快照不完整，不能覆盖。')
+      // A second tool can share the same event sequence. Extend only a
+      // completed, uninterrupted chain and retain its first before-image.
+      if (original.outcome === 'pending') {
+        // Two calls overlap. Neither completion can attribute the bytes on
+        // disk to just its own write, regardless of which one finishes first.
+        await writeAtomic(fs, snapshot, JSON.stringify({ ...original, outcome: 'unverified' }), 0o600)
+      } else if (original.postHash !== undefined) {
+        const current = await currentFile(target, workspaceRoot)
+        if (current.ok && original.root === path.resolve(workspaceRoot) && current.hash === original.postHash) {
+          await writeAtomic(fs, snapshot, JSON.stringify({ ...original, outcome: 'pending', postHash: undefined }), 0o600)
+          return { stored: true, existed: original.existed, reused: true, renewed: true }
+        }
+        await writeAtomic(fs, snapshot, JSON.stringify({ ...original, outcome: 'unverified', postHash: undefined }), 0o600)
+      }
       return { stored: true, existed: original.existed, reused: true }
     } catch (error) { if (error.code !== 'ENOENT') throw error }
     const checked = await inspect(target, workspaceRoot)
@@ -216,6 +234,7 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
       path: path.resolve(target),
       root: path.resolve(workspaceRoot),
       anchorSeq,
+      outcome: 'pending',
       existed: bytes !== null,
       data: bytes === null ? null : bytes.toString('base64'),
     }
@@ -229,9 +248,9 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
    *
    * 记成"原本不存在"的快照，回撤时会删掉目标路径；如果这次调用其实失败了、文件
    * 根本没被创建（例如沙箱在工具体内拒绝），留着它只会在将来误删同名文件。
-   * @param args - 会话、锚点序号、这次要确认的目标（只处理原本不存在的）、是否失败。
+   * 其余失败的目标保留写前快照供核对，不把工具失败时碰巧看到的内容记为工具产物。
    */
-  async function confirm({ sessionId, anchorSeq, targets, dropIfMissing, failed }) {
+  async function confirm({ sessionId, anchorSeq, targets, dropIfMissing, failed, expectedText }) {
     const id = assertSessionId(sessionId)
     if (!Array.isArray(targets) || targets.length === 0) return { dropped: 0 }
     const dir = sessionDir(id)
@@ -240,7 +259,9 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
     for (const target of targets) {
       if (typeof target !== 'string' || !path.isAbsolute(target)) continue
       const file = path.join(dir, entryName(anchorSeq, target))
-      if (failed === true && droppable.has(target)) {
+      const entry = await readEntry(file)
+      if (!entry || entry.path !== target || entry.anchorSeq !== anchorSeq || entry.outcome !== 'pending') continue
+      if (failed === true && !entry.existed && droppable.has(target)) {
         let exists = true
         try {
           await fs.lstat(target)
@@ -253,13 +274,17 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
           continue
         }
       }
-      // Record the post-tool file hash so a later manual edit between tool
-      // execution and rewind preview is detected and skipped instead of lost.
-      const entry = await readEntry(file)
-      if (!entry) continue
+      if (failed !== false) {
+        await writeAtomic(fs, file, JSON.stringify({ ...entry, outcome: 'failed' }), 0o600)
+        continue
+      }
       const current = await currentFile(entry.path, entry.root)
-      if (!('hash' in current) || entry.postHash === current.hash) continue
-      await writeAtomic(fs, file, JSON.stringify({ ...entry, postHash: current.hash }), 0o600)
+      // With a whole-file write we also know the exact intended bytes. An
+      // unrelated change between the tool and this hook must not be adopted.
+      const verified = current.ok && (typeof expectedText !== 'string' || current.bytes?.equals(Buffer.from(expectedText)))
+      await writeAtomic(fs, file, JSON.stringify({
+        ...entry, outcome: verified ? 'ok' : 'unverified', postHash: verified ? current.hash : undefined,
+      }), 0o600)
     }
     return { dropped }
   }
@@ -331,7 +356,9 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
       const list = chain.get(key) ?? []
       list.push({ name, anchorSeq })
       chain.set(key, list)
-      if (!first.has(key) || anchorSeq < first.get(key).anchorSeq) first.set(key, { name, anchorSeq })
+      // Any missed capture breaks the chain, including a gap after an
+      // earlier successful write. Keep its reason in the preview.
+      if (!first.has(key)) first.set(key, { name, anchorSeq })
       else duplicates.add(key)
     }
     if (first.size > MAX_ENTRIES) throw conflict(`涉及超过 ${MAX_ENTRIES} 个文件，请选择更近的消息。已取消本次回撤。`)
@@ -357,7 +384,7 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
       }
       // Verify no manual/out-of-band edit happened between consecutive tool
       // writes or after the last tool write. Missing postHash (e.g. >1 MiB
-      // tool output or pre-0.9.3 snapshot) defaults to skip instead of risking
+      // tool output or missing confirmation) defaults to skip instead of risking
       // overwriting or deleting unverified manual edits.
       let skipReason = null
       const keyChain = chain.get(key) ?? []
@@ -365,10 +392,14 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
       for (const nextRecord of keyChain) {
         if (nextRecord.name === record.name) continue
         const nextEntry = await readEntry(path.join(sessionDir(id), nextRecord.name))
-        if (!nextEntry) continue
+        if (!nextEntry || nextEntry.anchorSeq !== nextRecord.anchorSeq || nextEntry.path !== target ||
+            nextEntry.root !== entry.root || (nextEntry.existed && nextEntry.data === null)) {
+          skipReason = 'unverified-after-tool'
+          break
+        }
         const nextPreHash = nextEntry.existed && nextEntry.data !== null ? hash(Buffer.from(nextEntry.data, 'base64')) : null
         if (prev.postHash === undefined) {
-          skipReason = 'unverified-after-tool'
+          skipReason = prev.outcome === 'failed' ? 'failed-tool' : 'unverified-after-tool'
           break
         }
         if (prev.postHash !== nextPreHash) {
@@ -378,7 +409,7 @@ export function createSnapshotStore({ root, fs = nodeFs, now = () => Date.now() 
         prev = nextEntry
       }
       if (!skipReason) {
-        if (prev.postHash === undefined) skipReason = 'unverified-after-tool'
+        if (prev.postHash === undefined) skipReason = prev.outcome === 'failed' ? 'failed-tool' : 'unverified-after-tool'
         else if (current.hash !== prev.postHash) skipReason = 'modified-after-tool'
       }
       if (skipReason) {

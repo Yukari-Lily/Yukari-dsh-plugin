@@ -20,7 +20,7 @@ export const API_PATH = '/browser/api'
 export function registerRuntimeApi(ctx, runtime, details = {}, browser) {
   if (browser) registerLive(ctx, API_PATH + '/live', browser)
   const state = () => ({
-    ...runtime.state(), ...details, displayMode: browser?.displayMode,
+    ...runtime.state(), ...details, displayMode: browser?.displayMode, sandbox: browser?.sandbox ?? details.sandbox,
     running: browser?.running, persistentProfile: browser?.persistentProfile,
     userAgent: browser?.userAgent, blockWebRtcApi: details.blockWebRtcApi === true,
   })
@@ -54,9 +54,16 @@ export function registerRuntimeApi(ctx, runtime, details = {}, browser) {
         // `control` picks the lane itself: navigation waits for the agent's tool
         // queue, input does not. Wrapping the whole call in `run` would put a
         // click behind a running snapshot.
-        const result = await dispatch(browser, body)
-        if (res.destroyed || peer.signal?.aborted) return res.end()
-        return sendJson(res, 200, result)
+          const abort = new AbortController()
+          const cancel = () => abort.abort()
+          res.once?.('close', cancel)
+          const signal = peer.signal ? AbortSignal.any([peer.signal, abort.signal]) : abort.signal
+          try {
+            if (res.destroyed || signal.aborted) return res.end()
+            const result = await dispatch(browser, body, signal)
+            if (res.destroyed || signal.aborted) return res.end()
+            return sendJson(res, 200, result)
+          } finally { res.off?.('close', cancel) }
       }
       if (action === 'state') {
         if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'use GET' })

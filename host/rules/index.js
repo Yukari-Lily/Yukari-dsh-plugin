@@ -20,6 +20,7 @@ import path from 'node:path'
 import { markMounted } from '../shared/mounted.js'
 import { BODY_LIMITS, appError, guardRoute, messageOf, readJsonBody, sendJson } from '../shared/http.js'
 import { resolveAgentsHome, resolveDshHome } from '../shared/home.js'
+import { revisionOf } from '../shared/revision.js'
 import { globalFile, importCandidates, isInside, RULES_FILE, settingsFile, workspaceFile } from './lib/paths.js'
 import { assertWritable, createDocCache, inspectDoc, realPathOf, removeDoc, writeDoc } from './lib/store.js'
 import { renderRules, RULES_ANCHOR_SECTION, RULES_ORDER, RULES_SECTION, ANCHOR_ORDER } from './lib/render.js'
@@ -359,6 +360,7 @@ export function apply(ctx, config = {}) {
     return {
       scope: 'global',
       path: globalPath,
+      revision: revisionOf(globalPath, doc.exists, doc.text),
       exists: doc.exists,
       text: doc.text,
       bytes: doc.bytes,
@@ -383,6 +385,7 @@ export function apply(ctx, config = {}) {
       scope: 'workspace',
       id: workspace.id,
       path: file,
+      revision: revisionOf(file, doc.exists, doc.text),
       exists: doc.exists,
       text: doc.text,
       bytes: doc.bytes,
@@ -512,6 +515,16 @@ export function apply(ctx, config = {}) {
     return { scope, file: workspaceFile(workspace.path), root: workspace.path, id: workspace.id }
   }
 
+  function assertCurrent(target, body) {
+    const doc = docPayload(target.scope, target.id)
+    if (doc.truncated || (!doc.exists && fs.existsSync(target.file))) {
+      throw appError('无法完整读取约束，请直接检查原文件。', 'rules-readonly', undefined, 409)
+    }
+    if ((doc.exists || body.revision !== undefined) && doc.revision !== body.revision) {
+      throw appError('约束已变化，请保留草稿后刷新。', 'rules-stale', undefined, 409)
+    }
+  }
+
   ctx.effect(
     () =>
       ctx.webServer.register({
@@ -542,6 +555,7 @@ export function apply(ctx, config = {}) {
             if (size > maxBytes) throw appError(`约束有 ${size} 字节，超过单份上限 ${maxBytes} 字节`, 'rules-too-large', { size, limit: maxBytes })
             const target = resolveTarget(body)
             assertWritable(target.file, target.root === null ? { ensureDir: true } : { root: target.root })
+            assertCurrent(target, body)
             writeDoc(target.file, text)
             cache.invalidate(target.file)
             sendJson(res, 200, {
@@ -563,6 +577,8 @@ export function apply(ctx, config = {}) {
                 throw appError('工作区目录不存在', 'rules-workspace-missing')
               }
             }
+            assertWritable(target.file, { root: target.root })
+            assertCurrent(target, body)
             removeDoc(target.file)
             cache.invalidate(target.file)
             sendJson(res, 200, {

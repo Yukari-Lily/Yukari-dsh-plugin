@@ -166,6 +166,65 @@ test('the real sidebar aligns its controls, composition, wheel and touch with th
   assert.equal(socket.readyState, 3)
 })
 
+test('mouse motion coalesces obsolete samples and keeps the last one before the press', async t => {
+  const { socket, actions, window, container, waitFor } = await sidebar(t)
+  const state = { active: 'tab', version: 'v1', tabs: [{ id: 'tab', url: 'https://example.com', title: 'sample' }] }
+  socket.receive({ view: state })
+  socket.receive(new Blob())
+  assert.ok(await waitFor(() => actions.some(action => action.type === 'resize')))
+  const canvas = container.querySelector('canvas')
+  canvas.setPointerCapture = () => {}
+  const pointer = (type, x, y, buttons) => {
+    const event = new window.MouseEvent(type, {
+      bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons,
+    })
+    Object.assign(event, { isPrimary: true, pointerType: 'mouse', pointerId: 1 })
+    canvas.dispatchEvent(event)
+  }
+  const before = actions.length
+  for (let step = 1; step <= 5; step++) pointer('pointermove', 100 + step * 10, 100 + step * 4, 0)
+  pointer('pointerdown', 150, 120, 1)
+  pointer('pointerup', 150, 120, 0)
+  const sent = actions.slice(before)
+  const motion = sent.filter(action => action.type === 'hover' || action.type === 'move')
+  assert.ok(motion.length <= 3, `expected obsolete hover samples to coalesce, got ${motion.length}`)
+  assert.ok(motion.every(action => Number.isFinite(action.age) && action.age >= 0))
+  const down = sent.findIndex(action => action.type === 'down')
+  const up = sent.findIndex(action => action.type === 'up')
+  assert.ok(down > 0 && up > down, 'press and release dispatch promptly without waiting for a backlog')
+  assert.equal(sent[down - 1].type, 'hover', 'the pending hover is delivered before the press')
+  assert.equal(sent[down - 1].x, sent[down].x)
+  assert.equal(sent[down - 1].y, sent[down].y)
+})
+
+test('a saturated gesture delivers its final move and wheel before release, including lost capture', async t => {
+  const { socket, actions, window, container, waitFor, tick } = await sidebar(t)
+  socket.receive({ view: { active: 'a', version: 'v1', tabs: [{ id: 'a', url: 'https://example.org' }] } })
+  socket.receive(new Blob())
+  assert.ok(await waitFor(() => actions.some(action => action.type === 'resize')))
+  const canvas = container.querySelector('canvas')
+  canvas.setPointerCapture = () => {}
+  const pointer = (type, clientX) => {
+    const e = new window.MouseEvent(type, { bubbles: true, clientX, clientY: 50, button: 0, buttons: type === 'pointerup' ? 0 : 1 })
+    Object.assign(e, { isPrimary: true, pointerType: 'mouse', pointerId: 1 })
+    canvas.dispatchEvent(e)
+  }
+  for (const end of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    const first = actions.length
+    for (const deltaY of [1, 2, 3, 4]) canvas.dispatchEvent(new window.WheelEvent('wheel', { bubbles: true, deltaY }))
+    pointer('pointerdown', 10)
+    for (const x of [50, 100, 125, 150]) pointer('pointermove', x)
+    pointer(end, 150)
+    pointer('lostpointercapture', 150)
+    await tick()
+    const sent = actions.slice(first)
+    assert.deepEqual(sent.map(a => a.type), ['wheel', 'wheel', 'wheel', 'down', 'move', 'move', 'move', 'up'])
+    assert.equal(sent[2].deltaY, 7)
+    assert.equal(sent.at(-2).x, (150 - 5) / 343)
+    assert.equal(sent.at(-2).buttons, 1)
+  }
+})
+
 test('reconnect keeps HTTP input ordered until the first live frame and ignores the old channel', async t => {
   const http = []
   const state = { active: 'tab', version: 'v1', tabs: [{ id: 'tab', url: 'https://example.com', title: 'sample' }] }
@@ -239,6 +298,23 @@ test('desktop handoff hides page input immediately and reconnects without a fram
   assert.equal(container.querySelector('canvas').hidden, false)
 })
 
+test('unsaved edits stay by default and each leave decision belongs to its own prompt', async t => {
+  const { socket, container, actions, window, waitFor } = await sidebar(t)
+  const view = { active: 'a', version: 'v1', tabs: [{ id: 'a', url: 'https://example.org/' }] }
+  socket.receive({ view: { ...view, leaveId: 'first' } })
+  socket.receive(new Blob())
+  const dialog = () => container.querySelector('[role=alertdialog]')
+  assert.ok(await waitFor(dialog))
+  assert.equal(window.document.activeElement.textContent, 'bStay')
+  dialog().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  socket.receive({ view })
+  assert.ok(await waitFor(() => !dialog()))
+  socket.receive({ view: { ...view, leaveId: 'second' } })
+  assert.ok(await waitFor(dialog))
+  dialog().querySelector('button:last-child').click()
+  assert.deepEqual(actions.filter(a => a.type === 'leave').map(a => [a.id, a.accept]), [['first', false], ['second', true]])
+})
+
 test('an address submitted during startup waits for the actual tab and navigates once', async t => {
   const { socket, actions, window, container, tick, waitFor } = await sidebar(t, {}, false)
   const field = container.querySelector('input[name=address]')
@@ -255,8 +331,10 @@ test('an address submitted during startup waits for the actual tab and navigates
   socket.receive({ view })
   await tick()
   assert.deepEqual(actions.filter(a => ['open', 'start'].includes(a.type)), [
-    { type: 'open', version: 'initial', url: 'https://example.org/' },
+    { type: 'open', version: 'initial', expectedTargetId: 'tab', url: 'https://example.org/' },
   ])
+  assert.equal(container.querySelector('[aria-label="bNew"]').disabled, false)
+  assert.equal(container.querySelector('[aria-label="bReload"]').disabled, false)
 })
 
 test('a server display reports its real mode without offering an unreachable window', async t => {

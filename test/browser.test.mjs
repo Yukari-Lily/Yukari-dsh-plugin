@@ -5,9 +5,10 @@ import { createHash } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { BrowserManager, buildUserAgentOverride, normalizeAcceptLanguage, sandboxDecision } from '../host/browser/lib/browser.js'
+import { BrowserManager, buildUserAgentOverride, launchWithSandbox, normalizeAcceptLanguage, sandboxDecision } from '../host/browser/lib/browser.js'
 import { displayMode, PageSessions } from '../host/browser/lib/desktop.js'
-import { CdpClient, launchChromium } from '../host/browser/lib/cdp.js'
+import { CdpClient, launchChromium, virtualScreen } from '../host/browser/lib/cdp.js'
+import { clickDwell, pointerPath, wheelSteps } from '../host/browser/lib/human.js'
 import { cursorAt, pointer, styleScrollbars } from '../host/browser/lib/view.js'
 import { resolveExpression, snapshotExpression, valueExpression } from '../host/browser/lib/page-scripts.js'
 import { apply } from '../host/browser/index.js'
@@ -182,10 +183,12 @@ test('loopback, private, and link-local addresses are refused unless local URLs 
 })
 
 test('browser runtime is awaited when a tool starts without a system browser', async () => {
+  const listeners = process.listenerCount('exit')
   const manager = new BrowserManager({ executablePath: '/definitely/missing/browser', startTimeoutMs: 5 }, {
     ensureReady: async () => { throw new Error('provisioning failed') },
   })
   assert.match(await message(manager.open('https://example.com')), /provisioning failed/u)
+  assert.equal(process.listenerCount('exit'), listeners, 'a failed launch must release the temporary profile cleanup')
 })
 
 /**
@@ -277,8 +280,28 @@ test('sandbox policy keeps isolation on a normal host and explains container fal
   assert.deepEqual(sandboxDecision({ sandbox: true }, { uid: 0, container: true }), { enabled: true, reason: 'configured', flag: '' })
   assert.deepEqual(sandboxDecision({ sandbox: false }, { uid: 1000, container: false }), { enabled: false, reason: 'configured', flag: '--no-sandbox' })
   assert.equal(sandboxDecision({ sandbox: 'auto' }, { uid: 1000, container: false }).enabled, true)
-  assert.deepEqual(sandboxDecision({ sandbox: 'auto' }, { uid: 1000, container: true }), { enabled: false, reason: 'container', flag: '--no-sandbox' })
+  assert.deepEqual(sandboxDecision({ sandbox: 'auto' }, { uid: 1000, container: true }), { enabled: true, reason: 'container', flag: '' })
   assert.deepEqual(sandboxDecision({ sandbox: 'auto' }, { uid: 0, container: false }), { enabled: false, reason: 'root', flag: '--no-sandbox' })
+})
+
+test('only auto mode in a container can retry an explicit sandbox startup failure', async () => {
+  const attempts = []
+  const options = { args: ['about:blank'] }
+  const policy = (sandbox, container) => sandboxDecision({ sandbox }, { uid: 1000, container })
+  const fail = code => async ({ args }) => {
+    attempts.push(args)
+    if (args.includes('--no-sandbox')) return { ready: true }
+    throw Object.assign(new Error('startup failed'), { code })
+  }
+  const unavailable = fail('sandbox-unavailable')
+  const { browser, sandbox } = await launchWithSandbox(unavailable, options, policy('auto', true))
+  assert.equal(browser.ready, true)
+  assert.equal(sandbox.enabled, false)
+  assert.deepEqual(attempts, [['about:blank'], ['--no-sandbox', 'about:blank']])
+  await assert.rejects(launchWithSandbox(unavailable, options, policy(true, true)), /startup failed/)
+  await assert.rejects(launchWithSandbox(unavailable, options, policy('auto', false)), /startup failed/)
+  await assert.rejects(launchWithSandbox(fail('other'), options, policy('auto', true)), /startup failed/)
+  assert.equal(attempts.length, 5)
 })
 
 test('launch probe names every missing library and builds the fix command', async () => {
@@ -359,7 +382,9 @@ test('page snapshots mask password and token field values', () => {
 
 test('action scripts never return the value of a sensitive field', () => {
   const password = fakeInput({ type: 'password', name: 'password', placeholder: 'Password' }, 'hunter2-secret')
-  assert.equal(evaluateInFakePage(resolveExpression({ ref: 'e0' }), password).value, '••••')
+  const click = evaluateInFakePage(resolveExpression({ ref: 'e0' }), password)
+  assert.equal(click.info.value, undefined)
+  assert.doesNotMatch(JSON.stringify(click.info), /hunter2-secret/u)
   assert.equal(evaluateInFakePage(valueExpression({ ref: 'e0' }), password).value, '••••')
 
   const email = fakeInput({ type: 'email', name: 'email', placeholder: 'Email' }, 'owner@example.com')
@@ -493,11 +518,16 @@ function fakeCdpClient(calls, bounds = { found: true, x: 10, y: 20, width: 140, 
     onClose(handler) { this.handlers.close = handler },
     async send(method, params = {}) {
       calls.push({ method, params })
+      if (method === 'Storage.getCookies') return { cookies: [] }
       if (method === 'Target.getTargets') return { targetInfos: [{ targetId: 'page-1', type: 'page', url: 'about:blank' }] }
       if (method === 'Target.attachToTarget') return { sessionId: 'session-1' }
       if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'page-1', url: 'about:blank' } }
       if (method === 'Page.captureScreenshot') return { data: fakePng.toString('base64') }
+      if (method === 'Runtime.callFunctionOn') {
+        return { result: { value: params.functionDeclaration.includes('this.check()') ? true : bounds } }
+      }
       if (method === 'Runtime.evaluate') {
+        if (params.returnByValue === false) return { result: { objectId: 'click-target' } }
         if (params.expression === 'document.readyState') return { result: { value: 'complete' } }
         if (String(params.expression).includes('getBoundingClientRect')) return { result: { value: bounds } }
         return { result: { value: { url: 'https://example.com/', title: 'Example', text: '', scroll: { y: 0, height: 0, viewport: 0 }, elementCount: 0 } } }
@@ -539,6 +569,7 @@ async function fakeBrowser(t, options = {}) {
       return client
     },
   })
+  t.after(() => manager.dispose())
   return { manager, directory, launched, calls }
 }
 
@@ -589,7 +620,7 @@ test('screenshot scale rasterizes at more device pixels and restores the viewpor
   assert.deepEqual(await readFile(shot.path), fakePng)
 
   const scales = calls.filter((call) => call.method === 'Emulation.setDeviceMetricsOverride').map((call) => call.params.deviceScaleFactor)
-  assert.deepEqual(scales, [1, 3, 1], 'attach resets to 1, the capture raises it, and the viewport is restored')
+  assert.deepEqual(scales, [2, 3, 2], 'attach matches nativeScale (2), the capture raises it, and the viewport is restored')
 })
 
 test('a cropped screenshot captures one element in document coordinates', async (t) => {
@@ -600,7 +631,7 @@ test('a cropped screenshot captures one element in document coordinates', async 
   assert.deepEqual(capture.params.clip, { x: 10, y: 20, width: 140, height: 140, scale: 1 })
   assert.equal(capture.params.captureBeyondViewport, true, 'an element outside the viewport must still be captured')
   const scales = calls.filter((call) => call.method === 'Emulation.setDeviceMetricsOverride').map((call) => call.params.deviceScaleFactor)
-  assert.deepEqual(scales, [1, 2, 1])
+  assert.deepEqual(scales, [2], 'scale=2 already matches nativeScale without extra viewport churn')
 
   const missing = await fakeBrowser(t, { bounds: { found: false } })
   assert.match(await message(missing.manager.screenshot({ target: { selector: '.gone' } })), /未找到可截图的目标/u)
@@ -645,6 +676,99 @@ test('viewer pointer actions map normalized points onto the CSS viewport', async
   assert.equal(page.calls[0].params.modifiers, 8)
 })
 
+test('viewer pointer events carry the original event age as a CDP timestamp', async () => {
+  const page = fakePage()
+  const view = { viewportWidth: 200, viewportHeight: 100 }
+  const before = Date.now()
+  await pointer(page, { type: 'move', x: 0.5, y: 0.5, buttons: 0, age: 120 }, view)
+  const stamp = page.calls[0].params.timestamp
+  assert.ok(Number.isFinite(stamp))
+  assert.ok(Math.abs(stamp * 1000 - (before - 120)) < 200, 'timestamp keeps the original event time, not receive time')
+  page.calls.length = 0
+  await pointer(page, { type: 'move', x: 0.5, y: 0.5, buttons: 0 }, view)
+  assert.equal('timestamp' in page.calls[0].params, false)
+})
+
+test('human pointer paths stay in bounds, end exactly on target and keep their total duration', () => {
+  const seeded = () => {
+    let state = 7
+    return () => (state = state * 16807 % 2147483647) / 2147483647
+  }
+  const path = pointerPath({ x: 20, y: 30 }, { x: 600, y: 400 }, { width: 800, height: 600 }, seeded())
+  assert.ok(path.length >= 14)
+  assert.deepEqual([path.at(-1).x, path.at(-1).y], [600, 400])
+  for (const point of path) {
+    assert.ok(point.x >= 0 && point.x <= 799)
+    assert.ok(point.y >= 0 && point.y <= 599)
+    assert.ok(point.delay >= 0)
+  }
+  assert.ok(path.reduce((sum, point) => sum + point.delay, 0) <= 600)
+  assert.deepEqual(pointerPath({ x: 20, y: 30 }, { x: 600, y: 400 }, { width: 800, height: 600 }, seeded()), path)
+
+  const micro = pointerPath({ x: 10, y: 10 }, { x: 10, y: 10 }, { width: 800, height: 600 }, seeded())
+  assert.ok(micro.length >= 2)
+  assert.deepEqual([micro.at(-1).x, micro.at(-1).y], [10, 10])
+
+  const dwell = clickDwell(seeded())
+  assert.ok(dwell.beforePress >= 60 && dwell.beforePress <= 140)
+  assert.ok(dwell.hold >= 55 && dwell.hold <= 120)
+
+  const steps = wheelSteps(0, 150, seeded())
+  assert.ok(steps.length >= 3 && steps.length <= 6)
+  assert.equal(steps.reduce((sum, step) => sum + step.deltaY, 0), 150)
+  assert.ok(steps.every(step => step.delay > 0))
+  assert.deepEqual(wheelSteps(0, 0), [])
+})
+
+test('agent clicks approach the target along a path before pressing and release even on errors', async t => {
+  let client
+  const { manager, calls } = await fakeBrowser(t, {
+    displayMode: 'headed', viewportWidth: 1280, viewportHeight: 900, onConnect: value => { client = value },
+  })
+  await manager.tabs('list')
+  await manager.click({ selector: 'button' })
+  const mouse = calls.filter(call => call.method === 'Input.dispatchMouseEvent')
+  const pressIndex = mouse.findIndex(call => call.params.type === 'mousePressed')
+  assert.ok(pressIndex > 1, 'motion precedes the press')
+  assert.ok(mouse.slice(0, pressIndex).every(call => call.params.type === 'mouseMoved'))
+  assert.ok(pressIndex >= 14, 'the click never teleports straight to the element')
+  assert.deepEqual([mouse[pressIndex - 1].params.x, mouse[pressIndex - 1].params.y], [10, 20])
+  assert.equal(mouse.at(-1).params.type, 'mouseReleased')
+  assert.equal(mouse.at(-1).params.buttons, 0)
+
+  const send = client.send.bind(client)
+  client.send = async (method, params = {}) => {
+    if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased') throw new Error('release failed')
+    return send(method, params)
+  }
+  calls.length = 0
+  await assert.rejects(manager.click({ selector: 'button' }), /release failed/u)
+  assert.ok(calls.some(call => call.method === 'Input.dispatchMouseEvent' && call.params.type === 'mousePressed'))
+  assert.ok(calls.some(call => call.method === 'Runtime.releaseObject'))
+})
+
+test('a viewer can interrupt an approaching agent without a stray press or release', async t => {
+  let version, interrupted = false
+  const { manager, calls } = await fakeBrowser(t, {
+    onConnect(client) {
+      const send = client.send.bind(client)
+      client.send = async (method, params) => {
+        if (!interrupted && method === 'Input.dispatchMouseEvent') {
+          interrupted = true
+          await manager.control({ type: 'text', text: 'hello', version })
+        }
+        return send(method, params)
+      }
+    },
+  })
+  await manager.tabs('list')
+  version = (await manager.view(undefined, AbortSignal.timeout(2000))).version
+  await assert.rejects(manager.run(() => manager.click({ ref: 'e0' })), /点击已取消/)
+  assert.ok(calls.some(call => call.method === 'Input.insertText'))
+  assert.ok(calls.some(call => call.method === 'Runtime.releaseObject'))
+  assert.ok(calls.filter(call => call.method === 'Input.dispatchMouseEvent').every(call => call.params.type === 'mouseMoved'))
+})
+
 test('the tab asks the page which cursor it would show', async () => {
   const page = fakePage()
   assert.equal(await cursorAt(page, { x: 0.2, y: 0.4 }, { viewportWidth: 100, viewportHeight: 50 }), 'pointer')
@@ -673,16 +797,21 @@ test('the live view rasterizes at the ratio the viewing screen needs', async (t)
     assert.equal(metrics.params.height, 400)
     return metrics.params.deviceScaleFactor
   }
-  // A 1x screen must not receive a 2x frame it then has to shrink again.
-  assert.equal(await scaleAfter({ dpr: 1, zoom: 1 }), 1)
+  // Headless/virtual displays lock deviceScaleFactor to nativeScale (2 by default)
+  // so Chromium never rescales cross-origin iframe viewports or shifts clicks.
+  assert.equal(await scaleAfter({ dpr: 1, zoom: 1 }), 2)
   assert.equal(await scaleAfter({ dpr: 2, zoom: 1 }), 2)
-  // Fractional DPR must survive unchanged, including after a zoom.
-  assert.equal(await scaleAfter({ dpr: 1.8, zoom: 1 }), 1.8)
-  assert.deepEqual(calls.findLast(call => call.method === 'Emulation.setVisibleSize').params, { width: 900, height: 720 })
-  assert.equal(await scaleAfter({ dpr: 2, zoom: 1.5 }), 1.333)
-  // Shown larger than its CSS size, it needs extra density to stay sharp.
-  assert.equal(await scaleAfter({ dpr: 2, zoom: 0.6 }), 3)
-  assert.equal(await scaleAfter({ dpr: 3, zoom: 0.4 }), 3, 'the cap keeps rasterization affordable')
+  assert.equal(await scaleAfter({ dpr: 1.8, zoom: 1 }), 2)
+  assert.equal(await scaleAfter({ dpr: 2, zoom: 1.5 }), 2)
+  assert.equal(await scaleAfter({ dpr: 2, zoom: 0.6 }), 2)
+  assert.equal(calls.some(call => call.method === 'Emulation.setVisibleSize'), false)
+  // Physical headed monitors still follow fractional DPR/zoom directly.
+  const headed = await fakeBrowser(t, { displayMode: 'headed' })
+  await headed.manager.tabs('list')
+  const hv = await headed.manager.view(undefined, new AbortController().signal)
+  await headed.manager.control({ type: 'resize', version: hv.version, width: 500, height: 400, dpr: 1.8, zoom: 1 })
+  assert.equal(headed.calls.filter(c => c.method === 'Emulation.setDeviceMetricsOverride').at(-1).params.deviceScaleFactor, 1.8)
+  assert.deepEqual(headed.calls.findLast(call => call.method === 'Emulation.setVisibleSize').params, { width: 900, height: 720 })
 })
 
 test('desktop availability and explicit choices select a compatible browser', () => {
@@ -710,7 +839,6 @@ test('desktop availability and explicit choices select a compatible browser', ()
 
 test('desktop Chrome uses its native identity, GPU and a restricted RTC network policy', async t => {
   const { manager, calls, launched } = await fakeBrowser(t, { displayMode: 'headed' })
-  t.after(() => manager.dispose())
   await manager.control({ type: 'start' })
   const { headed, args } = launched[0].options
   assert.equal(headed, true)
@@ -727,7 +855,6 @@ test('desktop Chrome uses its native identity, GPU and a restricted RTC network 
 
 test('opt-in blockWebRtcApi deletes peer APIs in pages and subframes', async t => {
   const { manager, calls } = await fakeBrowser(t, { displayMode: 'headed', blockWebRtcApi: true })
-  t.after(() => manager.dispose())
   await manager.control({ type: 'start' })
   assert.ok(calls.some(call => call.method === 'Page.addScriptToEvaluateOnNewDocument'))
   assert.ok(calls.some(call => call.method === 'Target.setAutoAttach' && call.params?.filter?.[0]?.type === 'iframe'))
@@ -746,6 +873,7 @@ test('headless mode strips HeadlessChrome and sends matching Client Hints withou
   assert.equal(override.acceptLanguage, 'zh-CN,zh,en')
   assert.equal(override.platform, 'Linux x86_64')
   assert.equal(override.userAgentMetadata.platform, 'Linux')
+  assert.equal(override.userAgentMetadata.platformVersion, '')
   assert.ok(override.userAgentMetadata.brands.some(b => b.brand === 'Google Chrome' && b.version === '159'))
   assert.ok(override.userAgentMetadata.fullVersionList.some(b => b.brand === 'Google Chrome' && b.version === '159.0.8154.59'))
 
@@ -761,7 +889,6 @@ test('headless mode strips HeadlessChrome and sends matching Client Hints withou
   assert.ok(edgeOverride.userAgentMetadata.brands.some(b => b.brand === 'Microsoft Edge' && b.version === '132'))
 
   const { manager, calls, launched } = await fakeBrowser(t, { displayMode: 'headless', userAgent: 'Example/1' })
-  t.after(() => manager.dispose())
   await manager.control({ type: 'start' })
   const { headed, args } = launched[0].options
   assert.equal(headed, false)
@@ -803,7 +930,6 @@ test('client Accept-Language is validated and followed before and after launch u
   assert.equal(normalizeAcceptLanguage('bad\r\nheader'), undefined)
 
   const { manager, calls, launched } = await fakeBrowser(t, { displayMode: 'virtual' })
-  t.after(() => manager.dispose())
   manager.noteClientLanguage('ja-JP,ja;q=0.9,en-US;q=0.8')
   await manager.control({ type: 'start' })
   assert.ok(launched[0].options.args.includes('--lang=ja-JP'))
@@ -816,10 +942,65 @@ test('client Accept-Language is validated and followed before and after launch u
   assert.ok(override?.userAgentMetadata?.brands?.some(b => b.brand === 'Google Chrome'))
 
   const pinned = await fakeBrowser(t, { displayMode: 'virtual', acceptLanguage: 'zh-CN,zh;q=0.9' })
-  t.after(() => pinned.manager.dispose())
   pinned.manager.noteClientLanguage('fr-FR,fr;q=0.9')
   await pinned.manager.control({ type: 'start' })
   assert.ok(pinned.launched[0].options.args.includes('--lang=zh-CN'))
+})
+
+test('explicit scale and language stay consistent with the launch flags across resizes', async t => {
+  assert.equal(virtualScreen(1.5), '2880x1620x24')
+  assert.equal(virtualScreen(2), '3840x2160x24')
+  assert.equal(virtualScreen(Infinity), '1920x1080x24')
+  const { manager, calls, launched } = await fakeBrowser(t, {
+    displayMode: 'headless', acceptLanguage: 'zh-CN,zh',
+    arguments: ['--force-device-scale-factor=1.5', '--accept-lang=fr-FR,fr'],
+  })
+  await manager.tabs('list')
+  manager.noteClientLanguage('en-US')
+  const { version } = await manager.view(undefined, AbortSignal.timeout(2000))
+  await manager.control({ type: 'resize', width: 430, height: 800, dpr: 3, zoom: 1, version })
+  assert.equal(launched[0].options.virtualScale, 1.5)
+  assert.deepEqual(launched[0].options.args.filter(a => a.startsWith('--force-device-scale-factor')), ['--force-device-scale-factor=1.5'])
+  assert.equal(calls.findLast(c => c.method === 'Emulation.setUserAgentOverride').params.acceptLanguage, 'fr-FR,fr')
+  assert.equal(calls.findLast(c => c.method === 'Emulation.setDeviceMetricsOverride').params.deviceScaleFactor, 1.5)
+})
+
+test('headless and virtual launches enable software WebGL and pin Accept-Language natively', async t => {
+  const headless = await fakeBrowser(t, { displayMode: 'headless', acceptLanguage: 'zh-CN,zh;q=0.9,en;q=0.8' })
+  await headless.manager.control({ type: 'start' })
+  t.after(() => headless.manager.dispose())
+  assert.ok(headless.launched[0].options.args.includes('--enable-unsafe-swiftshader'))
+  assert.equal(headless.launched[0].options.args.includes('--ignore-gpu-blocklist'), false)
+  assert.ok(headless.launched[0].options.args.includes('--accept-lang=zh-CN,zh,en'))
+  assert.ok(headless.launched[0].options.args.includes('--lang=zh-CN'))
+
+  const virtual = await fakeBrowser(t, {
+    displayMode: 'virtual',
+    arguments: ['--accept-lang=fr-FR'],
+  })
+  await virtual.manager.control({ type: 'start' })
+  t.after(() => virtual.manager.dispose())
+  const virtualArgs = virtual.launched[0].options.args
+  assert.equal(virtualArgs.filter(arg => arg === '--enable-unsafe-swiftshader').length, 1)
+  assert.equal(virtualArgs.filter(arg => arg === '--ignore-gpu-blocklist').length, process.platform === 'linux' ? 1 : 0)
+  assert.equal(virtualArgs.includes('--disable-gpu-compositing'), process.platform === 'linux', 'virtual display keeps compositing on fast Skia CPU')
+  assert.equal(virtualArgs.filter(arg => arg.startsWith('--accept-lang=')).length, 1)
+  assert.ok(virtualArgs.includes('--accept-lang=fr-FR'))
+  assert.ok(virtualArgs.includes('--lang=fr-FR'))
+
+  const deduped = await fakeBrowser(t, {
+    displayMode: 'virtual',
+    arguments: ['--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+  })
+  await deduped.manager.control({ type: 'start' })
+  t.after(() => deduped.manager.dispose())
+  assert.equal(deduped.launched[0].options.args.filter(arg => arg === '--enable-unsafe-swiftshader').length, 1)
+  assert.equal(deduped.launched[0].options.args.filter(arg => arg === '--ignore-gpu-blocklist').length, 1)
+
+  const headed = await fakeBrowser(t, { displayMode: 'headed' })
+  await headed.manager.control({ type: 'start' })
+  t.after(() => headed.manager.dispose())
+  assert.equal(headed.launched[0].options.args.some(arg => /enable-unsafe-swiftshader|ignore-gpu-blocklist/.test(arg)), false)
 })
 
 test('PageSessions deduplicates concurrent attach and event prepare calls on the same session', async () => {
@@ -861,7 +1042,6 @@ test('the Windows installation probe never opens the personal profile', async ()
 test('live input pipelines wheel events and waits for both replies before a multi-step edit', async t => {
   let client
   const { manager, calls } = await fakeBrowser(t, { onConnect: value => { client = value } })
-  t.after(() => manager.dispose())
   await manager.tabs('list')
   const signal = AbortSignal.timeout(3000)
   const { version } = await manager.view(undefined, signal)
@@ -995,7 +1175,6 @@ test('a late still cannot restore the previous viewport over a newer resize', { 
       return send(method, params)
     }
   } })
-  t.after(() => manager.dispose())
   await manager.control({ type: 'start' })
   const poll = async () => {
     while (!taking) {
@@ -1016,7 +1195,6 @@ test('a late still cannot restore the previous viewport over a newer resize', { 
 
 test('interactive start and new tab default to google.com while agent tabs stay blank and startUrl overrides', async t => {
   const { manager, calls } = await fakeBrowser(t, { displayMode: 'headless' })
-  t.after(() => manager.dispose())
   await manager.control({ type: 'start' })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(calls.find(c => c.method === 'Page.navigate')?.params?.url, 'https://www.google.com/')
@@ -1028,7 +1206,6 @@ test('interactive start and new tab default to google.com while agent tabs stay 
   assert.equal(calls.findLast(c => c.method === 'Target.createTarget')?.params?.url, 'about:blank')
 
   const blank = await fakeBrowser(t, { displayMode: 'headless', startUrl: '' })
-  t.after(() => blank.manager.dispose())
   await blank.manager.control({ type: 'start' })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(blank.calls.some(c => c.method === 'Page.navigate'), false)
@@ -1036,13 +1213,11 @@ test('interactive start and new tab default to google.com while agent tabs stay 
   assert.equal(blank.calls.findLast(c => c.method === 'Target.createTarget')?.params?.url, 'about:blank')
 
   const custom = await fakeBrowser(t, { displayMode: 'headless', startUrl: 'https://example.org/' })
-  t.after(() => custom.manager.dispose())
   await custom.manager.control({ type: 'start' })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(custom.calls.find(c => c.method === 'Page.navigate')?.params?.url, 'https://example.org/')
 
   const blocked = await fakeBrowser(t, { displayMode: 'headless', startUrl: 'http://127.0.0.1:8080/', allowLocalUrls: false })
-  t.after(() => blocked.manager.dispose())
   await blocked.manager.control({ type: 'start' })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(blocked.calls.some(c => c.method === 'Page.navigate'), false)
@@ -1057,7 +1232,6 @@ test('interactive start and new tab default to google.com while agent tabs stay 
       }
     },
   })
-  t.after(() => existing.manager.dispose())
   await existing.manager.control({ type: 'start' })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(existing.calls.some(c => c.method === 'Page.navigate'), false)
@@ -1095,7 +1269,6 @@ test('tabs keep stable order, open next to opener, close to neighbor and bypass 
       }
     },
   })
-  t.after(() => manager.dispose())
   // Initial list locks reversed snapshot order [t3, t2, t1].
   const initial = (await manager.tabs('list')).tabs.map(tab => tab.index + ':' + tab.url)
   assert.deepEqual(initial, ['0:https://three.test/', '1:https://two.test/', '2:https://one.test/'])
@@ -1152,7 +1325,6 @@ test('tabs keep stable order, open next to opener, close to neighbor and bypass 
       }
     },
   })
-  t.after(() => lag.manager.dispose())
   await lag.manager.tabs('new')
   assert.equal(lag.calls.findLast(c => c.method === 'Target.createTarget')?.params?.background, true)
   const closed = await lag.manager.tabs('close', 1)
@@ -1287,7 +1459,7 @@ test('persistent profile saves and clears session cookies on graceful close whil
   assert.equal(existsSync(cookieFile), false)
 })
 
-test('expired session cookie snapshots are discarded instead of restored and save failures warn without deleting', async t => {
+test('expired and consumed cookie snapshots are never replayed after a failed save', async t => {
   const dir = await temporary(t)
   const profile = path.join(dir, 'profile')
   const cookieFile = path.join(profile, 'dsh-session-cookies.json')
@@ -1331,7 +1503,7 @@ test('expired session cookie snapshots are discarded instead of restored and sav
   await expired.tabs('list')
   assert.deepEqual(restored, [])
   assert.equal(existsSync(cookieFile), false)
-  // Save fresh cookie, then ensure a failing getCookies logs a warning and keeps the snapshot.
+  // Save fresh cookie, then a failing getCookies must leave no replayable file.
   await expired.close()
   assert.equal(existsSync(cookieFile), true)
 
@@ -1341,8 +1513,292 @@ test('expired session cookie snapshots are discarded instead of restored and sav
   t.after(() => { console.warn = origWarn })
   const second = make()
   await second.tabs('list')
+  assert.equal(restored.length, 1)
+  assert.equal(existsSync(cookieFile), false)
   failGetCookies = true
   await second.close()
-  assert.equal(existsSync(cookieFile), true)
+  assert.equal(existsSync(cookieFile), false)
+  const third = make()
+  await third.tabs('list')
+  assert.equal(restored.length, 1)
+  await third.close()
   assert.ok(warnings.some(line => line.includes('getCookies boom')), `expected warning, got: ${warnings.join('; ')}`)
+})
+
+test('closing a viewer drops its queued actions without cancelling the agent or losing a release', async t => {
+  const { manager, calls } = await fakeBrowser(t)
+  await manager.tabs('list')
+  const { version, active } = await manager.view(undefined, AbortSignal.timeout(2000))
+  const gate = Promise.withResolvers()
+  const agent = manager.run(() => gate.promise)
+  const viewer = new AbortController()
+  const point = { version, x: 0.5, y: 0.5 }
+  await manager.control({ ...point, type: 'down' }, viewer.signal)
+  const close = manager.control({ type: 'close', id: active, version }, viewer.signal)
+  const type = manager.control({ type: 'text', text: 'late', version }, viewer.signal)
+  const up = manager.control({ ...point, type: 'up' }, viewer.signal)
+  viewer.abort()
+  gate.resolve('done')
+  await Promise.all([close, type].map(job => assert.rejects(job, { name: 'AbortError' })))
+  await up
+  assert.equal(await agent, 'done')
+  assert.ok(manager.running)
+  assert.equal(calls.some(c => ['Target.closeTarget', 'Input.insertText'].includes(c.method)), false)
+  assert.equal(calls.findLast(c => c.method === 'Input.dispatchMouseEvent').params.type, 'mouseReleased')
+})
+
+test('queued navigation cannot land on a newly selected tab and hot input has a short deadline', async t => {
+  const sent = []
+  const { manager } = await fakeBrowser(t, {
+    onConnect(client) {
+      const send = client.send.bind(client)
+      client.send = async (method, params, sessionId, timeout) => {
+        if (method === 'Target.getTargets') return { targetInfos: ['a', 'b'].map(targetId => ({ type: 'page', url: 'https://example.org/', targetId })) }
+        if (method === 'Target.attachToTarget') return { sessionId: 'session-' + params.targetId }
+        sent.push({ method, sessionId, timeout })
+        return send(method, params)
+      }
+    },
+  })
+  await manager.tabs('list')
+  const { version, active } = await manager.view(undefined, AbortSignal.timeout(2000))
+  assert.equal(active, 'a')
+  await manager.control({ type: 'text', text: 'a', version })
+  await manager.control({ type: 'key', key: 'Enter', version })
+  await manager.control({ type: 'copy', version })
+  await manager.control({ type: 'move', x: 0.3, y: 0.2, version })
+  for (const method of ['Input.insertText', 'Input.dispatchKeyEvent', 'Runtime.evaluate', 'Input.dispatchMouseEvent']) {
+    assert.ok(sent.findLast(call => call.method === method)?.timeout <= 3000, method)
+  }
+  const switched = manager.control({ type: 'select', id: 'b', version })
+  const commands = ['back', 'forward', 'reload', 'open'].map(type =>
+    assert.rejects(manager.control({ type, version, expectedTargetId: 'a', url: 'https://example.org/second' }), { status: 409 }))
+  await Promise.all([switched, ...commands])
+  assert.equal(sent.some(call => ['Page.reload', 'Page.navigate', 'Page.navigateToHistoryEntry'].includes(call.method)), false)
+})
+
+test('toolbar navigation ignores stale versions, dialogs unblock, resize skips awaiting CSS, and landing falls back to target URL', async t => {
+  const dir = await temporary(t)
+  const executable = path.join(dir, 'chrome')
+  await writeFile(executable, '#!/bin/sh\nexit 0\n')
+  await chmod(executable, 0o755)
+  const handledDialogs = []
+  let cssStarted = false
+  let evalFails = false
+  let navigated = 0
+  let reloaded = 0
+  let historyNavs = 0
+  let currentClient
+  const manager = new BrowserManager({
+    executablePath: executable,
+    homeDir: path.join(dir, 'home'),
+    screenshotDir: path.join(dir, 'shots'),
+    settleMs: 0,
+  }, { ensureReady: async () => executable, environment: async () => ({}) }, {
+    launch: async options => ({ options, endpoint: 'ws://127.0.0.1:9126/devtools/browser/unfreeze', stop: async () => {} }),
+    connect: async () => {
+      const client = currentClient = fakeCdpClient([])
+      const send = client.send.bind(client)
+      client.send = async (method, params = {}, sessionId, timeoutMs) => {
+        if (method === 'Target.getTargets') {
+          return { targetInfos: [{ targetId: 't1', type: 'page', title: 'One', url: 'https://example.com/' }] }
+        }
+        if (method === 'Target.getTargetInfo') {
+          return { targetInfo: { targetId: 't1', type: 'page', url: 'https://example.com/' } }
+        }
+        if (method === 'Target.attachToTarget') return { sessionId: 's-t1' }
+        if (method === 'Page.handleJavaScriptDialog') {
+          handledDialogs.push(params)
+          return {}
+        }
+        if (method === 'Page.getNavigationHistory') {
+          return { currentIndex: 1, entries: [{ id: 1, url: 'https://prev.example/' }, { id: 2, url: 'https://example.com/' }] }
+        }
+        if (method === 'Page.navigateToHistoryEntry') { historyNavs++; return {} }
+        if (method === 'Page.reload') { reloaded++; return {} }
+        if (method === 'Page.navigate') { navigated++; return { frameId: 'f1' } }
+        if (method === 'Runtime.evaluate' && params.expression === 'location.href' && evalFails) {
+          throw new Error('Runtime.evaluate timed out')
+        }
+        if (method === 'CSS.enable') {
+          cssStarted = true
+          // Simulate a hung renderer inspector call; resize must not wait for it.
+          return new Promise(() => {})
+        }
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f1' } } }
+        if (method === 'DOM.enable') return {}
+        if (method === 'Emulation.setDeviceMetricsOverride' || method === 'Emulation.setVisibleSize') {
+          assert.equal(timeoutMs, 8000)
+          return {}
+        }
+        return send(method, params, sessionId, timeoutMs)
+      }
+      return client
+    },
+  })
+  t.after(() => manager.dispose())
+
+  await manager.tabs('list')
+  const view = await manager.view(undefined, AbortSignal.timeout(2000))
+  assert.ok(view?.version)
+
+  // A stale frame may still address its own tab, never the newly active one.
+  for (const type of ['open', 'back', 'forward', 'reload']) {
+    const command = { type, url: 'https://example.net/', version: 'stale-version' }
+    await assert.rejects(manager.control(command), { status: 409 })
+    await assert.rejects(manager.control({ ...command, expectedTargetId: 'another' }), { status: 409 })
+  }
+  await manager.control({ type: 'back', version: 'stale-version', expectedTargetId: 't1' })
+  await manager.control({ type: 'reload', version: 'stale-version', expectedTargetId: 't1' })
+  evalFails = true
+  await manager.control({ type: 'open', url: 'https://example.com/', version: 'stale-version', expectedTargetId: 't1' })
+  assert.equal(historyNavs, 1)
+  assert.equal(reloaded, 1)
+  assert.equal(navigated, 1)
+  await assert.rejects(manager.control({ type: 'down', x: 0.5, y: 0.5, version: 'stale-version' }), { status: 409 })
+
+  // Resize returns immediately even if CSS.enable never settles.
+  await manager.control({ type: 'resize', version: view.version, width: 500, height: 600, dpr: 1, zoom: 1, dark: true })
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(cssStarted, true)
+
+  // No viewer of a background tab can consent to discarding edits.
+  currentClient.handlers.event('Page.javascriptDialogOpening', { type: 'alert' }, 's-t1')
+  currentClient.handlers.event('Page.javascriptDialogOpening', { type: 'beforeunload' }, 's-other')
+  currentClient.handlers.event('Page.javascriptDialogOpening', { type: 'beforeunload' }, 's-t1')
+  assert.deepEqual(handledDialogs, [{ accept: false }, { accept: false }])
+  const { leaveId } = await manager.view(undefined, AbortSignal.timeout(2000))
+  assert.ok(leaveId)
+  await assert.rejects(manager.control({ type: 'leave', id: 'old', accept: true }), { status: 409 })
+  await manager.control({ type: 'leave', id: leaveId, accept: true })
+  await assert.rejects(manager.control({ type: 'leave', id: leaveId, accept: true }), { status: 409 })
+  assert.deepEqual(handledDialogs.at(-1), { accept: true })
+})
+
+test('stream client enforces command timeout and bypasses a stalled HTTP fallback once WebSocket reconnects', async () => {
+  const vm = await import('node:vm')
+  const streamSource = await readFile(path.resolve(import.meta.dirname, '..', 'client', 'browser', 'stream.js'), 'utf8')
+  const timers = []
+  let activeWs
+  class FakeWebSocket {
+    constructor() {
+      this.readyState = 0
+      this.sent = []
+      activeWs = this
+    }
+    send(data) { this.sent.push(JSON.parse(data)) }
+    close() { this.readyState = 3; this.onclose?.() }
+  }
+  const origSetTimeout = globalThis.setTimeout
+  const sandbox = {
+    API: { browser: '/browser/api' },
+    location: { href: 'http://localhost:3000/' },
+    URL,
+    DOMException,
+    AbortController,
+    WebSocket: FakeWebSocket,
+    createImageBitmap: async () => ({ width: 10, height: 10, close() {} }),
+    Blob,
+    postJson: (_url, _body, signal) => new Promise((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+    }),
+    getJson: () => new Promise(() => {}),
+    setTimeout: (fn, ms) => {
+      const handle = origSetTimeout(fn, ms === 25000 ? 30 : ms)
+      timers.push(handle)
+      return handle
+    },
+    clearTimeout,
+  }
+  vm.runInNewContext(`${streamSource}\nthis.openCast = openCast`, sandbox)
+  const submitted = []
+  const closing = { ...sandbox, postJson: (...args) => {
+    submitted.push(args[1].type)
+    return sandbox.postJson(...args)
+  } }
+  vm.runInNewContext(`${streamSource}\nthis.openCast = openCast`, closing)
+  const closed = closing.openCast({ current: null }, () => {}, () => {})
+  activeWs.onclose?.()
+  const hover = closed.send({ type: 'hover' })
+  const queued = closed.send({ type: 'close', id: 'tab' })
+  const answer = closed.send({ type: 'leave', id: 'dialog', accept: false })
+  closed.close()
+  await Promise.all([hover, queued, answer].map(request => assert.rejects(request, { name: 'AbortError' })))
+  assert.deepEqual(submitted, ['hover', 'leave'])
+  const conn = sandbox.openCast({ current: null }, () => {}, () => {})
+  try {
+    // Force fallback to HTTP with a stalled POST.
+    activeWs.onclose?.()
+    const stalledHttp = conn.send({ type: 'reload' })
+    await assert.rejects(stalledHttp, /浏览器响应超时/)
+  } finally {
+    conn.close()
+    for (const id of timers) clearTimeout(id)
+  }
+
+  // Verify a reconnected WebSocket sends immediately without waiting for a stalled HTTP fallback.
+  const timersReconnect = []
+  const sockets = []
+  class ReconnectWebSocket {
+    constructor() { this.readyState = 1; this.sent = []; sockets.push(this) }
+    send(data) { this.sent.push(JSON.parse(data)) }
+    close() { this.readyState = 3 }
+  }
+  const sandboxReconnect = {
+    ...sandbox,
+    WebSocket: ReconnectWebSocket,
+    setTimeout: (fn, ms) => {
+      // Speed up the 300ms reconnect timer and keep command timeout long so stalledHttp stays pending.
+      const delay = ms === 300 ? 10 : ms
+      const handle = origSetTimeout(fn, delay)
+      timersReconnect.push(handle)
+      return handle
+    },
+  }
+  vm.runInNewContext(`${streamSource}\nthis.openCast = openCast`, sandboxReconnect)
+  const connR = sandboxReconnect.openCast({ current: null }, () => {}, () => {})
+  try {
+    sockets[0].onclose?.()
+    const stalledHttp = connR.send({ type: 'reload' })
+    stalledHttp.catch(() => {})
+    await new Promise(resolve => origSetTimeout(resolve, 40))
+    assert.equal(sockets.length, 2, 'expected reconnect WebSocket')
+    sockets[1].onmessage?.({ data: JSON.stringify({ view: null }) })
+    const fast = connR.send({ type: 'back' })
+    assert.equal(sockets[1].sent[0].action.type, 'back')
+    sockets[1].onmessage?.({ data: JSON.stringify({ id: sockets[1].sent[0].id, ok: true }) })
+    assert.equal((await fast).ok, true)
+  } finally {
+    connR.close()
+    for (const id of timersReconnect) clearTimeout(id)
+  }
+
+  // Test sendLive timeout independently.
+  const timers2 = []
+  let liveWs
+  class FakeWebSocket2 {
+    constructor() { this.readyState = 1; this.sent = []; liveWs = this }
+    send(data) { this.sent.push(JSON.parse(data)) }
+    close() { this.readyState = 3 }
+  }
+  const sandbox2 = {
+    ...sandbox,
+    WebSocket: FakeWebSocket2,
+    setTimeout: (fn, ms) => {
+      const handle = origSetTimeout(fn, ms === 25000 ? 25 : ms)
+      timers2.push(handle)
+      return handle
+    },
+  }
+  vm.runInNewContext(`${streamSource}\nthis.openCast = openCast`, sandbox2)
+  const conn2 = sandbox2.openCast({ current: null }, () => {}, () => {})
+  try {
+    liveWs.onmessage?.({ data: JSON.stringify({ view: null }) })
+    await assert.rejects(conn2.send({ type: 'window' }), /浏览器响应超时/)
+    assert.equal(liveWs.sent[0].action.type, 'window')
+  } finally {
+    conn2.close()
+    for (const id of timers2) clearTimeout(id)
+  }
 })

@@ -45,6 +45,7 @@ async function fixture(t, options = {}) {
     ...toolPair('c3', 'write', { file_path: updated, content: 'x' }, 'Updated file'),
     ...toolPair('c4', 'write', { file_path: outside, content: 'x' }, 'Created file'),
   ]
+  for (const event of events) event.time = event.type === 'tool/call' ? createdAt : Date.now() + 10
   const header = { id, cwd: ws, createdAt }
   const persistence = {
     root: sessions,
@@ -162,13 +163,15 @@ test('a chat whose turn is still running stays on disk', async (t) => {
 
 test('createdFilesFromEvents keeps only files a file tool reported creating', () => {
   const events = [
-    ...toolPair('a', 'write', { file_path: '/w/a.txt' }, 'Created file'),
+    ...toolPair('a', 'write', { file_path: '/w/a.txt' }, '<path>/w/a.txt</path>\n<type>file</type>\n<content>\nCreated file\n</content>'),
     ...toolPair('b', 'write', { file_path: '/w/b.txt' }, 'Updated file'),
+    ...toolPair('name', 'write', { file_path: '/w/Created file.txt' }, '<path>/w/Created file.txt</path>\n<type>file</type>\n<content>\nUpdated file\n</content>'),
     ...toolPair('c', 'str_replace_editor', { command: 'create', path: '/w/c.txt' }, 'ok'),
     ...toolPair('d', 'str_replace_editor', { command: 'str_replace', path: '/w/d.txt' }, 'ok'),
     { type: 'tool/call', data: { callId: 'e', name: 'write', arguments: '{"file_path":"/w/e.txt"}' } },
   ]
   assert.deepEqual(createdFilesFromEvents(events, '/w'), [path.resolve('/w/a.txt'), path.resolve('/w/c.txt')])
+  assert.deepEqual(createdFilesFromEvents(toolPair('x', 'write', { file_path: 'out.txt' }, 'Created file')), [])
 })
 
 test('delete with deleteFiles removes created files only, inside the workspace', async (t) => {
@@ -183,6 +186,25 @@ test('delete with deleteFiles removes created files only, inside the workspace',
   assert.equal(await exists(f.outside), true, 'a file outside the workspace stays')
   assert.equal(await exists(f.artifact), false)
   assert.equal(await exists(f.ws), true, 'the workspace itself stays')
+})
+
+test('file cleanup keeps edited bytes, same-name replacements and incomplete tool records', async t => {
+  const f = await fixture(t)
+  await fs.writeFile(f.created, 'y')
+  await fs.unlink(f.createdRelative)
+  await fs.writeFile(f.createdRelative, 'x')
+  const later = new Date(Date.now() + 5000)
+  await fs.utimes(f.createdRelative, later, later)
+  const unknown = path.join(f.ws, 'unknown.txt')
+  await fs.writeFile(unknown, 'x')
+  f.events.push(...toolPair('unknown', 'write', { file_path: unknown, content: 'x' }, 'Created file'))
+  const result = await f.admin.remove({ ids: [f.header.id], deleteFiles: true })
+  assert.equal(result.deleted, 1)
+  assert.equal(result.filesDeleted, 0)
+  for (const file of [f.created, f.createdRelative, unknown]) {
+    assert.ok(result.notes.some(note => note.includes(file)))
+    assert.ok(await exists(file))
+  }
 })
 
 test('workspace delete removes the registered directory and its registration', async (t) => {

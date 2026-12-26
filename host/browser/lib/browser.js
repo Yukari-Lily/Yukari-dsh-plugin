@@ -7,7 +7,7 @@
  * @module @local/browser-control/browser
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { BrowserView, cursorAt, edgePress, modifiers, pointer, scrollbarStyle, styleScrollbars } from './view.js'
+import { BrowserView, castSurface, cursorAt, edgePress, frameScale, modifiers, pointer, scrollbarStyle, styleScrollbars } from './view.js'
 import { appError } from '../../shared/http.js'
 import { saveFiles } from '../../shared/settings.js'
 import { arch as osArch, hostname as osHostname, release as osRelease, tmpdir } from 'node:os'
@@ -16,6 +16,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CdpClient, CdpError, launchChromium, sleep } from './cdp.js'
 import { displayMode, PageSessions } from './desktop.js'
+import { clickDwell, pointerPath, wheelSteps } from './human.js'
 import { blockedNavigationReason } from './url-guard.js'
 import {
   boundsExpression,
@@ -34,6 +35,17 @@ const RUNTIME_DIR = path.join(PACKAGE_DIR, 'runtime')
 const SESSION_COOKIES_FILE = 'dsh-session-cookies.json'
 /** Discard saved session-only cookies older than 14 days so stale snapshots cannot resurrect logged-out sessions. */
 const SESSION_COOKIES_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000
+
+function flagValue(config, name) {
+  const prefix = '--' + name + '='
+  if (!Array.isArray(config.arguments)) return undefined
+  return config.arguments.findLast(arg => typeof arg === 'string' && arg.startsWith(prefix))?.slice(prefix.length)
+}
+
+function explicitScale(config) {
+  const value = Number(flagValue(config, 'force-device-scale-factor'))
+  return Number.isFinite(value) && value >= 0.5 && value <= 5 ? value : undefined
+}
 
 /** Normalize a CDP cookie into a valid session-only CookieParam for Storage.setCookies. */
 function sessionCookieParam(cookie) {
@@ -126,11 +138,14 @@ function uaPlatformInfo(ua, hostPlatform = process.platform, hostArch = osArch()
       bitness: '64',
     }
   }
-  const arm = /aarch64|arm64/i.test(ua) || (hostPlatform === 'linux' && hostArch === 'arm64')
+  // Linux 的 UA 字符串会明确写出 x86_64 / aarch64；宿主架构只用于没有 UA
+  // 可参考时生成默认 UA。以 UA 为准，避免 x86 的 UA 配上 arm 的 platform。
+  const arm = /aarch64|arm64/i.test(ua)
   return {
     navigatorPlatform: arm ? 'Linux aarch64' : 'Linux x86_64',
     platform: 'Linux',
-    platformVersion: hostPlatform === 'linux' ? (osRelease().split('-')[0] || '6.6.0') : '6.6.0',
+    // Real Chrome on Linux intentionally leaves platformVersion empty in UA-CH.
+    platformVersion: '',
     architecture: arm ? 'arm' : 'x86',
     bitness: '64',
   }
@@ -376,9 +391,8 @@ export function resolveRuntime(config) {
  * Decide whether the Chromium sandbox can stay on.
  *
  * `sandbox: true` always keeps it on, `false` always passes `--no-sandbox`.
- * The default (`auto`) keeps the sandbox except where Chromium provably cannot
- * use it — running as root or inside a container without user namespaces — so
- * the browser works out of the box without silently weakening a normal host.
+ * The default tries the sandbox even in a non-root container. Only a specific
+ * sandbox startup failure permits the existing container compatibility path.
  * @param config - normalized plugin config.
  * @param detection - environment seams, for tests.
  * @returns `{ enabled, reason, flag }`.
@@ -387,10 +401,25 @@ export function sandboxDecision(config = {}, detection = {}) {
   const uid = detection.uid ?? process.getuid?.()
   const container = detection.container ?? existsSync('/.dockerenv')
   if (config.sandbox === true) return { enabled: true, reason: 'configured', flag: '' }
-  if (config.sandbox === false) return { enabled: false, reason: 'configured', flag: '--no-sandbox' }
+  if (config.sandbox === false || (Array.isArray(config.arguments) && config.arguments.some(arg => /^--no-sandbox(?:=|$)/.test(arg)))) {
+    return { enabled: false, reason: 'configured', flag: '--no-sandbox' }
+  }
   if (uid === 0) return { enabled: false, reason: 'root', flag: '--no-sandbox' }
-  if (container) return { enabled: false, reason: 'container', flag: '--no-sandbox' }
+  if (container) return { enabled: true, reason: 'container', flag: '' }
   return { enabled: true, reason: 'auto', flag: '' }
+}
+
+export async function launchWithSandbox(launch, options, policy) {
+  const start = sandbox => launch({
+    ...options, args: sandbox.enabled ? options.args : [sandbox.flag, ...options.args],
+  })
+  try {
+    return { browser: await start(policy), sandbox: policy }
+  } catch (error) {
+    if (policy.reason !== 'container' || error?.code !== 'sandbox-unavailable') throw error
+    const sandbox = { enabled: false, reason: 'container', flag: '--no-sandbox' }
+    return { browser: await start(sandbox), sandbox }
+  }
 }
 
 /** Timestamped screenshot filename. */
@@ -462,6 +491,7 @@ export class BrowserManager {
   #inputTail = Promise.resolve()
   #inputPending = new Set()
   #hoverSeq = 0
+  #viewerActivity = 0
   #viewRead
   #viewTargets
   #scrollbarCSS
@@ -481,7 +511,10 @@ export class BrowserManager {
   #clientAcceptLanguage
   #launchLang
   #mode
+  #launchScale
+  #sandbox
   #manual
+  #leave
   #tabUrls = new Map()
   #tabOrder = []
   #closingTargets = new Map()
@@ -554,16 +587,25 @@ export class BrowserManager {
   // Single CDP input commands are posted in order on one socket. Chrome can
   // take a full frame to acknowledge a wheel event. Do not hold the next one
   // for that acknowledgement. Resizes and multi-step edits still run alone.
-  #queueInput(operation, stream = false) {
+  #queueInput(operation, { stream = false, signal, release = false } = {}) {
+    const deadline = Date.now() + 5000
+    const dispatch = () => {
+      // A posted press still needs its matching release after disconnect.
+      if (!release) {
+        signal?.throwIfAborted()
+        if (Date.now() >= deadline) throw new CdpError('输入已过期，请重试')
+      }
+      return operation()
+    }
     if (stream) {
-      const run = this.#inputTail.then(operation)
+      const run = this.#inputTail.then(dispatch)
       this.#inputPending.add(run)
       const done = () => this.#inputPending.delete(run)
       run.then(done, done)
       return run
     }
     const ready = this.#inputPending.size ? Promise.allSettled([this.#inputTail, ...this.#inputPending]) : this.#inputTail
-    const run = ready.then(operation)
+    const run = ready.then(dispatch)
     this.#inputTail = run.then(() => undefined, () => undefined)
     return run
   }
@@ -575,14 +617,22 @@ export class BrowserManager {
     return displayMode(this.#config, executable, process.platform, { ...process.env, ...this.#config.env })
   }
 
+  get sandbox() {
+    return this.#process ? this.#sandbox : sandboxDecision(this.#config)
+  }
+
   get persistentProfile() {
     return Boolean(this.#config.userDataDir)
   }
 
   get userAgent() { return this.#userAgent }
 
+  #pinnedLanguage() {
+    return normalizeAcceptLanguage(flagValue(this.#config, 'accept-lang')) ?? normalizeAcceptLanguage(this.#config.acceptLanguage)
+  }
+
   #effectiveAcceptLanguage() {
-    return normalizeAcceptLanguage(this.#config.acceptLanguage)
+    return this.#pinnedLanguage()
       ?? this.#clientAcceptLanguage
       ?? primaryLanguageTag(this.#config.lang)
       ?? primaryLanguageTag(process.env.LANG)
@@ -591,7 +641,7 @@ export class BrowserManager {
 
   /** Follow the connecting DSH user's browser Accept-Language unless explicitly pinned. */
   noteClientLanguage(header) {
-    if (normalizeAcceptLanguage(this.#config.acceptLanguage)) return
+    if (this.#pinnedLanguage()) return
     const next = normalizeAcceptLanguage(header)
     if (!next || next === this.#clientAcceptLanguage) return
     this.#clientAcceptLanguage = next
@@ -746,6 +796,10 @@ export class BrowserManager {
     this.#removeTemporary(this.#profileDir)
     this.#profileDir = undefined
     this.#ownsProfile = false
+    if (!this.#process && !this.#ownsScreenshotDir) {
+      this.#exitCleanup?.()
+      this.#exitCleanup = undefined
+    }
   }
 
   #clearTemporaryDirectories() {
@@ -806,6 +860,7 @@ export class BrowserManager {
       }
       this.#process = undefined
       this.#mode = undefined
+      this.#launchScale = undefined
       this.#tabUrls.clear()
       this.#tabOrder = []
       this.#closingTargets.clear()
@@ -816,7 +871,10 @@ export class BrowserManager {
     // profile would abort on Chrome's ProcessSingleton lock instead.
     const adopted = await this.#adopt(userDataDir)
     if (adopted !== null) {
+      // A live profile already owns the current session, including any logout.
+      if (this.persistentProfile) this.#discardCookieSnapshot(userDataDir)
       this.#mode = this.displayMode
+      this.#sandbox = { reason: 'adopted' }
       this.#process = adopted.process
       this.#client = adopted.client
       await this.#track(adopted.client)
@@ -864,29 +922,47 @@ export class BrowserManager {
     if (process.getuid?.() === 0 && config.sandbox === true) {
       throw new CdpError('Chromium sandbox cannot start as root; run as an unprivileged user or set browser sandbox false to accept the risk')
     }
-    const sandbox = sandboxDecision(config)
-    const extra = Array.isArray(config.arguments) ? config.arguments.filter(arg => typeof arg === 'string') : []
+    const extra = Array.isArray(config.arguments)
+      ? config.arguments.filter(arg => typeof arg === 'string' && !/^--no-sandbox(?:=|$)/.test(arg)) : []
     const mode = displayMode(config, executablePath, process.platform, { ...process.env, ...env })
     const headed = mode !== 'headless'
     const startMinimized = headed && process.platform === 'win32'
-    const lang = primaryLanguageTag(config.lang)
-      ?? primaryLanguageTag(this.#clientAcceptLanguage)
-      ?? primaryLanguageTag(config.acceptLanguage)
+    const hasScaleFlag = extra.some(arg => /^--force-device-scale-factor(?:=|$)/.test(arg))
+    // Match native scale to viewScale in headless/virtual Chrome: setting CDP
+    // deviceScaleFactor above the host scale shrinks cross-origin iframe
+    // viewports in Chromium (frameSize * nativeScale / dsf) and drops clicks.
+    const launchScale = mode !== 'headed' && !hasScaleFlag
+      ? Math.min(3, Math.max(1, Math.round(config.viewScale ?? 2)))
+      : undefined
+    // 界面语言、navigator.languages 与 HTTP Accept-Language 必须同源。`--lang`
+    // 只改界面语言，Chromium 不会据此改 navigator.languages，所以要显式传
+    // `--accept-lang`；取同一份语言列表的主标签，避免两处各说各话。
+    const acceptLanguage = this.#effectiveAcceptLanguage()
+    const lang = primaryLanguageTag(acceptLanguage)
+      ?? primaryLanguageTag(config.lang)
       ?? primaryLanguageTag(process.env.LANG)
       ?? 'ja-JP'
     this.#launchLang = lang
     const args = [
       !headed && !extra.some(arg => /^--headless(?:=|$)/.test(arg)) && '--headless=new',
-      !headed && '--force-device-scale-factor=1',
+      launchScale !== undefined && `--force-device-scale-factor=${launchScale}`,
       !headed && '--disable-gpu',
+      // Chrome 140+ 默认禁用软件 WebGL，虚拟显示下的 Mesa llvmpipe 也在 GPU
+      // 黑名单里。行为检测读到空 WebGL 比软件渲染更显眼，所以无头与虚拟显示
+      // 自动放行；虚拟显示仍用软件合成，避免滚动被 CPU OpenGL 拖慢。
+      (mode === 'headless' || mode === 'virtual') &&
+        !extra.some(arg => /^--enable-unsafe-swiftshader(?:=|$)/.test(arg)) && '--enable-unsafe-swiftshader',
+      mode === 'virtual' &&
+        !extra.some(arg => /^--ignore-gpu-blocklist(?:=|$)/.test(arg)) && '--ignore-gpu-blocklist',
       startMinimized && '--no-startup-window',
       // Reading a static GPU surface on Windows can stall for over a second.
-      // Software composition keeps WebGL, rasterization and video available.
-      headed && process.platform === 'win32' && config.gpuCompositing !== true && '--disable-gpu-compositing',
+      // On virtual Linux displays avoid CPU OpenGL compositing stalls.
+      headed && (process.platform === 'win32' || mode === 'virtual') &&
+        config.gpuCompositing !== true && '--disable-gpu-compositing',
       process.platform === 'win32' && '--enable-features=FluentOverlayScrollbar,OverlayScrollbar',
       process.platform === 'linux' && !extra.some(arg => /^--password-store(?:=|$)/.test(arg)) && '--password-store=basic',
+      !extra.some(arg => /^--accept-lang(?:=|$)/.test(arg)) && `--accept-lang=${acceptLanguage}`,
       !extra.some(arg => /^--lang(?:=|$)/.test(arg)) && `--lang=${lang}`,
-      sandbox.flag,
       '--disable-dev-shm-usage',
       '--mute-audio',
       '--no-first-run',
@@ -905,10 +981,10 @@ export class BrowserManager {
       '--webrtc-ip-handling-policy=disable_non_proxied_udp',
       'about:blank',
     ].filter(Boolean)
-    const launched = await this.#launchBrowser({
-      executablePath, args, env, headed, virtual: mode === 'virtual', timeoutMs: config.startTimeoutMs,
+    const { browser: launched, sandbox } = await launchWithSandbox(this.#launchBrowser, {
+      executablePath, args, env, headed, virtual: mode === 'virtual', virtualScale: explicitScale(config) ?? launchScale ?? 1, timeoutMs: config.startTimeoutMs,
       readEndpoint: () => readActivePort(userDataDir)?.endpoint,
-    })
+    }, sandboxDecision(config))
     let client
     try {
       client = await this.#connectClient(launched.endpoint, config.startTimeoutMs)
@@ -919,8 +995,11 @@ export class BrowserManager {
       throw error
     }
     this.#process = launched
+    this.#sandbox = sandbox
     this.#client = client
     this.#mode = mode
+    this.#launchScale = launchScale
+    this.#nativeScale = undefined
     this.#registerExitCleanup()
     if (this.persistentProfile) await this.#restoreSessionCookies(client, userDataDir)
     await this.#track(client)
@@ -976,6 +1055,22 @@ export class BrowserManager {
           }
         }
       }
+      // The desktop window owns its dialogs during handoff. In the sidebar,
+      // only a current viewer may consent to losing unsaved changes.
+      if (method === 'Page.javascriptDialogOpening' && !this.#manual) {
+        const page = this.#pages.get(this.#active)
+        if (params.type === 'beforeunload' && page && page.sessionId === sessionId && !this.#closed &&
+            this.#view.accepts(page, this.#view.version)) {
+          this.#finishLeave()
+          const timer = setTimeout(() => this.#finishLeave(false).catch(() => {}), 10000)
+          timer.unref()
+          this.#leave = { id: randomUUID(), page, timer }
+        } else {
+          client.send('Page.handleJavaScriptDialog', { accept: false }, sessionId, 3000).catch(() => {})
+        }
+        this.#view.touch()
+      }
+      if (method === 'Page.javascriptDialogClosed' && this.#leave?.page.sessionId === sessionId) this.#finishLeave()
       this.#view.event(method, params, sessionId)
       const page = this.#pages.get(this.#active)
       if (page && page.sessionId === sessionId && ((method === 'Page.frameNavigated' && !params.frame.parentId) ||
@@ -1105,6 +1200,7 @@ export class BrowserManager {
   /** Forget one dead connection without losing a still-alive browser process handle. */
   #drop(client) {
     if (this.#client !== client) return
+    this.#finishLeave()
     this.#client = undefined
     this.#sessions = this.#versionInfo = this.#manual = undefined
     const pid = this.#process?.process?.pid
@@ -1114,6 +1210,7 @@ export class BrowserManager {
     } else {
       this.#process = undefined
       this.#mode = undefined
+      this.#launchScale = undefined
       this.#tabUrls.clear()
       this.#tabOrder = []
       this.#closingTargets.clear()
@@ -1209,31 +1306,37 @@ export class BrowserManager {
       scale: 1,
       nativeScale: 1,
       surfaceScale: 1,
-      send: (method, params = {}) => {
+      send: (method, params = {}, timeoutMs) => {
         // CDP mouse positions target the compositor. DOM hit tests, layout and
         // wheel deltas remain in CSS pixels, including for agent-initiated clicks.
         if (method === 'Input.dispatchMouseEvent' && page.surfaceScale !== 1) {
           const scale = page.surfaceScale
           params = { ...params, x: params.x * scale, y: params.y * scale }
         }
-        return client.send(method, params, sessionId)
+        if (timeoutMs === undefined && method.startsWith('Input.')) timeoutMs = 3000
+        return client.send(method, params, sessionId, timeoutMs)
       },
     }
     this.#pages.set(targetId, page)
     const headed = this.displayMode !== 'headless'
-    if (headed && !this.#manual) {
-      if (this.#nativeScale === undefined) await this.#measureWindow(page)
-      else page.nativeScale = this.#nativeScale
+    if (!this.#manual) {
+      if (this.#nativeScale !== undefined) page.nativeScale = this.#nativeScale
+      else if (this.#launchScale !== undefined && !headed) page.nativeScale = this.#nativeScale = this.#launchScale
+      else await this.#measureWindow(page)
     }
     // A private server display stays visible to Chrome. Only a physical
     // desktop needs parking to avoid interrupting its user.
     if (this.displayMode === 'headed' && !this.#manual) await this.#park(targetId)
     if (!this.#manual) {
-      const targetSize = this.#lastViewSize ? this.#lastViewSize.size : (headed ? this.#config : undefined)
-      const targetScale = this.#lastViewSize ? this.#lastViewSize.scale : 1
+      const targetSize = this.#lastViewSize?.size ?? this.#config
+      const targetScale = this.#lastViewSize
+        ? this.#lastViewSize.scale
+        : (this.#mode !== 'headed' ? page.nativeScale : 1)
       await this.#deviceScale(page, targetScale, targetSize).catch(() => undefined)
       if (this.#lastViewSize) {
         page.viewport = this.#lastViewSize.desktop ? undefined : this.#lastViewSize.size
+        page.scale = targetScale
+      } else if (this.#mode !== 'headed' && Number.isFinite(targetScale) && targetScale > 0) {
         page.scale = targetScale
       }
     }
@@ -1243,8 +1346,8 @@ export class BrowserManager {
 
   async #measureWindow(page) {
     // Read the host's real display density only while viewport emulation is off.
-    const ratio = await this.evaluateIn(page, 'window.devicePixelRatio').catch(() => 1)
-    page.nativeScale = Number.isFinite(ratio) && ratio >= 0.5 && ratio <= 5 ? ratio : 1
+    const ratio = await this.evaluateIn(page, 'window.devicePixelRatio', 3000).catch(() => undefined)
+    page.nativeScale = Number.isFinite(ratio) && ratio >= 0.5 && ratio <= 5 ? ratio : explicitScale(this.#config) ?? this.#launchScale ?? 1
     this.#nativeScale = page.nativeScale
   }
 
@@ -1280,31 +1383,27 @@ export class BrowserManager {
     // Visible size and dispatched pointer positions are in host DIPs. The
     // compositor already multiplies them by the native monitor's density.
     const scale = resize ? factor / page.nativeScale : page.surfaceScale
-    if (resize) {
-      page.surface = {
-        width: Math.round(width * factor), height: Math.round(height * factor),
-        tolerance: page.nativeScale === 1 ? 0 : Math.ceil(page.nativeScale / 2),
-      }
-    }
     if (scale === 1 || page.legacySurface) {
-      await page.send('Emulation.setDeviceMetricsOverride', metrics)
+      await page.send('Emulation.setDeviceMetricsOverride', metrics, 8000)
+      if (resize) page.surface = castSurface(width, height, factor, page.nativeScale)
       page.surfaceScale = 1
       return
     }
-    await page.send('Emulation.setDeviceMetricsOverride', { ...metrics, scale, dontSetVisibleSize: true })
+    await page.send('Emulation.setDeviceMetricsOverride', { ...metrics, scale, dontSetVisibleSize: true }, 8000)
     if (!resize) return
     try {
       await page.send('Emulation.setVisibleSize', {
         width: Math.round(width * scale), height: Math.round(height * scale),
-      })
+      }, 8000)
       page.surfaceScale = scale
     } catch {
       // Older runtimes may lack a separate visible surface. Keep pointer
       // coordinates correct and let BrowserView use native-resolution stills.
-      await page.send('Emulation.setDeviceMetricsOverride', metrics)
+      await page.send('Emulation.setDeviceMetricsOverride', metrics, 8000)
       page.legacySurface = true
       page.surfaceScale = 1
     }
+    page.surface = castSurface(width, height, factor, page.nativeScale)
   }
 
   /** The page tool calls act on, created on demand. */
@@ -1350,7 +1449,8 @@ export class BrowserManager {
     }
     const refused = blockedNavigationReason(parsed, { allowLocalUrls: this.#config.allowLocalUrls === true })
     if (refused !== null) throw new CdpError(refused)
-    const page = options.newTab === true ? await this.#newTab() : await this.#currentPage()
+    const page = options.page ?? (options.newTab === true ? await this.#newTab() : await this.#currentPage())
+    if (options.page && this.#activePage() !== page) throw appError('Tab changed', 'browser-stale', null, 409)
     return this.#navigate(page, parsed.href, options.interactive)
   }
 
@@ -1401,30 +1501,41 @@ export class BrowserManager {
   }
 
   async #navigate(page, url, interactive = false) {
-    const navigation = page.send('Page.navigate', { url })
+    const cancelled = page.cancelledLeave
+    const navigation = interactive ? page.send('Page.navigate', { url }, 15000) : page.send('Page.navigate', { url })
     const loaded = !interactive && (await this.#connect()).once(
       'Page.loadEventFired',
       (_params, sessionId) => sessionId === page.sessionId,
       this.#config.navigationTimeoutMs,
     ).catch(() => undefined)
     const result = await navigation
+    if (interactive && cancelled !== page.cancelledLeave && result.errorText === 'net::ERR_ABORTED') return
     if (result.errorText) throw new CdpError(`navigation failed: ${result.errorText}`)
     if (!interactive) {
       await loaded
       await this.#settle(page)
     }
-    await this.#checkLanding(page)
+    await this.#checkLanding(page, interactive)
     if (!interactive) return this.summary(page, 600)
   }
 
-  async #checkLanding(page) {
+  async #checkLanding(page, interactive = false) {
     // A redirect can land on loopback or a private address that the requested
     // URL never showed; the landing address needs the same policy check.
-    const landed = await this.evaluateIn(page, 'location.href')
+    let landed
+    try {
+      landed = await this.evaluateIn(page, 'location.href', interactive ? 5000 : undefined)
+    } catch (error) {
+      if (!interactive) throw error
+      // When the renderer thread is busy loading scripts, fall back to the
+      // browser-process target URL so interactive navigation cannot stall 60s.
+      const info = await this.#client?.send('Target.getTargetInfo', { targetId: page.targetId }, undefined, 3000).catch(() => undefined)
+      landed = info?.targetInfo?.url
+    }
     if (typeof landed !== 'string') throw new CdpError('无法确认导航后的地址')
     const refused = blockedNavigationReason(landed, { allowLocalUrls: this.#config.allowLocalUrls === true })
     if (refused !== null) {
-      await page.send('Page.navigate', { url: 'about:blank' }).catch(() => undefined)
+      await page.send('Page.navigate', { url: 'about:blank' }, 5000).catch(() => undefined)
       throw new CdpError(`重定向后的地址被拒绝：${refused}`)
     }
   }
@@ -1456,13 +1567,13 @@ export class BrowserManager {
   }
 
   /** Evaluate an expression string in a page session. */
-  async evaluateIn(page, expression) {
+  async evaluateIn(page, expression, timeoutMs) {
     const result = await page.send('Runtime.evaluate', {
       expression,
       returnByValue: true,
       awaitPromise: true,
       userGesture: true,
-    })
+    }, timeoutMs)
     if (result.exceptionDetails) {
       const detail = result.exceptionDetails.exception?.description ?? result.exceptionDetails.text
       throw new CdpError(`page script failed: ${String(detail).split('\n')[0]}`)
@@ -1510,18 +1621,67 @@ export class BrowserManager {
 
   /** Click an element by ref, CSS selector, or visible text. */
   async click(target, options = {}) {
+    const activity = this.#viewerActivity
     const page = await this.#currentPage()
-    const resolved = await this.evaluateIn(page, resolveExpression(target))
-    if (!resolved.found) throw new CdpError(`no element matched ${describeTarget(target)}`)
+    const { result: handle } = await page.send('Runtime.evaluate', {
+      expression: resolveExpression(target), returnByValue: false, userGesture: true,
+    }, 3000)
+    const objectId = handle?.objectId
+    if (!objectId) throw new CdpError(`no element matched ${describeTarget(target)}`)
+    const read = async functionDeclaration => {
+      const { result } = await page.send('Runtime.callFunctionOn', { objectId, functionDeclaration, returnByValue: true }, 2000)
+      return result?.value
+    }
+    const stillCurrent = () => {
+      if (activity !== this.#viewerActivity || this.#pages.get(this.#active) !== page) {
+        throw new CdpError('页面或用户操作已变化，点击已取消，请重新查看页面')
+      }
+    }
     const button = options.button === 'right' ? 'right' : 'left'
+    try {
+      if (handle.subtype === 'error') throw new CdpError('无法定位点击目标')
+      const resolved = await read('function () { return this.info }')
+      if (!Number.isFinite(resolved?.x) || !Number.isFinite(resolved?.y)) throw new CdpError('无法定位点击目标')
+      const result = await this.#pressTarget(page, button, resolved, stillCurrent, read)
+      return { clicked: resolved.name || resolved.text || resolved.tag, target: describeTarget(target), page: await this.summary(result, 600) }
+    } finally {
+      page.send('Runtime.releaseObject', { objectId }, 1500).catch(() => {})
+    }
+  }
+
+  async #pressTarget(page, button, resolved, stillCurrent, read) {
     const point = { x: resolved.x, y: resolved.y }
-    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
-    const result = await this.#gesture(page, button === 'left', async () => {
+    const size = page.viewport ?? this.#config
+    // 没有历史位置时从视口里一个常见区域出发，而不是直接把指针瞬移到元素上。
+    const start = page.pointer ?? {
+      x: size.viewportWidth * (0.35 + Math.random() * 0.3),
+      y: size.viewportHeight * (0.25 + Math.random() * 0.35),
+    }
+    for (const step of pointerPath(start, point, { width: size.viewportWidth, height: size.viewportHeight })) {
+      if (step.delay > 0) await sleep(step.delay)
+      stillCurrent()
+      await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: step.x, y: step.y })
+      page.pointer = { x: step.x, y: step.y }
+    }
+    const dwell = clickDwell()
+    await sleep(dwell.beforePress)
+    // Reserve only the final check and press/release pair. A viewer can
+    // interrupt the approach, but cannot start a drag between these events.
+    return this.#gesture(page, button === 'left', () => this.#queueInput(async () => {
+      stillCurrent()
+      if (await read('function () { return this.check() }') !== true) {
+        throw new CdpError('点击目标已变化、被遮挡或不可用，请重新查看页面')
+      }
+      stillCurrent()
       const event = { ...point, button, clickCount: 1 }
-      await page.send('Input.dispatchMouseEvent', { ...event, type: 'mousePressed', buttons: button === 'left' ? 1 : 2 })
-      await page.send('Input.dispatchMouseEvent', { ...event, type: 'mouseReleased', buttons: 0 })
-    })
-    return { clicked: resolved.name || resolved.text || resolved.tag, target: describeTarget(target), page: await this.summary(result, 600) }
+      try {
+        await page.send('Input.dispatchMouseEvent', { ...event, type: 'mousePressed', buttons: button === 'left' ? 1 : 2 })
+        page.pointer = point
+        await sleep(dwell.hold)
+      } finally {
+        await page.send('Input.dispatchMouseEvent', { ...event, type: 'mouseReleased', buttons: 0 })
+      }
+    }))
   }
 
   /** Focus a field, clear it, and insert text through the protocol. */
@@ -1562,7 +1722,11 @@ export class BrowserManager {
     const x = Math.round(size.viewportWidth / 2)
     const y = Math.round(size.viewportHeight / 2)
     await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
-    await page.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY: delta })
+    page.pointer = { x, y }
+    for (const step of wheelSteps(0, delta)) {
+      if (step.delay > 0) await sleep(step.delay)
+      await page.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: step.deltaX, deltaY: step.deltaY })
+    }
     await sleep(this.#config.settleMs)
     return this.evaluateIn(page, scrollExpression())
   }
@@ -1587,27 +1751,31 @@ export class BrowserManager {
       const size = metrics.cssContentSize ?? metrics.contentSize ?? { width: this.#config.viewportWidth, height: this.#config.viewportHeight }
       clip = { x: 0, y: 0, ...rasterSize(size, scale) }
     }
-    if (scale !== (page.scale ?? 1)) await this.#deviceScale(page, scale)
+    const rescale = scale !== (page.scale ?? 1)
     // Minimized desktop Chrome on Windows suspends compositor frames when no
     // screencast is running; wake it briefly so captureScreenshot completes fast.
     const wake = this.#mode === 'headed' && !this.#manual && !this.#view.watching(page)
-    if (wake) {
-      page.waking = true
-      await page.send('Page.startScreencast', { format: 'png', maxWidth: 4096, maxHeight: 4096 }).catch(() => {})
-    }
     let shot
     try {
+      page.capturing = true
+      if (page.still) await page.still
+      if (rescale) await this.#deviceScale(page, scale)
+      if (wake) {
+        page.waking = true
+        await page.send('Page.startScreencast', { format: 'png', maxWidth: 4096, maxHeight: 4096 }).catch(() => {})
+      }
       shot = await page.send('Page.captureScreenshot', {
         format: 'png',
         captureBeyondViewport: options.fullPage === true || cropped,
         ...(clip ? { clip } : {}),
       })
     } finally {
-      if (wake) {
+      if (page.waking) {
         page.waking = false
         await page.send('Page.stopScreencast').catch(() => {})
       }
-      if (scale !== (page.scale ?? 1)) await this.#deviceScale(page, page.scale ?? 1).catch(() => undefined)
+      if (rescale) await this.#deviceScale(page, page.scale ?? 1).catch(() => undefined)
+      page.capturing = false
     }
     const buffer = Buffer.from(shot.data, 'base64')
     const directory = this.#screenshots()
@@ -1788,6 +1956,7 @@ export class BrowserManager {
       headed: this.displayMode === 'headed', blockWebRtcApi: this.#config.blockWebRtcApi === true,
       resized: !!page.viewport,
       width: size.viewportWidth, height: size.viewportHeight, scale: page.scale,
+      leaveId: this.#leave?.page === page ? this.#leave.id : undefined,
       canBack: page.canBack, canForward: page.canForward }
   }
 
@@ -1809,6 +1978,7 @@ export class BrowserManager {
 
   #activate(id) {
     if (this.#active !== id) {
+      if (this.#leave) this.#finishLeave(false).catch(() => {})
       // Hidden/minimized windows otherwise stop painting and queue input for seconds.
       // Only the sidebar's selected tab should continue receiving focus emulation.
       if (this.#mode === 'headed' && !this.#manual) {
@@ -1820,6 +1990,17 @@ export class BrowserManager {
     this.#active = id
   }
 
+  async #finishLeave(accept) {
+    const pending = this.#leave
+    if (!pending) return
+    this.#leave = undefined
+    clearTimeout(pending.timer)
+    this.#view.touch()
+    if (accept === undefined) return
+    if (!accept) pending.page.cancelledLeave = pending.id
+    await pending.page.send('Page.handleJavaScriptDialog', { accept }, 3000)
+  }
+
   /**
    * Run one viewer command.
    *
@@ -1829,23 +2010,47 @@ export class BrowserManager {
    * @param action - command from the tab.
    * @returns the command's result.
    */
-  async control(action) {
-    if (action.type === 'resume') return this.run(() => this.#resume(action.version), undefined, true)
-    if (INPUT_TYPES.has(action.type)) return this.#input(action)
-    return this.run(() => this.#command(action))
+  async control(action, signal) {
+    if (action.type !== 'cursor') this.#viewerActivity++
+    // The navigation may already be waiting in the tool queue for this answer.
+    if (action.type === 'leave') {
+      if (!this.#leave || this.#leave.id !== action.id || this.#leave.page !== this.#activePage()) {
+        throw appError('Dialog closed', 'browser-stale', null, 409)
+      }
+      return this.#finishLeave(action.accept === true)
+    }
+    if (INPUT_TYPES.has(action.type)) return this.#input(action, signal)
+    const deadline = Date.now() + (action.type === 'start' ? 40000 : 20000)
+    return this.run(() => {
+      // Dropping an abandoned sidebar command must never close the agent's
+      // shared CDP connection. Check at dispatch, outside run's abort hook.
+      signal?.throwIfAborted()
+      if (Date.now() >= deadline) throw new CdpError('浏览器操作已过期，请重试')
+      if (action.type === 'resume') return this.#resume(action.version)
+      return this.#command(action)
+    })
+  }
+
+  /** The page a toolbar navigation command acts on (independent of frame version). */
+  #activePage() {
+    const page = this.#pages.get(this.#active)
+    if (this.#manual || !this.running || !page) {
+      throw appError('Page changed. Check the current tab and try again.', 'browser-stale', null, 409)
+    }
+    return page
   }
 
   /** The page a viewer command may act on, or a stale-view failure. */
   #viewedPage(version) {
-    const page = this.#pages.get(this.#active)
-    if (this.#manual || !this.running || !page || version !== this.#view.version) {
+    const page = this.#activePage()
+    if (version !== this.#view.version) {
       throw appError('Page changed. Check the current tab and try again.', 'browser-stale', null, 409)
     }
     return page
   }
 
   /** Dispatch one input action in the input lane. */
-  async #input(action) {
+  async #input(action, signal) {
     // Do not run the hover cursor JS hit-test inside the input lane: otherwise
     // moving the mouse stalls clicks, typing, drags and resizes behind evaluate.
     if (action.type === 'hover') {
@@ -1857,7 +2062,7 @@ export class BrowserManager {
         if (page.legacySurface) this.#view.touch()
         await pointer(page, action, view)
         return { page, view }
-      }, true)
+      }, { stream: true, signal })
       if (seq !== this.#hoverSeq || this.#manual || this.#pages.get(this.#active) !== dispatched.page) {
         return { cursor: null }
       }
@@ -1898,7 +2103,7 @@ export class BrowserManager {
               ? el.value.slice(el.selectionStart, el.selectionEnd)
               : String(window.getSelection() ?? '')
             return text.slice(0, 65536)
-          })()`)
+          })()`, 3000)
           this.#viewedPage(version)
           const text = typeof selected === 'string' ? selected.slice(0, 65536) : ''
           if (isCut && text) {
@@ -1924,7 +2129,10 @@ export class BrowserManager {
         }
         default: throw new Error('Unknown browser action')
       }
-    }, !edgePress(action) && ['hover', 'move', 'down', 'up', 'wheel', 'key'].includes(action.type))
+    }, {
+      stream: !edgePress(action) && ['move', 'down', 'up', 'wheel', 'key'].includes(action.type),
+      signal, release: action.type === 'up' || (action.type === 'key' && action.phase === 'up'),
+    })
   }
 
   /**
@@ -1970,12 +2178,19 @@ export class BrowserManager {
       this.#notifyState()
       return
     }
+    // The frame can refresh while a command waits. Its target cannot change.
+    const pageNav = action.type === 'open' || action.type === 'back' || action.type === 'forward' || action.type === 'reload'
     const version = this.#view.current(action.version)
-    const page = action.type === 'start' && !this.#active ? null : this.#viewedPage(version)
+    const page = action.type === 'start' && !this.#active
+      ? null
+      : (pageNav && action.expectedTargetId ? this.#activePage() : this.#viewedPage(version))
+    if (pageNav && action.expectedTargetId !== undefined && action.expectedTargetId !== page.targetId) {
+      throw appError('Tab changed', 'browser-stale', null, 409)
+    }
     if (action.type === 'open' || action.type === 'start') {
       if (typeof action.url !== 'string' || action.url.length > 8192) throw new Error('Invalid URL')
       const url = action.url.trim()
-      await this.open(/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(url) ? 'http://' + url : url, { interactive: true })
+      await this.open(/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(url) ? 'http://' + url : url, { interactive: true, page })
       return
     }
     if (action.type === 'select' || action.type === 'close') {
@@ -1985,45 +2200,58 @@ export class BrowserManager {
       this.#notifyState()
       return
     }
-    const { targetInfo } = await this.#client.send('Target.getTargetInfo', { targetId: page.targetId })
-    this.#viewedPage(version)
+    const { targetInfo } = await this.#client.send('Target.getTargetInfo', { targetId: page.targetId }, undefined, 5000)
+    if (pageNav) {
+      if (this.#activePage() !== page) throw appError('Page changed. Check the current tab and try again.', 'browser-stale', null, 409)
+    } else {
+      this.#viewedPage(version)
+    }
     const refused = blockedNavigationReason(targetInfo.url, this.#config)
     if (refused) throw new CdpError(refused)
     switch (action.type) {
       case 'back':
       case 'forward': {
-        const { entries, currentIndex } = await page.send('Page.getNavigationHistory')
+        const { entries, currentIndex } = await page.send('Page.getNavigationHistory', {}, 5000)
+        if (this.#activePage() !== page) throw appError('Tab changed', 'browser-stale', null, 409)
         const entry = entries[currentIndex + (action.type === 'back' ? -1 : 1)]
         if (!entry) return
         const reason = blockedNavigationReason(entry.url, this.#config)
         if (reason) throw new CdpError(reason)
-        return page.send('Page.navigateToHistoryEntry', { entryId: entry.id })
+        return page.send('Page.navigateToHistoryEntry', { entryId: entry.id }, 15000)
       }
       case 'window': return this.#queueInput(() => this.#handoff(this.#viewedPage(version)))
-      case 'reload': return page.send('Page.reload')
+      case 'reload': return page.send('Page.reload', {}, 15000)
       case 'resize': {
         const { width, height, dpr, zoom } = action
         if (!action.desktop && !(Number.isInteger(width) && width >= 200 && width <= 2560 &&
           Number.isInteger(height) && height >= 120 && height <= 2400)) throw new Error('Invalid viewport size')
         const size = action.desktop ? this.#config : { viewportWidth: width, viewportHeight: height }
-        const pixels = Math.min(4096 / size.viewportWidth, 4096 / size.viewportHeight,
-          Math.sqrt(8388608 / (size.viewportWidth * size.viewportHeight)))
-        const scale = viewerScale({ dpr, zoom }, Math.min(this.#config.viewScale ?? 3, pixels))
+        const pixels = frameScale(size.viewportWidth, size.viewportHeight)
+        const requested = viewerScale({ dpr, zoom }, Math.min(this.#config.viewScale ?? 3, pixels))
+        // Keep CDP deviceScaleFactor equal to the host's native scale on server/headless
+        // displays: any mismatch (higher OR lower) rescales cross-origin iframe viewports
+        // to (frame * nativeScale / dsf), shifting or clipping embedded controls and clicks.
+        const scale = this.#mode !== 'headed' && Number.isFinite(page.nativeScale) && page.nativeScale >= 0.5
+          ? page.nativeScale
+          : requested
         this.#scrollbarCSS = scrollbarStyle(action.dark === true, zoom)
         if (page.scale === scale && !!page.viewport === !action.desktop &&
           (action.desktop || (page.viewport.viewportWidth === width && page.viewport.viewportHeight === height))) {
-          return styleScrollbars(page, this.#scrollbarCSS)
+          // Do not stall the shared command queue on CSS/DOM inspector calls.
+          void styleScrollbars(page, this.#scrollbarCSS)
+          return
         }
         return this.#queueInput(async () => {
           this.#viewedPage(version)
           page.resizing = true
           try {
-            await Promise.all([this.#deviceScale(page, scale, size), styleScrollbars(page, this.#scrollbarCSS)])
+            await this.#deviceScale(page, scale, size)
             page.viewport = action.desktop ? undefined : size
             page.scale = scale
             this.#lastViewSize = { size, scale, desktop: !!action.desktop }
             this.#view.invalidate()
           } finally { page.resizing = false }
+          void styleScrollbars(page, this.#scrollbarCSS)
         })
       }
       default: throw new Error('Unknown browser action')
@@ -2111,6 +2339,7 @@ export class BrowserManager {
   }
 
   async #finish() {
+    if (this.#leave) await this.#finishLeave(false).catch(() => {})
     // Calls accepted before dispose still drain; calls after it are rejected
     // by run(). Without this wait a late call can relaunch Chromium after the
     // component was unmounted.
@@ -2125,7 +2354,7 @@ export class BrowserManager {
     const wantsGraceful = Boolean(process && (process.adopted || this.#mode === 'virtual' || this.persistentProfile))
     this.#client = undefined
     this.#process = undefined
-    this.#sessions = this.#versionInfo = this.#manual = this.#mode = undefined
+    this.#sessions = this.#versionInfo = this.#manual = this.#mode = this.#launchScale = undefined
     this.#tabUrls.clear()
     this.#tabOrder = []
     this.#closingTargets.clear()
@@ -2161,8 +2390,19 @@ export class BrowserManager {
     this.#clearTemporaryDirectories()
   }
 
+  #discardCookieSnapshot(userDataDir) {
+    try {
+      rmSync(path.join(userDataDir, SESSION_COOKIES_FILE), { force: true })
+      return true
+    } catch {
+      console.warn('[yukari-browser] could not invalidate saved session cookies')
+      return false
+    }
+  }
+
   /** Persist session-only cookies (no expiry) so logins survive upgrades and restarts. */
   async #saveSessionCookies(client, userDataDir) {
+    this.#discardCookieSnapshot(userDataDir)
     let timer
     try {
       let timedOut = false
@@ -2179,10 +2419,7 @@ export class BrowserManager {
         .map(sessionCookieParam)
         .filter(Boolean)
       const target = path.join(userDataDir, SESSION_COOKIES_FILE)
-      if (!cookies.length) {
-        rmSync(target, { force: true })
-        return
-      }
+      if (!cookies.length) return
       mkdirSync(userDataDir, { recursive: true, mode: 0o700 })
       const temp = `${target}.${process.pid}.${randomUUID()}.tmp`
       try {
@@ -2192,7 +2429,7 @@ export class BrowserManager {
         try { rmSync(temp, { force: true }) } catch { /* already renamed or absent */ }
       }
     } catch (error) {
-      // Keep any previous snapshot intact on transient errors and never block shutdown.
+      // Do not resurrect a previous session after a transient failure.
       console.warn(`[yukari-browser] failed to save session cookies: ${error?.message ?? error}`)
     }
     finally { clearTimeout(timer) }
@@ -2203,24 +2440,35 @@ export class BrowserManager {
     const target = path.join(userDataDir, SESSION_COOKIES_FILE)
     let raw
     try { raw = readFileSync(target, 'utf8') } catch { return }
+    // Consume the handoff before replay, even when the next browser crashes
+    // or a logout is followed by a failed Storage.getCookies on shutdown.
+    if (!this.#discardCookieSnapshot(userDataDir)) return
     let parsed
-    try { parsed = JSON.parse(raw) } catch { rmSync(target, { force: true }); return }
+    try { parsed = JSON.parse(raw) } catch { return }
     const savedAt = parsed?.savedAt
     const now = Date.now()
-    if (!Number.isFinite(savedAt) || now - savedAt > SESSION_COOKIES_MAX_AGE_MS || savedAt > now + 60_000) {
-      rmSync(target, { force: true })
-      return
-    }
+    if (parsed?.version !== 1 || !Number.isFinite(savedAt) || now - savedAt > SESSION_COOKIES_MAX_AGE_MS || savedAt > now + 60_000) return
     if (!Array.isArray(parsed?.cookies) || !parsed.cookies.length) return
     const cookies = parsed.cookies.map(sessionCookieParam).filter(Boolean)
     if (!cookies.length) return
-    try {
-      await client.send('Storage.setCookies', { cookies }, undefined, 5000)
-    } catch {
-      // One rejected cookie (e.g. strict host/partition rule) must not drop the rest.
-      for (const cookie of cookies) {
-        await client.send('Storage.setCookies', { cookies: [cookie] }, undefined, 2000).catch(() => {})
+    // Split rejected batches under one total deadline. A single invalid
+    // cookie must not turn startup into N sequential two-second waits.
+    const queue = [cookies]
+    const until = Date.now() + 5000
+    let restored = 0
+    for (let index = 0; index < queue.length && index < 32; index++) {
+      const remaining = until - Date.now()
+      if (remaining <= 0 || !client.open) break
+      const batch = queue[index]
+      try {
+        await client.send('Storage.setCookies', { cookies: batch }, undefined, remaining)
+        restored += batch.length
+      } catch {
+        if (batch.length <= 1) continue
+        const mid = batch.length >> 1
+        queue.push(batch.slice(0, mid), batch.slice(mid))
       }
     }
+    if (restored < cookies.length) console.warn('[yukari-browser] some session cookies could not be restored')
   }
 }

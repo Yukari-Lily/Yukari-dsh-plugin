@@ -52,6 +52,11 @@
 .yk-castEmpty button:hover:not(:disabled) { background:color-mix(in srgb,var(--accent) 14%,transparent); color:var(--accent); }
 .yk-cast [role=alert] { position:absolute; z-index:3; top:8px; inset-inline:8px; display:flex; align-items:center; justify-content:space-between; gap:6px; padding:6px 8px 6px 12px; border:.5px solid var(--line); border-radius:10px; box-shadow:0 3px 14px #0001; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-state-error,#db4949); }
 .yk-cast [role=alert] span { overflow-wrap:anywhere; max-height:40cqh; overflow:auto; }
+.yk-castLeave { position:absolute; inset:0; z-index:10; display:grid; place-items:center; background:#0003; padding:12px; overflow:auto; }
+.yk-castLeave > div { max-width:300px; padding:14px; text-align:end; background:var(--dsw-alias-bg-base); border:.5px solid var(--line); border-radius:12px; box-shadow:0 6px 24px #0002; }
+.yk-castLeave p { margin:0 0 12px; text-align:start; line-height:1.6; }
+.yk-castLeave button { padding:0 10px; }
+.yk-castLeave button:first-of-type { color:var(--accent); background:var(--hover); margin-inline-end:4px; }
 .yk-castBar[aria-busy=true]::after { content:''; position:absolute; bottom:0; left:0; height:2px; background:var(--dsw-alias-state-business-primary); width:100%; transform-origin:left; animation:yk-castLoad 7s ease-out forwards; }
 @keyframes yk-castLoad { from { transform:scaleX(.06); } to { transform:scaleX(.92); } }
 @container (min-width:580px) {

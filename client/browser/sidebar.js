@@ -114,7 +114,7 @@ function AgentBrowser({ t, useTabInfo }) {
   const active = view?.tabs?.find(tab => tab.id === view.active)
   const manual = view?.manual === true
   const hasView = !!active && !view?.refused && !manual
-  const version = view?.refused || manual || view?.painted === false ? undefined : view?.version
+  const version = view?.refused || manual || view?.leaveId || view?.painted === false ? undefined : view?.version
   const tabId = active?.id
   const url = active?.url === 'about:blank' ? '' : active?.url || ''
 
@@ -167,13 +167,16 @@ function AgentBrowser({ t, useTabInfo }) {
       if (type === 'wheel') {
         for (const key of ['deltaX', 'deltaY']) args[key] = Math.max(-10000, Math.min(10000, args[key]))
       }
-      const reply = await connection.send({ type, version: view?.version, ...args })
+      const reply = await connection.send({ type, version: view?.version, ...args,
+        ...(navigating && { expectedTargetId: tabId }),
+      })
       if (channel.current !== connection) return
       if ((type === 'copy' || type === 'cut') && reply.selection) await copy(reply.selection)
       if (blocking || navigating || tabAction) { setDraft(null); setError('') }
       return reply
     } catch (e) {
-      if (channel.current !== connection || type === 'hover' || e.status === 409 || e.name === 'AbortError') return
+      const ignoreStale = ['hover', 'move', 'down', 'up', 'click', 'wheel', 'key', 'text', 'copy', 'cut', 'selectAll', 'undo', 'redo', 'cursor', 'resize', 'leave'].includes(type)
+      if (channel.current !== connection || type === 'hover' || (e.status === 409 && ignoreStale) || e.name === 'AbortError') return
       setError(messageOf(e))
     } finally {
       if (type === 'close' && args.id) closing.current.delete(args.id)
@@ -195,7 +198,9 @@ function AgentBrowser({ t, useTabInfo }) {
     const url = pendingAddress.current
     pendingAddress.current = null
     if (manual) { setBusy(false); return }
-    send(active ? 'open' : 'start', { url })
+    // Only `start` owns `busy`; clear it before handing off to `open`.
+    if (active) { setBusy(false); void send('open', { url }) }
+    else void send('start', { url })
   }, [view])
   React.useEffect(() => {
     setDraft(null)
@@ -237,7 +242,10 @@ function AgentBrowser({ t, useTabInfo }) {
   }
 
   return h('section', { className: 'yk-cast', 'aria-label': t('bAgent'), onKeyDown: e => {
-    if (e.key === 'Escape' && menu) {
+    if (e.key === 'Escape' && view?.leaveId) {
+      e.stopPropagation()
+      send('leave', { id: view.leaveId, accept: false })
+    } else if (e.key === 'Escape' && menu) {
       e.stopPropagation()
       setMenu(false)
       more.current?.querySelector('button')?.focus()
@@ -284,7 +292,7 @@ function AgentBrowser({ t, useTabInfo }) {
             button('bLarger', 'plus', () => zoomBy(1), zoom === CAST_ZOOM.at(-1))),
           menuItem(desktop ? 'bFit' : 'bActual', desktop ? 'fit' : 'desktop', () => { setZoom(100); setDesktop(!desktop) }),
           url && menuItem('bCopyLink', 'link', () => copy(url)),
-          active && menuItem('bCloseTab', 'close', () => send('close')),
+          active && menuItem('bCloseTab', 'close', () => send('close', { id: active.id })),
           active && h('div', { className: 'yk-castInfo' },
             h('span', null, browserModeLabel(t, view)), h('span', null, t(view.blockWebRtcApi === false ? 'bRtcUdpOnly' : 'bRtcOff')))))),
 
@@ -302,6 +310,11 @@ function AgentBrowser({ t, useTabInfo }) {
         h('button', { type: 'button', disabled: busy, onClick: () => send(manual ? 'resume' : 'start') },
           castIcon(manual ? 'resume' : 'forward'), t(busy ? 'loading' : manual ? 'bResume' : 'bStart'))),
       !offline && view === undefined && h('div', { className: 'yk-castWaiting', role: 'status' }, h(Spinner, { size: 17 }), t('loading'))),
+    view?.leaveId && !offline && h('div', { className: 'yk-castLeave', role: 'alertdialog', 'aria-label': t('bLeaveHint') },
+      h('div', null,
+        h('p', null, t('bLeaveHint')),
+        h('button', { type: 'button', autoFocus: true, onClick: () => send('leave', { id: view.leaveId, accept: false }) }, t('bStay')),
+        h('button', { type: 'button', onClick: () => send('leave', { id: view.leaveId, accept: true }) }, t('bLeave')))),
   )
 }
 

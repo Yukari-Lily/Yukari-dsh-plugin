@@ -237,6 +237,12 @@ export class CdpClient {
   }
 }
 
+/** Match the display to explicit fractional as well as integer scale factors. */
+export function virtualScreen(scale) {
+  const ratio = Number.isFinite(scale) && scale >= 0.5 && scale <= 5 ? scale : 1
+  return `${Math.round(1920 * ratio)}x${Math.round(1080 * ratio)}x24`
+}
+
 /**
  * Start a Chromium process with the DevTools protocol enabled.
  *
@@ -245,12 +251,12 @@ export class CdpClient {
  */
 export async function launchChromium(options) {
   const { spawn } = await import('node:child_process')
-  const { executablePath, args = [], env = {}, timeoutMs = 30000, readEndpoint, virtual = false } = options
+  const { executablePath, args = [], env = {}, timeoutMs = 30000, readEndpoint, virtual = false, virtualScale = 1 } = options
   // Debian's launcher creates a private X authority cookie and disables TCP.
   // Launch it only for this Chrome process, never for the entire DSH host.
   const command = virtual ? '/usr/bin/xvfb-run' : executablePath
   const argv = virtual
-    ? ['--auto-servernum', '--server-args=-screen 0 1920x1080x24', executablePath, ...args]
+    ? ['--auto-servernum', `--server-args=-screen 0 ${virtualScreen(virtualScale)}`, executablePath, ...args]
     : args
   const previous = readEndpoint?.()
   let child
@@ -295,7 +301,9 @@ export async function launchChromium(options) {
   const started = Date.now()
   while (endpoint === '' && startError === null && Date.now() - started < timeoutMs) {
     if (exited) {
-      throw new CdpError(`browser exited before it became ready (code ${exited.code ?? 'null'}, signal ${exited.signal ?? 'none'}): ${summarize(log)}`)
+      const unavailable = /No usable sandbox|Failed to move to new namespace|SUID sandbox helper binary was found, but is not configured correctly/u.test(log)
+      throw new CdpError(`browser exited before it became ready (code ${exited.code ?? 'null'}, signal ${exited.signal ?? 'none'}): ${summarize(log)}`,
+        unavailable ? 'sandbox-unavailable' : undefined)
     }
     // Packaged Chrome can suppress stderr. Accept only a newly published endpoint
     // from our own profile, never a stale port from an earlier launch.

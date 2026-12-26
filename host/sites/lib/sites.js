@@ -172,6 +172,9 @@ function savedSitePath(saved) {
 }
 
 export class SiteStore {
+  /** Invalidate mounted album indexes immediately on publish or withdrawal. */
+  generation = 0
+
   /**
    * @param config - root, stateRoot, path, maxMb, keep, legacyRoots.
    */
@@ -547,6 +550,7 @@ export class SiteStore {
         if (retired !== null) await rename(retired, target).catch(() => {})
         throw error
       }
+      this.generation++
       if (retired !== null) await this.rotate(resolvedSlug)
       return record
     } finally {
@@ -572,6 +576,7 @@ export class SiteStore {
     }
     if (info === null || !info.isDirectory()) return { slug: resolved, deleted: false }
     await rename(target, await uniquePath(this.trashDir, `${resolved}@${stamp()}`))
+    this.generation++
     await rm(path.join(this.sitesDir, `${resolved}.json`), { force: true })
     // Publish rotates the trash; without the same call here, publishing and
     // deleting the same site over and over grows full copies forever.

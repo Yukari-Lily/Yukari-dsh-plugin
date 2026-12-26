@@ -1,6 +1,32 @@
 import { randomUUID } from 'node:crypto'
 import { appError } from '../../shared/http.js'
 
+const FRAME_EDGE = 4096
+const FRAME_PIXELS = 8 * 1024 * 1024
+
+export function frameScale(width, height) {
+  return Math.min(FRAME_EDGE / width, FRAME_EDGE / height, Math.sqrt(FRAME_PIXELS / (width * height)))
+}
+
+// Limit the encoded frame, not a server browser's device scale. Changing
+// the latter moves cross-origin frames relative to the top-level document.
+export function castSurface(width, height, factor, nativeScale) {
+  const w = Math.round(width * factor)
+  const h = Math.round(height * factor)
+  if (!(w > 0 && h > 0)) return
+  const tolerance = nativeScale === 1 ? 0 : Math.ceil(nativeScale / 2)
+  const budget = frameScale(w, h)
+  if (budget >= 1) return { width: w, height: h, tolerance }
+  const maxWidth = Math.max(1, Math.floor(w * budget))
+  const maxHeight = Math.max(1, Math.floor(h * budget))
+  // Chrome fits into both integer limits while preserving the aspect ratio.
+  const scale = Math.min(maxWidth / w, maxHeight / h)
+  return {
+    width: Math.round(w * scale), height: Math.round(h * scale),
+    tolerance: Math.max(1, tolerance), maxWidth, maxHeight, clip: { width, height, scale },
+  }
+}
+
 // Only inspect the header, not a multi-megabyte image on every resize check.
 // Chromium encodes JPEG dimensions in the first start-of-frame segment.
 function matchesSurface(data, jpeg, { width, height, tolerance = 0 }) {
@@ -42,20 +68,21 @@ export function styleScrollbars(page, css) {
   const task = page.scrollbarTask = { css }
   page.scrollbarCSS = undefined
   const install = async () => {
+    const send = (method, params, timeoutMs = 5000) => page.send(method, params, timeoutMs)
     if (task !== page.scrollbarTask) return
-    const frameId = page.frameId ?? (await page.send('Page.getFrameTree')).frameTree?.frame?.id
+    const frameId = page.frameId ?? (await send('Page.getFrameTree')).frameTree?.frame?.id
     if (!frameId || task !== page.scrollbarTask) return
-    await page.send('DOM.enable')
+    await send('DOM.enable')
     try {
-      await page.send('CSS.enable')
+      await send('CSS.enable')
       if (task !== page.scrollbarTask) return
-      const { styleSheetId } = await page.send('CSS.createStyleSheet', { frameId })
+      const { styleSheetId } = await send('CSS.createStyleSheet', { frameId })
       if (task !== page.scrollbarTask) return
-      await page.send('CSS.setStyleSheetText', { styleSheetId, text: css })
+      await send('CSS.setStyleSheetText', { styleSheetId, text: css })
       if (task === page.scrollbarTask) page.scrollbarCSS = css
     } finally {
-      await page.send('CSS.disable').catch(() => {})
-      await page.send('DOM.disable').catch(() => {})
+      await send('CSS.disable', undefined, 2000).catch(() => {})
+      await send('DOM.disable', undefined, 2000).catch(() => {})
     }
   }
   // Serialize inspector sessions. Navigation invalidates the task even when the frame id is reused.
@@ -116,6 +143,13 @@ export class BrowserView {
     if (this.#page) {
       this.#beforeResize.add(this.#version)
       if (this.#beforeResize.size > 8) this.#beforeResize.delete(this.#beforeResize.values().next().value)
+      const { maxWidth, maxHeight } = this.#page.surface ?? {}
+      if (!this.#page.legacySurface && (this.#fallback || this.#stream?.maxWidth !== maxWidth || this.#stream?.maxHeight !== maxHeight)) {
+        clearTimeout(this.#idle)
+        this.#idle = undefined
+        this.#fallback = false
+        void this.#start(this.#page, false)
+      }
     } else this.#beforeResize.clear()
     this.#stillAt = Date.now() + 180
     this.#mismatches = 0
@@ -141,7 +175,7 @@ export class BrowserView {
     if (action.type === 'down') {
       this.#thumb = undefined
       if (edgePress(action) && page.surfaceScale !== 1 && page.scrollbarCSS && (!action.button || action.button === 'left')) {
-        const layout = await page.send('Page.getLayoutMetrics').catch(() => null)
+        const layout = await page.send('Page.getLayoutMetrics', {}, 1500).catch(() => null)
         if (!this.accepts(page, action.version)) throw appError('Page changed', 'browser-stale', null, 409)
         this.#thumb = layout && rootThumb(layout, pointOf(action, view))
         if (this.#thumb) return
@@ -157,7 +191,7 @@ export class BrowserView {
       const axis = thumb.axis === 'y' ? 'top' : 'left'
       return page.send('Runtime.evaluate', {
         expression: `window.scrollTo({ ${axis}: ${target}, behavior: "instant" })`,
-      })
+      }, 2000)
     }
     return pointer(page, action, view)
   }
@@ -184,12 +218,15 @@ export class BrowserView {
     // Stop and start in order without waiting a network round trip. Chrome
     // emits a fresh still on start even when the page has stopped painting.
     if (this.#stream) page.send('Page.stopScreencast').catch(() => {})
-    const stream = this.#stream = { jpeg }
+    const { maxWidth, maxHeight } = page.surface ?? {}
+    const stream = this.#stream = { jpeg, maxWidth, maxHeight }
     this.#lastChange = 0
     this.#changes = 0
     try {
       const format = jpeg ? { format: 'jpeg', quality: 82 } : { format: 'png' }
-      await page.send('Page.startScreencast', { ...format, maxWidth: 4096, maxHeight: 4096 })
+      await page.send('Page.startScreencast', {
+        ...format, maxWidth: maxWidth ?? FRAME_EDGE, maxHeight: maxHeight ?? FRAME_EDGE,
+      }, 8000)
     } catch {
       if (stream !== this.#stream) return
       if (jpeg) {
@@ -199,6 +236,7 @@ export class BrowserView {
         return this.#start(page, false)
       }
       this.#fallback = true
+      this.#stream = undefined
       this.touch()
     }
   }
@@ -212,7 +250,7 @@ export class BrowserView {
       this.touch()
     } else if (method === 'Page.screencastFrame') {
       page.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {})
-      if (this.#fallback || page.resizing) return
+      if (this.#fallback || page.resizing || page.capturing) return
       // An already-encoded frame may arrive after a resize or a tool screenshot.
       const jpeg = params.data.startsWith('/9j/')
       if (jpeg !== this.#stream?.jpeg) return
@@ -256,19 +294,33 @@ export class BrowserView {
 
   async #capture() {
     const page = this.#page
-    if (!page || page.resizing) return
+    if (!page || page.resizing || page.capturing) return
     if (page.still) return page.still
     const version = this.version
     const frame = this.#frame
     // Chrome temporarily changes device metrics to capture a still. Share
     // one transaction with other viewers and let the next resize await it.
-    page.still = page.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true })
+    page.still = this.#still(page, version)
       .then(({ data }) => {
         if (this.version === version && this.#frame === frame) this.#publish(data)
       })
       .catch(() => { /* navigation can interrupt a still */ })
       .finally(() => { page.still = undefined })
     return page.still
+  }
+
+  async #still(page, version) {
+    const options = { format: 'png', optimizeForSpeed: true }
+    if (page.surface?.clip) {
+      // A clip is document-relative. Using (0,0) after a scroll can return
+      // a blank image or the top of the page under the current coordinates.
+      const metrics = await page.send('Page.getLayoutMetrics', {}, 1500)
+      if (this.version !== version || page.resizing) return {}
+      const { pageX, pageY } = metrics.cssVisualViewport ?? metrics.cssLayoutViewport
+      options.captureBeyondViewport = false
+      options.clip = { ...page.surface.clip, x: pageX, y: pageY }
+    }
+    return page.send('Page.captureScreenshot', options, 10000)
   }
 
   async watch(page) {
@@ -383,20 +435,37 @@ function rootThumb({ cssLayoutViewport: box, cssContentSize: size }, at) {
  * @param view - CSS viewport size.
  */
 export async function pointer(page, action, view = { viewportWidth: 1280, viewportHeight: 900 }) {
-  const send = (type, params) => page.send('Input.dispatchMouseEvent', { type, ...params })
+  // 客户端把事件发生到发送之间的等待作为 age 带来；用它折算成 CDP 的
+  // TimeSinceEpoch，页面看到的 event.timeStamp 才能保留人类移动的节奏，
+  // 而不是所有采样挤在宿主收到消息的那一刻。
+  const age = Number(action.age)
+  const timestamp = Number.isFinite(age) && age >= 0 && age <= 10000
+    ? (Date.now() - age) / 1000
+    : undefined
+  const send = (type, params) => page.send('Input.dispatchMouseEvent', {
+    type, ...params, ...(timestamp === undefined ? {} : { timestamp }),
+  }, 3000)
   const at = pointOf(action, view)
   const mask = modifiers(action)
   const button = action.button === 'right' ? 'right' : action.button === 'middle' ? 'middle' : 'left'
   const held = action.buttons === undefined ? (button === 'left' ? 1 : button === 'right' ? 2 : 4) : action.buttons
-  if (action.type === 'hover') return send('mouseMoved', { ...at, modifiers: mask })
-  if (action.type === 'move') return send('mouseMoved', { ...at, button: held ? button : 'none', buttons: held, modifiers: mask })
+  if (action.type === 'hover') {
+    page.pointer = at
+    return send('mouseMoved', { ...at, modifiers: mask })
+  }
+  if (action.type === 'move') {
+    page.pointer = at
+    return send('mouseMoved', { ...at, button: held ? button : 'none', buttons: held, modifiers: mask })
+  }
   if (action.type === 'wheel') {
     const { deltaX, deltaY } = action
     if (![deltaX, deltaY].every(n => Number.isFinite(n) && Math.abs(n) <= 10000)) throw new Error('Invalid wheel delta')
+    page.pointer = at
     return send('mouseWheel', { ...at, deltaX, deltaY, modifiers: mask })
   }
   if (action.type === 'down') {
     const clickCount = Number.isInteger(action.clickCount) && action.clickCount > 0 ? Math.min(3, action.clickCount) : 1
+    page.pointer = at
     // CDP preserves message order. Submit both events without a round trip
     // between positioning the mouse and pressing the button.
     return Promise.all([
@@ -406,16 +475,20 @@ export async function pointer(page, action, view = { viewportWidth: 1280, viewpo
   }
   if (action.type === 'up') {
     const clickCount = Number.isInteger(action.clickCount) && action.clickCount > 0 ? Math.min(3, action.clickCount) : 1
+    page.pointer = at
     return send('mouseReleased', { ...at, button, buttons: 0, clickCount, modifiers: mask })
   }
   const end = action.end ? pointOf(action.end, view) : at
   const click = { button, clickCount: action.double === true ? 2 : 1, modifiers: mask }
+  page.pointer = end
   await send('mouseMoved', at)
-  await send('mousePressed', { ...at, ...click, buttons: 1 })
   try {
+    await send('mousePressed', { ...at, ...click, buttons: held })
     if (action.end) {
+      const deadline = Date.now() + 3000
       for (let i = 1; i <= 8; i++) {
-        await send('mouseMoved', { x: at.x + (end.x - at.x) * i / 8, y: at.y + (end.y - at.y) * i / 8, button, buttons: 1, modifiers: mask })
+        if (Date.now() >= deadline) throw new Error('拖动已超时，请重试')
+        await send('mouseMoved', { x: at.x + (end.x - at.x) * i / 8, y: at.y + (end.y - at.y) * i / 8, button, buttons: held, modifiers: mask })
       }
     }
   } finally {
@@ -444,6 +517,6 @@ export async function cursorAt(page, action, view = { viewportWidth: 1280, viewp
       return /^[-a-z]+$/.test(cursor) ? cursor : ''
     })()`,
     returnByValue: true,
-  }).then(result => result?.result?.value)
+  }, 3000).then(result => result?.result?.value)
   return typeof value === 'string' && value !== '' ? value : null
 }

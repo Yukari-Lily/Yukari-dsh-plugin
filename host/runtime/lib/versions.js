@@ -8,6 +8,8 @@
  * @module @local/dsh-control/lib/versions
  */
 
+import semver from 'semver'
+
 /** Channels the panel offers, most conservative first. */
 export const CHANNELS = ['stable', 'rc', 'beta', 'alpha']
 
@@ -21,55 +23,14 @@ export const CHANNELS = ['stable', 'rc', 'beta', 'alpha']
  * @param value - text from a form field or tool argument.
  */
 export function isVersionText(value) {
-  return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(String(value ?? '').trim())
+  const text = String(value ?? '').trim()
+  return /^\d/.test(text) && semver.valid(text) !== null
 }
 
-/**
- * Split a version into its core numbers and prerelease identifiers.
- * @param {string} version - semver text, build metadata ignored.
- */
-function split(version) {
-  const [core, ...rest] = String(version).trim().split('+')[0].split('-')
-  const numbers = core.split('.').map((part) => Number.parseInt(part, 10))
-  return { numbers, prerelease: rest.length === 0 ? undefined : rest.join('-') }
-}
-
-/**
- * Compare two semver strings.
- * @param {string} a - left version.
- * @param {string} b - right version.
- * @returns {number} negative, zero or positive.
- */
 export function compare(a, b) {
-  const left = split(a)
-  const right = split(b)
-  for (let index = 0; index < 3; index += 1) {
-    const x = Number.isFinite(left.numbers[index]) ? left.numbers[index] : 0
-    const y = Number.isFinite(right.numbers[index]) ? right.numbers[index] : 0
-    if (x !== y) return x - y
-  }
-  if (left.prerelease === undefined || right.prerelease === undefined) {
-    if (left.prerelease === right.prerelease) return 0
-    // A release outranks any prerelease of the same core version.
-    return left.prerelease === undefined ? 1 : -1
-  }
-  const x = left.prerelease.split('.')
-  const y = right.prerelease.split('.')
-  for (let index = 0; index < x.length || index < y.length; index += 1) {
-    if (x[index] === undefined) return -1
-    if (y[index] === undefined) return 1
-    const xNumeric = /^\d+$/.test(x[index])
-    const yNumeric = /^\d+$/.test(y[index])
-    if (xNumeric && yNumeric) {
-      const delta = Number(x[index]) - Number(y[index])
-      if (delta !== 0) return delta
-    } else if (xNumeric !== yNumeric) {
-      return xNumeric ? -1 : 1
-    } else if (x[index] !== y[index]) {
-      return x[index] < y[index] ? -1 : 1
-    }
-  }
-  return 0
+  const left = semver.valid(a)
+  const right = semver.valid(b)
+  return left && right ? semver.compare(left, right) : Number(!!left) - Number(!!right)
 }
 
 /**
@@ -81,9 +42,10 @@ export function compare(a, b) {
  * @param {string} channel - channel name.
  */
 export function matchChannel(version, channel) {
-  const { prerelease } = split(version)
-  if (prerelease === undefined) return true
-  const tag = prerelease.split('.')[0].toLowerCase()
+  if (!isVersionText(version)) return false
+  const prerelease = semver.prerelease(version)
+  if (!prerelease) return true
+  const tag = String(prerelease[0]).toLowerCase()
   switch (String(channel).toLowerCase()) {
     case 'stable':
       return false
@@ -99,61 +61,10 @@ export function matchChannel(version, channel) {
   }
 }
 
-/**
- * 一条比较符是否被 `version` 满足。
- * 只覆盖 npm 上真实见得到的写法：比较符、`^`、`~`、x-range；
- * 解析不出来的写法一律当作满足——这是升级前的安全网，不是许可证解析器。
- * @param {string} version - 待判断版本。
- * @param {string} token - 一个比较符。
- */
-function satisfiesComparator(version, token) {
-  const match = /^(>=|<=|>|<|=|\^|~)?(.+)$/u.exec(token)
-  if (match === null) return true
-  const operator = match[1] ?? '='
-  const raw = match[2].trim()
-  const parts = raw.split('.')
-  if (parts.some((part) => /^[xX*]$/u.test(part))) {
-    // x-range：只比已经写出来的数字段。
-    const known = parts.map((part) => (/^\d+$/u.test(part) ? Number(part) : null)).filter((value) => value !== null)
-    if (known.length === 0) return true
-    const target = split(version).numbers
-    return known.every((value, index) => target[index] === value)
-  }
-  const bound = split(raw)
-  if (bound.numbers.some((value) => !Number.isFinite(value))) return true
-  const floor = `${bound.numbers[0]}.${bound.numbers[1] ?? 0}.${bound.numbers[2] ?? 0}`
-  const point = bound.prerelease === undefined ? floor : `${floor}-${bound.prerelease}`
-  const delta = compare(version, point)
-  switch (operator) {
-    case '>': return delta > 0
-    case '>=': return delta >= 0
-    case '<': return delta < 0
-    case '<=': return delta <= 0
-    case '^': {
-      const [major, minor] = bound.numbers
-      const ceiling = major > 0 ? `${major + 1}.0.0` : minor > 0 ? `0.${minor + 1}.0` : `0.0.${(bound.numbers[2] ?? 0) + 1}`
-      return delta >= 0 && compare(version, ceiling) < 0
-    }
-    case '~': {
-      const [major, minor] = bound.numbers
-      return delta >= 0 && compare(version, `${major}.${(minor ?? 0) + 1}.0`) < 0
-    }
-    default: return delta === 0
-  }
-}
-
-/**
- * Whether a version satisfies a semver range such as `>=24.9.0` or `^20 || ^22`.
- * @param {string} version - candidate runtime version.
- * @param {string} range - declared range.
- */
+/** Interpret engine ranges exactly as npm does. Unknown schemes stay advisory. */
 export function satisfiesRange(version, range) {
   const text = String(range ?? '').trim()
-  if (text === '') return true
-  return text.split('||').some((alternative) => {
-    const tokens = alternative.trim().split(/\s+/u).filter((token) => token !== '')
-    return tokens.length > 0 && tokens.every((token) => satisfiesComparator(version, token))
-  })
+  return !text || semver.validRange(text) === null || semver.satisfies(version, text)
 }
 
 /**

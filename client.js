@@ -72,6 +72,7 @@ window.__ModuleLoader__.load({
       'rwSkip_not-text': '不是 UTF-8 文本',
       'rwSkip_modified-after-tool': '工具执行后已被修改',
       'rwSkip_unverified-after-tool': '无法确认工具写后状态',
+      'rwSkip_failed-tool': '工具执行失败，保留当前文件',
       rwRollback: '回滚文件',
       rwContinue: '继续回撤',
       'host_chats-nested-workspace': '目录中还有其他工作区，请先单独处理。',
@@ -107,6 +108,9 @@ window.__ModuleLoader__.load({
       bReset: '重置缩放',
       bCopyLink: '复制当前网址',
       bDismiss: '关闭提示',
+      bLeaveHint: '离开后可能丢失未保存的更改。10 秒内未选择将留在此页。',
+      bStay: '留在此页',
+      bLeave: '离开',
       bFit: '适应窗口',
       bActual: '切换到桌面宽度',
       bBack: '后退',
@@ -135,6 +139,7 @@ window.__ModuleLoader__.load({
       bTemporary: '临时，结束浏览器后清除',
       bRtcOff: 'WebRTC 已关闭',
       bRtcUdpOnly: 'WebRTC 非代理 UDP 已禁用',
+      bSandboxOff: 'Chromium 沙箱已关闭',
       bWindowGuide: '登录或验证时，点地址栏右侧的「窗口接管」，完成后返回侧栏。',
       bHeadlessGuide: '当前使用无头模式。窗口接管需要在有图形桌面的主机上运行完整的 Chrome。',
       bGuide: '点击对话右栏的「+」，选择「Agent 浏览器」。',
@@ -304,7 +309,7 @@ window.__ModuleLoader__.load({
       cConfirmHint: '会话记录将从磁盘删除，归档与置顶标记一并清除，且无法恢复。',
       cMissingRecord: '记录缺失',
       cDeleteFiles: '同时删除文件产物',
-      cDeleteFilesHint: '仅删除会话中由 write / str_replace_editor 新建、且仍在工作区内的文件。命令行生成的文件与会话开始前已存在的文件不会删除。',
+      cDeleteFilesHint: '仅清理 write / str_replace_editor 在工作区新建且能核对原始内容和时间的文件。已修改、同名重建、超过 8 MiB 或记录不全的文件会保留。',
       cDeleteWorkspaceDir: '同时删除工作区目录',
       cDeleteWorkspaceDirHint: '目录 {path} 及其内容将全部删除；不勾选则仅移除工作区，保留目录。',
       cArchive: '归档',
@@ -581,7 +586,7 @@ window.__ModuleLoader__.load({
       ghNoCommits: '该仓库暂无提交。',
       ghClear: '清除令牌',
       ghClearTitle: '清除 GitHub 令牌？',
-      ghClearHint: '删除令牌与凭据助手，需重新配置才能 push。',
+      ghClearHint: '清除本机令牌、凭据助手和签名密钥，并尝试移除 GitHub 上自动登记的公钥。令牌本身仍需到 GitHub 撤销。',
       ghClearConfirm: '清除',
       ghDanger: '撤销',
       ghUnconfigured: '未配置',
@@ -649,6 +654,7 @@ window.__ModuleLoader__.load({
       'host_version-invalid': '版本号格式不正确：{version}。',
       'host_version-unknown': 'npm 上没有 {version} 这个版本。',
       'host_proxy-no-nodes': '请先导入一个 Shadowsocks 节点。',
+      'host_proxy-target-invalid': '测试地址应为主机名或主机名加端口，端口须在 1 到 65535 之间。',
       'host_proxy-node-incomplete': '节点缺少服务器、端口或密码。',
       'host_proxy-node-unknown': '找不到该节点。',
       'host_proxy-port-busy': '本地代理端口 {port} 已被占用。',
@@ -672,6 +678,10 @@ window.__ModuleLoader__.load({
       'host_rules-workspace-unknown': '未知工作区。',
       'host_rules-too-large': '约束为 {size} 字节，超过 {limit} 字节上限。',
       'host_rules-invalid': '缺少约束正文。',
+      'host_files-changed': '下载期间文件已改变，请重试。',
+      'host_rules-stale': '约束已在别处修改。请先复制草稿，再刷新核对。',
+      'host_rules-readonly': '无法完整读取约束，请直接检查原文件。',
+      'host_preset-stale': '预设已在别处修改。请保留草稿并刷新核对。',
       'host_files-selection-empty': '请至少选择一个文件或文件夹。',
       'host_files-archive-expired': '下载已失效，请重新选择并下载。',
       'host_files-archive-changed': '所选内容已变化，请重新下载。',
@@ -786,6 +796,7 @@ window.__ModuleLoader__.load({
       'rwSkip_not-text': 'Not UTF-8 text',
       'rwSkip_modified-after-tool': 'Modified after the tool ran',
       'rwSkip_unverified-after-tool': 'Unverified after the tool ran',
+      'rwSkip_failed-tool': 'Tool failed, current file preserved',
       rwRollback: 'Undo files',
       rwContinue: 'Continue',
       'host_chats-nested-workspace': 'There are other workspaces in this folder. Review them first.',
@@ -821,6 +832,9 @@ window.__ModuleLoader__.load({
       bReset: 'Reset zoom',
       bCopyLink: 'Copy page URL',
       bDismiss: 'Dismiss',
+      bLeaveHint: 'Leaving may discard unsaved changes. In 10 seconds the browser will stay on this page.',
+      bStay: 'Stay',
+      bLeave: 'Leave',
       bFit: 'Fit to pane',
       bActual: 'Use desktop viewport',
       bBack: 'Back',
@@ -849,6 +863,7 @@ window.__ModuleLoader__.load({
       bTemporary: 'Cleared when the browser stops',
       bRtcOff: 'WebRTC off',
       bRtcUdpOnly: 'WebRTC UDP restricted',
+      bSandboxOff: 'Chromium sandbox off',
       bWindowGuide: 'Choose Take over beside the address bar to sign in or complete a check. Return to the same tab when you are done.',
       bHeadlessGuide: 'This browser runs headless. Window control requires a full Chrome installation on a host with a desktop.',
       bGuide: 'Select + in the right sidebar and choose Agent Browser.',
@@ -1019,7 +1034,7 @@ window.__ModuleLoader__.load({
       cConfirmHint: 'The chat log is deleted from disk, and its archive and pin marks are cleared. This cannot be undone.',
       cMissingRecord: 'Record missing',
       cDeleteFiles: 'Also delete file output',
-      cDeleteFilesHint: 'Only files created with write / str_replace_editor that are still inside the workspace. Files made by shell commands, and files that existed before the chat, are left alone.',
+      cDeleteFilesHint: 'Only verified, unchanged workspace files created with write / str_replace_editor. Edited or recreated files, files over 8 MiB and incomplete records are kept.',
       cDeleteWorkspaceDir: 'Also delete the workspace folder',
       cDeleteWorkspaceDirHint: 'The folder {path} and everything inside it is deleted. Untick to remove only the workspace and keep the folder.',
       cArchive: 'Archive',
@@ -1297,7 +1312,7 @@ window.__ModuleLoader__.load({
       ghNoCommits: 'This repository has no commits yet.',
       ghClear: 'Clear token',
       ghClearTitle: 'Clear the GitHub token?',
-      ghClearHint: 'Deletes the token and credential helper; configure again to push.',
+      ghClearHint: 'Clears the local token, helper and signing key and attempts to remove the automatically registered public key. Revoke the token separately on GitHub.',
       ghClearConfirm: 'Clear',
       ghDanger: 'Revoke',
       ghUnconfigured: 'Not configured',
@@ -1365,6 +1380,7 @@ window.__ModuleLoader__.load({
       'host_version-invalid': '{version} is not a valid version.',
       'host_version-unknown': 'npm does not have version {version}.',
       'host_proxy-no-nodes': 'Import a Shadowsocks node first.',
+      'host_proxy-target-invalid': 'Use a host with an optional port between 1 and 65535.',
       'host_proxy-node-incomplete': 'The node is missing its server, port, or password.',
       'host_proxy-node-unknown': 'No such node.',
       'host_proxy-port-busy': 'Local proxy port {port} is already in use.',
@@ -1388,6 +1404,10 @@ window.__ModuleLoader__.load({
       'host_rules-workspace-unknown': 'Unknown workspace.',
       'host_rules-too-large': 'The file is {size} bytes, above the {limit}-byte limit.',
       'host_rules-invalid': 'Rule text is required.',
+      'host_files-changed': 'The file changed during download. Please retry.',
+      'host_rules-stale': 'Rules changed elsewhere. Copy your draft before refreshing.',
+      'host_rules-readonly': 'The rules could not be read in full. Check the original file.',
+      'host_preset-stale': 'This preset changed elsewhere. Keep your draft and refresh.',
       'host_files-selection-empty': 'Select at least one file or folder.',
       'host_files-archive-expired': 'This download has expired. Select the files and download again.',
       'host_files-archive-changed': 'The selection has changed. Download again.',
@@ -1506,6 +1526,7 @@ window.__ModuleLoader__.load({
 .yk-navTab[aria-selected="true"] { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-active); }
 .yk-navTab:focus-visible, .yk-btn:focus-visible, .yk-cardAction:focus-visible { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
 .yk-tabPanel, .yk-body { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.yk-presetEditor { margin: 0; padding: 0; border: 0; }
 /* 标签页保活会给非当前页加 hidden；作者样式里的 display: flex 会盖掉浏览器默认的
    [hidden] { display: none }，必须自己写一条，否则所有访问过的页面会堆在一起。 */
 .yk-tabPanel[hidden] { display: none; }
@@ -2989,6 +3010,11 @@ window.__ModuleLoader__.load({
 .yk-castEmpty button:hover:not(:disabled) { background:color-mix(in srgb,var(--accent) 14%,transparent); color:var(--accent); }
 .yk-cast [role=alert] { position:absolute; z-index:3; top:8px; inset-inline:8px; display:flex; align-items:center; justify-content:space-between; gap:6px; padding:6px 8px 6px 12px; border:.5px solid var(--line); border-radius:10px; box-shadow:0 3px 14px #0001; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-state-error,#db4949); }
 .yk-cast [role=alert] span { overflow-wrap:anywhere; max-height:40cqh; overflow:auto; }
+.yk-castLeave { position:absolute; inset:0; z-index:10; display:grid; place-items:center; background:#0003; padding:12px; overflow:auto; }
+.yk-castLeave > div { max-width:300px; padding:14px; text-align:end; background:var(--dsw-alias-bg-base); border:.5px solid var(--line); border-radius:12px; box-shadow:0 6px 24px #0002; }
+.yk-castLeave p { margin:0 0 12px; text-align:start; line-height:1.6; }
+.yk-castLeave button { padding:0 10px; }
+.yk-castLeave button:first-of-type { color:var(--accent); background:var(--hover); margin-inline-end:4px; }
 .yk-castBar[aria-busy=true]::after { content:''; position:absolute; bottom:0; left:0; height:2px; background:var(--dsw-alias-state-business-primary); width:100%; transform-origin:left; animation:yk-castLoad 7s ease-out forwards; }
 @keyframes yk-castLoad { from { transform:scaleX(.06); } to { transform:scaleX(.92); } }
 @container (min-width:580px) {
@@ -3108,18 +3134,57 @@ window.__ModuleLoader__.load({
       }
 
       const disconnected = () => new DOMException('Disconnected', 'AbortError')
-      const sendLive = (target, action) => new Promise((resolve, reject) => {
+      const timeoutError = () => new Error('浏览器响应超时，请稍后重试')
+      const budgetFor = action => action?.type === 'start' ? 45000 : 25000
+      const sendLive = (target, action, budget = budgetFor(action)) => new Promise((resolve, reject) => {
         if (signal.aborted || live !== target || target.readyState !== 1) return reject(disconnected())
+        if (budget <= 0) return reject(timeoutError())
         const key = ++id
-        target.send(JSON.stringify({ id: key, action }))
-        pending.set(key, { resolve, reject })
+        const timer = setTimeout(() => {
+          if (!pending.delete(key)) return
+          reject(timeoutError())
+        }, budget)
+        try {
+          target.send(JSON.stringify({ id: key, action }))
+        } catch (error) {
+          clearTimeout(timer)
+          return reject(error)
+        }
+        pending.set(key, {
+          resolve: value => { clearTimeout(timer); resolve(value) },
+          reject: error => { clearTimeout(timer); reject(error) },
+        })
       })
+      const isInputAction = action => ['hover', 'move', 'down', 'up', 'click', 'wheel', 'key', 'text', 'copy', 'cut', 'selectAll', 'undo', 'redo', 'cursor'].includes(action?.type)
       const send = action => {
         if (signal.aborted) return Promise.reject(signal.reason)
         const target = live
-        if (target) return httpTail ? httpTail.then(() => sendLive(target, action)) : sendLive(target, action)
-        const run = () => postJson(API.browser + '/control', action, signal)
-        const request = httpTail ? httpTail.then(run) : run()
+        // Keep input ordered across reconnects while letting toolbar commands bypass a stalled HTTP fallback POST.
+        if (target && (!httpTail || !isInputAction(action))) return sendLive(target, action)
+        const budget = budgetFor(action)
+        // The pending navigation cannot finish until its dialog is answered.
+        const previous = action.type === 'leave' ? undefined : httpTail
+        const expires = Date.now() + budget
+        const run = () => {
+          if (signal.aborted) throw disconnected()
+          const remaining = previous ? Math.min(budget, expires - Date.now()) : budget
+          if (remaining <= 0) throw timeoutError()
+          if (target) return sendLive(target, action, remaining)
+          const local = new AbortController()
+          let timedOut = false
+          const onParentAbort = () => local.abort(signal.reason)
+          signal.addEventListener('abort', onParentAbort, { once: true })
+          const timer = setTimeout(() => { timedOut = true; local.abort(timeoutError()) }, remaining)
+          return postJson(API.browser + '/control', action, local.signal).catch(error => {
+            if (timedOut && !signal.aborted) throw timeoutError()
+            throw error
+          }).finally(() => {
+            clearTimeout(timer)
+            signal.removeEventListener('abort', onParentAbort)
+          })
+        }
+        const request = previous ? previous.then(run) : run()
+        if (target || action.type === 'leave') return request
         const done = httpTail = request.catch(() => {})
         done.then(() => { if (httpTail === done) httpTail = undefined })
         return request
@@ -3204,16 +3269,22 @@ window.__ModuleLoader__.load({
 
     const castFlags = e => ({ alt: e.altKey, control: e.ctrlKey, meta: e.metaKey, shift: e.shiftKey })
 
-    // Leading events go out immediately. Keep at most two requests in
-    // flight, accumulating wheel distance and replacing obsolete positions.
+    // Leading events go out immediately. Keep at most two requests in flight,
+    // accumulating wheel distance and replacing obsolete pointer positions so
+    // clicks and drags never stall behind a backlog of stale hovers.
     function castMotion(send, onHover) {
       let pending, latest, inFlight = 0
-      const flush = () => {
-        if (!pending) return
+      const withAge = args => {
+        if (typeof args?.t !== 'number') return args
+        const { t, ...rest } = args
+        return { ...rest, age: Math.max(0, Math.round(performance.now() - t)) }
+      }
+      const flush = (boundary = false) => {
+        if (!pending || (!boundary && inFlight >= 2)) return
         const event = latest = pending
         pending = undefined
         inFlight++
-        send(event.type, event.args).then(reply => {
+        send(event.type, withAge(event.args)).then(reply => {
           if (reply && event === latest && event.type === 'hover') onHover(reply.cursor)
         }).finally(() => {
           inFlight--
@@ -3229,7 +3300,9 @@ window.__ModuleLoader__.load({
           pending = { type, args }
           if (inFlight < 2) flush()
         },
-        flush,
+        // The last held sample must be enqueued *before* pointerup, even if
+        // the previous two samples have not been acknowledged yet.
+        finish: () => flush(true),
         clear() { pending = latest = undefined },
       }
     }
@@ -3242,6 +3315,7 @@ window.__ModuleLoader__.load({
       const move = React.useMemo(() => castMotion(send, cursor => {
         if (screen.current && !drag.current) screen.current.style.cursor = cursor || 'default'
       }), [version])
+      const ageOf = e => Math.max(0, Math.round(performance.now() - e.timeStamp))
       const point = e => {
         const box = screen.current.getBoundingClientRect()
         const unit = value => Math.max(0, Math.min(1, value))
@@ -3282,15 +3356,15 @@ window.__ModuleLoader__.load({
         if (!down || down.id !== e.pointerId) return
         drag.current = null
         if (down.version !== version) return
-        if (down.touch) wheel.flush()
-        else move.flush()
+        if (!down.touch) move.finish()
+        wheel.finish()
         if (down.touch) {
           if (!cancel && !down.scroll) {
             focusAt(e)
-            send('click', { ...point(e), double: down.clickCount === 2 })
+            send('click', { ...point(e), double: down.clickCount === 2, age: ageOf(e) })
           }
         } else {
-          send('up', { ...point(e), ...castFlags(e), button: down.button, clickCount: down.clickCount })
+          send('up', { ...point(e), ...castFlags(e), button: down.button, clickCount: down.clickCount, age: ageOf(e) })
         }
       }
       const canvasProps = {
@@ -3299,8 +3373,8 @@ window.__ModuleLoader__.load({
           if (!version || !e.isPrimary || e.button < 0 || e.button > 2) return
           e.preventDefault()
           e.currentTarget.setPointerCapture(e.pointerId)
-          move.clear()
-          wheel.flush()
+          move.finish()
+          wheel.finish()
           const prev = last.current
           const repeat = prev?.version === version && Date.now() - prev.time < 400 &&
             Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 5 && prev.button === e.button
@@ -3311,7 +3385,7 @@ window.__ModuleLoader__.load({
           drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, version, touch, button, clickCount }
           if (touch) return
           focusAt(e)
-          send('down', { ...point(e), ...castFlags(e), button, buttons: e.buttons, clickCount })
+          send('down', { ...point(e), ...castFlags(e), button, buttons: e.buttons, clickCount, age: ageOf(e) })
         },
         onPointerMove: e => {
           if (!version || !e.isPrimary) return
@@ -3323,8 +3397,8 @@ window.__ModuleLoader__.load({
               Object.assign(down, { x: e.clientX, y: e.clientY, scroll: true })
             }
           } else if (down) {
-            move.push('move', { ...point(e), ...castFlags(e), button: down.button, buttons: e.buttons })
-          } else if (e.pointerType !== 'touch') move.push('hover', { ...point(e), ...castFlags(e) })
+            move.push('move', { ...point(e), ...castFlags(e), button: down.button, buttons: e.buttons, t: e.timeStamp })
+          } else if (e.pointerType !== 'touch') move.push('hover', { ...point(e), ...castFlags(e), t: e.timeStamp })
         },
         onPointerUp: e => release(e),
         onPointerCancel: e => release(e, true),
@@ -3487,7 +3561,7 @@ window.__ModuleLoader__.load({
       const active = view?.tabs?.find(tab => tab.id === view.active)
       const manual = view?.manual === true
       const hasView = !!active && !view?.refused && !manual
-      const version = view?.refused || manual || view?.painted === false ? undefined : view?.version
+      const version = view?.refused || manual || view?.leaveId || view?.painted === false ? undefined : view?.version
       const tabId = active?.id
       const url = active?.url === 'about:blank' ? '' : active?.url || ''
 
@@ -3540,13 +3614,16 @@ window.__ModuleLoader__.load({
           if (type === 'wheel') {
             for (const key of ['deltaX', 'deltaY']) args[key] = Math.max(-10000, Math.min(10000, args[key]))
           }
-          const reply = await connection.send({ type, version: view?.version, ...args })
+          const reply = await connection.send({ type, version: view?.version, ...args,
+            ...(navigating && { expectedTargetId: tabId }),
+          })
           if (channel.current !== connection) return
           if ((type === 'copy' || type === 'cut') && reply.selection) await copy(reply.selection)
           if (blocking || navigating || tabAction) { setDraft(null); setError('') }
           return reply
         } catch (e) {
-          if (channel.current !== connection || type === 'hover' || e.status === 409 || e.name === 'AbortError') return
+          const ignoreStale = ['hover', 'move', 'down', 'up', 'click', 'wheel', 'key', 'text', 'copy', 'cut', 'selectAll', 'undo', 'redo', 'cursor', 'resize', 'leave'].includes(type)
+          if (channel.current !== connection || type === 'hover' || (e.status === 409 && ignoreStale) || e.name === 'AbortError') return
           setError(messageOf(e))
         } finally {
           if (type === 'close' && args.id) closing.current.delete(args.id)
@@ -3568,7 +3645,9 @@ window.__ModuleLoader__.load({
         const url = pendingAddress.current
         pendingAddress.current = null
         if (manual) { setBusy(false); return }
-        send(active ? 'open' : 'start', { url })
+        // Only `start` owns `busy`; clear it before handing off to `open`.
+        if (active) { setBusy(false); void send('open', { url }) }
+        else void send('start', { url })
       }, [view])
       React.useEffect(() => {
         setDraft(null)
@@ -3610,7 +3689,10 @@ window.__ModuleLoader__.load({
       }
 
       return h('section', { className: 'yk-cast', 'aria-label': t('bAgent'), onKeyDown: e => {
-        if (e.key === 'Escape' && menu) {
+        if (e.key === 'Escape' && view?.leaveId) {
+          e.stopPropagation()
+          send('leave', { id: view.leaveId, accept: false })
+        } else if (e.key === 'Escape' && menu) {
           e.stopPropagation()
           setMenu(false)
           more.current?.querySelector('button')?.focus()
@@ -3657,7 +3739,7 @@ window.__ModuleLoader__.load({
                 button('bLarger', 'plus', () => zoomBy(1), zoom === CAST_ZOOM.at(-1))),
               menuItem(desktop ? 'bFit' : 'bActual', desktop ? 'fit' : 'desktop', () => { setZoom(100); setDesktop(!desktop) }),
               url && menuItem('bCopyLink', 'link', () => copy(url)),
-              active && menuItem('bCloseTab', 'close', () => send('close')),
+              active && menuItem('bCloseTab', 'close', () => send('close', { id: active.id })),
               active && h('div', { className: 'yk-castInfo' },
                 h('span', null, browserModeLabel(t, view)), h('span', null, t(view.blockWebRtcApi === false ? 'bRtcUdpOnly' : 'bRtcOff')))))),
 
@@ -3675,6 +3757,11 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', disabled: busy, onClick: () => send(manual ? 'resume' : 'start') },
               castIcon(manual ? 'resume' : 'forward'), t(busy ? 'loading' : manual ? 'bResume' : 'bStart'))),
           !offline && view === undefined && h('div', { className: 'yk-castWaiting', role: 'status' }, h(Spinner, { size: 17 }), t('loading'))),
+        view?.leaveId && !offline && h('div', { className: 'yk-castLeave', role: 'alertdialog', 'aria-label': t('bLeaveHint') },
+          h('div', null,
+            h('p', null, t('bLeaveHint')),
+            h('button', { type: 'button', autoFocus: true, onClick: () => send('leave', { id: view.leaveId, accept: false }) }, t('bStay')),
+            h('button', { type: 'button', onClick: () => send('leave', { id: view.leaveId, accept: true }) }, t('bLeave')))),
       )
     }
 
@@ -3786,7 +3873,8 @@ window.__ModuleLoader__.load({
             h('div', { className: 'yk-toolbar' },
               h(Chip, { kind: status === 'ready' && state.launch?.ok !== false ? 'ok' : 'warn', dot: true },
                 busy ? t('bInstalling') : state.launch?.ok === false ? t('bLaunchFail') : status === 'ready' ? t(state.launch?.ok ? 'bLaunchOk' : 'ovReady') : t('bInstall')),
-              status === 'ready' && h(Chip, null, t(state.blockWebRtcApi === false ? 'bRtcUdpOnly' : 'bRtcOff'))),
+              status === 'ready' && h(Chip, null, t(state.blockWebRtcApi === false ? 'bRtcUdpOnly' : 'bRtcOff')),
+              state.sandbox?.enabled === false && h(Chip, { kind: 'warn' }, t('bSandboxOff'))),
             state.displayMode && h('div', { className: 'yk-rows' },
               h(Row, { label: t('bMode'), value: browserModeLabel(t, state) }),
               (state.version || installed) && h(Row, { label: state.version ? 'Chrome for Testing' : installed[1], value: state.version || installed[2], mono: true }),
@@ -6388,6 +6476,8 @@ window.__ModuleLoader__.load({
                 action: h(Chip, { kind: 'warn', dot: true }, t('ghUnconfigured')),
               },
               !managed ? h('p', { className: 'yk-cardText' }, t('ghAccountOnly')) : null,
+              state.signing?.error ? h(Banner, { kind: 'warn', text: state.signing.error }) : null,
+              state.git?.error ? h(Banner, { kind: 'warn', text: state.git.error }) : null,
               tokenFields(true),
             ),
       )
@@ -6409,6 +6499,9 @@ window.__ModuleLoader__.load({
       const { signal, alive } = useAbortOnUnmount()
 
       const withDoc = (doc) => ({ ...doc, draft: doc.text })
+      const setDoc = scope => scope === 'global' ? setGlobalDoc : setProjectDoc
+      const refreshDoc = doc => current => current?.path === doc?.path && current?.draft !== current?.text
+        ? current : doc ? withDoc(doc) : null
 
       const load = React.useCallback(async (targetId) => {
         setBusy('load')
@@ -6424,8 +6517,8 @@ window.__ModuleLoader__.load({
           if (!alive.current) return
           setWorkspaceId(id)
           setConfig(payload)
-          setGlobalDoc(withDoc(globalPayload.doc))
-          setProjectDoc(projectPayload === null ? null : withDoc(projectPayload.doc))
+          setGlobalDoc(refreshDoc(globalPayload.doc))
+          setProjectDoc(refreshDoc(projectPayload?.doc))
           setFailure(null)
           setPendingSwitch(null)
         } catch (error) {
@@ -6473,14 +6566,14 @@ window.__ModuleLoader__.load({
         const state = scope === 'global' ? globalDoc : projectDoc
         if (state === null) return undefined
         return run(`save-${scope}`, async () => {
-          const body =
-            scope === 'global'
-              ? { scope: 'global', text: state.draft }
-              : { scope: 'workspace', id: workspaceId, text: state.draft }
+          const body = { scope, revision: state.revision, text: state.draft }
+          if (scope === 'workspace') body.id = workspaceId
           const payload = await postJson(`${API.rules}/doc`, body)
           if (!alive.current) return
-          if (scope === 'global') setGlobalDoc(withDoc(payload.doc))
-          else setProjectDoc(withDoc(payload.doc))
+          // Acknowledge only the submitted text. Typing can continue in flight.
+          setDoc(scope)(current => current?.path !== state.path ? current : {
+            ...payload.doc, draft: current.draft === state.draft ? payload.doc.text : current.draft,
+          })
           setProbe(null)
           show(`save-${scope}`, t('kSavedNext'))
           await refreshConfig()
@@ -6490,10 +6583,10 @@ window.__ModuleLoader__.load({
       const clearDoc = (scope) =>
         run(`clear-${scope}`, async () => {
           const body = scope === 'global' ? { scope: 'global' } : { scope: 'workspace', id: workspaceId }
+          body.revision = (scope === 'global' ? globalDoc : projectDoc).revision
           const payload = await postJson(`${API.rules}/reset`, body)
           if (!alive.current) return
-          if (scope === 'global') setGlobalDoc(withDoc(payload.doc))
-          else setProjectDoc(withDoc(payload.doc))
+          setDoc(scope)(withDoc(payload.doc))
           setProbe(null)
           show(`clear-${scope}`, t('kClearDone'))
           await refreshConfig()
@@ -6509,8 +6602,7 @@ window.__ModuleLoader__.load({
             return
           }
           const file = String(payload.source).split(/[\\/]/).pop()
-          if (scope === 'global') setGlobalDoc((current) => ({ ...current, draft: payload.text }))
-          else setProjectDoc((current) => ({ ...current, draft: payload.text }))
+          setDoc(scope)(current => ({ ...current, draft: payload.text }))
           show(`import-${scope}`, fill(t('kImported'), { file }))
         })
 
@@ -6581,11 +6673,11 @@ window.__ModuleLoader__.load({
             value: doc.draft,
             placeholder: t('kPlaceholder'),
             spellCheck: false,
-            disabled: busy === 'load',
+            readOnly: doc.truncated === true,
+            disabled: busy === 'load' || (scope === 'workspace' && busy === 'doc') || busy === `import-${scope}` || busy === `clear-${scope}`,
             onChange: (event) => {
               const value = event.target.value
-              if (scope === 'global') setGlobalDoc((current) => ({ ...current, draft: value }))
-              else setProjectDoc((current) => ({ ...current, draft: value }))
+              setDoc(scope)(current => ({ ...current, draft: value }))
             },
           }),
           // 面板显示全文不代表模型看得到全文：注入上限是另一道闸。
@@ -6597,10 +6689,10 @@ window.__ModuleLoader__.load({
             { key: 'bar', className: 'yk-toolbar' },
             h(
               'button',
-              { type: 'button', className: 'yk-btn yk-btn-solid', onClick: () => saveDoc(scope), disabled: disabled || !dirty },
+              { type: 'button', className: 'yk-btn yk-btn-solid', onClick: () => saveDoc(scope), disabled: disabled || !dirty || doc.truncated },
               h(ActionLabel, { busy: busy === `save-${scope}` }, t('save')),
             ),
-            h('button', { type: 'button', className: 'yk-btn yk-btn-ghost', onClick: () => importDoc(scope), disabled }, t('kImport')),
+            h('button', { type: 'button', className: 'yk-btn yk-btn-ghost', onClick: () => importDoc(scope), disabled: disabled || doc.truncated }, t('kImport')),
             h('span', { className: 'yk-grow' }),
             confirmClear === scope
               ? h(
@@ -6615,7 +6707,7 @@ window.__ModuleLoader__.load({
                     type: 'button',
                     className: 'yk-btn yk-btn-ghost yk-dangerHover',
                     onClick: () => setConfirmClear(scope),
-                    disabled: disabled || !doc.exists,
+                    disabled: disabled || !doc.exists || doc.truncated,
                   },
                   t('kClear'),
                 ),
@@ -6632,7 +6724,7 @@ window.__ModuleLoader__.load({
             'div',
             { key: 'note', className: 'yk-actionLine' },
             h('span', { className: 'yk-cardNote' }, dirty ? t('kUnsaved') : fill(t('kChars'), { n: doc.draft.length })),
-            h(FlashNote, { flash, keys: [`save-${scope}`, `import-${scope}`, `clear-${scope}`] }),
+            h(FlashNote, { flash: dirty && flash?.key === `save-${scope}` ? null : flash, keys: [`save-${scope}`, `import-${scope}`, `clear-${scope}`] }),
           ),
         ]
       }
@@ -7587,17 +7679,20 @@ window.__ModuleLoader__.load({
         run('get', async () => {
           const payload = await getJson(`${API.presets}/get?id=${encodeURIComponent(item.id)}`, signal)
           if (!alive.current) return
+          if (!payload.item?.canEdit || !Array.isArray(payload.plugins)) throw new Error(t('host_preset-stale'))
+          const current = payload.item
           setComposition(null)
           setAdvanced(null)
           setJsonError('')
           setDraft({
             mode: 'edit',
-            declared: item.source !== 'store',
-            id: item.id,
-            name: item.name ?? '',
-            description: item.description ?? '',
-            order: item.order === null || item.order === undefined ? '' : String(item.order),
-            plugins: payload.plugins ?? [],
+            revision: current.revision,
+            declared: current.source !== 'store',
+            id: current.id,
+            name: current.name ?? '',
+            description: current.description ?? '',
+            order: current.order === null || current.order === undefined ? '' : String(current.order),
+            plugins: payload.plugins,
             template: null,
           })
           setView('edit')
@@ -7616,6 +7711,7 @@ window.__ModuleLoader__.load({
           if (draft === null) return
           const body = {
             id: draft.id.trim(),
+            revision: draft.revision,
             name: draft.name.trim(),
             description: draft.description.trim(),
             plugins: draft.plugins,
@@ -7630,9 +7726,9 @@ window.__ModuleLoader__.load({
           await load()
         })
 
-      const removeItem = (id) =>
+      const removeItem = ({ id, revision }) =>
         run('delete', async () => {
-          await postJson(`${API.presets}/delete`, { id }, signal)
+          await postJson(`${API.presets}/delete`, { id, revision }, signal)
           if (!alive.current) return
           setConfirmId('')
           show('delete', t('pDeleted'))
@@ -7963,8 +8059,8 @@ window.__ModuleLoader__.load({
 
       if (view === 'edit' && draft !== null) {
         return h(
-          'div',
-          { className: 'yk-body' },
+          'fieldset',
+          { className: 'yk-body yk-presetEditor', disabled: busy === 'save' },
           h(Failure, { t, name: 'presets', error: failure, onRetry: () => load() }),
           editorHeader(),
           h(
@@ -8141,7 +8237,7 @@ window.__ModuleLoader__.load({
             flash?.key === 'save' ? h('span', { className: 'yk-flash' }, flash.text) : null,
             h(
               'button',
-              { type: 'button', className: 'yk-btn yk-btn-solid', onClick: save, disabled: busyNow },
+              { type: 'button', className: 'yk-btn yk-btn-solid', onClick: save, disabled: busyNow || advanced !== null },
               busy === 'save' ? h(Spinner, { size: 13 }) : null,
               t('pSave'),
             ),
@@ -8230,7 +8326,7 @@ window.__ModuleLoader__.load({
                               busy,
                               confirmLabel: t('pDelete'),
                               onCancel: () => setConfirmId(''),
-                              onConfirm: () => removeItem(item.id),
+                              onConfirm: () => removeItem(item),
                             })
                           : h(
                               React.Fragment,
@@ -8828,6 +8924,8 @@ window.__ModuleLoader__.load({
     /** 取失败的会话与剩余重试次数。 */
     const rewindRetries = new Map()
     const rewindScopes = new Map()
+    const cutListeners = new Map()
+    const emptyCuts = []
     /** 回撤区间的缓存上限：只记最近打开过的会话，避免长会话列表把 Map 撑爆。 */
     const REWIND_CACHE_SESSIONS = 50
 
@@ -8837,6 +8935,7 @@ window.__ModuleLoader__.load({
       rewindRetries.delete(sessionId)
       rewindCuts.delete(sessionId)
       rewindCuts.set(sessionId, cuts)
+      for (const notify of cutListeners.get(sessionId) ?? []) notify()
       for (const watcher of rewindScopes.values()) {
         if (watcher.sessionId === sessionId) cuts.length ? watcher.schedule() : watcher.stop()
       }
@@ -8901,6 +9000,12 @@ window.__ModuleLoader__.load({
       return first === -1 ? null : [first, last]
     }
 
+    // Localized labels used by DSH's TurnNavigator `<nav>` rail.
+    const TURN_RAIL_LABELS = new Set([
+      '轮次导航', 'Turn navigation', 'ターン移動', 'Navegación por turnos',
+      'Navigation entre les tours', 'Rundennavigation', 'Навигация по ходам', 'Navegação entre turnos',
+    ])
+
     // One observer per visible transcript, only while it actually has cuts.
     function watchTranscript(scope, sessionId) {
       let watcher = rewindScopes.get(scope)
@@ -8921,12 +9026,26 @@ window.__ModuleLoader__.load({
         const update = () => {
           frame = undefined
           if (scope.getAttribute('data-conversation-session') !== sessionId) return stop()
+          const cuts = rewindCuts.get(sessionId) ?? []
           const list = [...scope.querySelectorAll('[data-chat-flow-key]')]
           const facts = list.map(rowFactsOf)
           const wanted = new Set()
-          for (const cut of rewindCuts.get(sessionId) ?? []) {
+          const hiddenTurns = new Set()
+          for (const cut of cuts) {
             const range = rewindHiddenRange(facts, cut)
             if (range) for (let i = range[0]; i <= range[1]; i++) wanted.add(list[i])
+            if (Array.isArray(cut?.turns)) {
+              for (const turn of cut.turns) if (Number.isSafeInteger(turn)) hiddenTurns.add(turn)
+            }
+          }
+          if (hiddenTurns.size > 0) {
+            for (const nav of scope.querySelectorAll('nav')) {
+              if (!TURN_RAIL_LABELS.has(nav.getAttribute('aria-label'))) continue
+              for (const mark of nav.querySelectorAll('button[data-index]')) {
+                const match = /\d+/.exec(mark.getAttribute('aria-label') ?? '')
+                if (match && hiddenTurns.has(Number(match[0]))) wanted.add(mark)
+              }
+            }
           }
           for (const row of hidden.keys()) if (!wanted.has(row)) reveal(row)
           for (const row of wanted) {
@@ -8942,11 +9061,12 @@ window.__ModuleLoader__.load({
             observer = new MutationObserver(records => {
               if (records.some(r => r.type === 'childList'
                 ? [...r.addedNodes, ...r.removedNodes].some(node => node.nodeType === 1 &&
-                  (node.hasAttribute('data-chat-flow-key') || node.querySelector('[data-chat-flow-key]')))
+                  (node.hasAttribute('data-chat-flow-key') || node.hasAttribute('data-index')
+                    || node.tagName === 'NAV' || node.querySelector('[data-chat-flow-key], nav, button[data-index]')))
                 : r.attributeName !== 'style' || hidden.has(r.target))) schedule()
             })
             observer.observe(scope, { childList: true, subtree: true, attributes: true,
-              attributeFilter: ['style', 'data-chat-node-key', 'data-chat-flow-key', 'data-chat-turn'] })
+              attributeFilter: ['style', 'aria-label', 'data-chat-node-key', 'data-chat-flow-key', 'data-chat-turn'] })
           }
           if (frame === undefined) frame = requestAnimationFrame(update)
         }
@@ -9264,6 +9384,41 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // DSH 0.3 merges loaded and paged turns before handing them to a virtual
+    // navigator. Filter at this boundary so its offsets, previews and keyboard
+    // navigation all use the same list. Never edit the host's session history.
+    function withRewindTurns(official) {
+      return function ChatWithRewind(props) {
+        const id = props.sessionId
+        const subscribe = React.useCallback(notify => {
+          if (!id) return () => {}
+          const listeners = cutListeners.get(id) ?? new Set()
+          cutListeners.set(id, listeners)
+          listeners.add(notify)
+          loadRewindCuts(id)
+          return () => {
+            listeners.delete(notify)
+            if (!listeners.size) cutListeners.delete(id)
+          }
+        }, [id])
+        const cuts = React.useSyncExternalStore(subscribe, () => rewindCuts.get(id) ?? emptyCuts)
+        const view = official(props)
+        const children = view?.props?.children
+        const rail = Array.isArray(children) && children.find(child => React.isValidElement(child)
+          && Array.isArray(child.props.items) && typeof child.props.onNavigate === 'function'
+          && 'activeTurn' in child.props && 'busyTurn' in child.props)
+        const items = rail?.props?.items
+        const visible = React.useMemo(() => {
+          if (!items || !cuts.length) return items
+          const removed = new Set(cuts.flatMap(cut => cut.turns ?? []))
+          return removed.size ? items.filter(item => !removed.has(item.turn)) : items
+        }, [items, cuts])
+        if (items === visible || !React.isValidElement(view)) return view
+        return React.cloneElement(view, null, ...children.map(child =>
+          child === rail ? React.cloneElement(child, { items: visible }) : child))
+      }
+    }
+
     /** 取一个槽项组件的渲染函数（剥掉 memo / forwardRef）。 */
     function rendererOf(component) {
       if (typeof component === 'function') return component
@@ -9313,11 +9468,11 @@ window.__ModuleLoader__.load({
           return React.cloneElement(row, { actions: wrapped })
         }
 
-      const takeOver = (entry) => {
+      const takeOver = (entry, wrap) => {
         if (taken.has(entry)) return false
         const official = rendererOf(entry.component)
         if (official === undefined) return false
-        const replacement = withAction(official)
+        const replacement = wrap(official)
         taken.set(entry, { original: entry.component, replacement })
         entry.component = replacement
         return true
@@ -9327,13 +9482,18 @@ window.__ModuleLoader__.load({
         for (const entry of slots.entries('conversation.chat.node')) {
           const key = entry?.options?.key
           if (key === undefined || !keys.has(key)) continue
-          takeOver(entry)
+          takeOver(entry, withAction)
+        }
+        for (const entry of slots.entries('conversation.view') ?? []) {
+          if (entry?.options?.id === 'chat') takeOver(entry, withRewindTurns)
         }
       }
       sync()
       const unsubscribe = typeof slots.subscribe === 'function' ? slots.subscribe('conversation.chat.node', sync) : undefined
+      const offView = slots.subscribe?.('conversation.view', sync)
       return () => {
         if (typeof unsubscribe === 'function') unsubscribe()
+        if (typeof offView === 'function') offView()
         for (const [entry, record] of taken) {
           if (entry.component === record.replacement) entry.component = record.original
         }
@@ -9341,6 +9501,7 @@ window.__ModuleLoader__.load({
         releaseRewindHiding()
         rewindLoading.clear()
         rewindCuts.clear()
+        cutListeners.clear()
         rewindRetries.clear()
       }
     }

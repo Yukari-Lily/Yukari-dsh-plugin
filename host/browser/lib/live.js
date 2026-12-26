@@ -2,8 +2,8 @@ import { WebSocketServer, WebSocket } from 'ws'
 import { BODY_LIMITS, messageOf } from '../../shared/http.js'
 
 /** HTTP fallback and the live transport return the same small, explicit reply. */
-export async function dispatch(browser, action) {
-  const result = await browser.control(action)
+export async function dispatch(browser, action, signal) {
+  const result = await browser.control(action, signal)
   if (action.type === 'copy' || action.type === 'cut') return { ok: true, selection: result }
   if (action.type === 'hover') return { ok: true, cursor: result?.cursor ?? null }
   if (action.type === 'cursor') return { ok: true, cursor: result ?? null }
@@ -94,7 +94,7 @@ function connect(ws, browser, lifetime) {
     pending++
     // The manager orders events on its input lane. Do not wait for a network
     // reply to one event before accepting the next key or pointer release.
-    dispatch(browser, action).then(
+    dispatch(browser, action, signal).then(
       reply => send({ id, ...reply }),
       error => send({ id, ok: false, status: error.status ?? 400, error: messageOf(error) }),
     ).finally(() => { pending--; wake?.() })

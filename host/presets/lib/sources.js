@@ -20,6 +20,10 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { BUILTIN_PRESETS, clone, normalizeRows } from './definition.js'
+import { revisionOf } from '../../shared/revision.js'
+
+export const presetRevision = (source, entry) =>
+  revisionOf(source, entry.id, entry.name, entry.description, entry.order, entry.plugins)
 
 /** The Loader row that declares one preset. */
 const PRESET_PACKAGE = '@deepseek-ai/dsh-agent-preset'
@@ -135,7 +139,7 @@ function noteOf(note) {
  */
 export async function classify(ctx, request) {
   const { storeEntries = [], dshHome } = request
-  const declared = declaredPresets(ctx)
+  const declared = request.declared ?? declaredPresets(ctx)
   let roster = []
   let rosterError = null
   try {
@@ -211,6 +215,7 @@ export async function classify(ctx, request) {
       description: rawDescription,
       order: typeof orderCandidate === 'number' && Number.isFinite(orderCandidate) ? orderCandidate : null,
       source,
+      revision: stored || row ? presetRevision(source, stored ?? row.config) : undefined,
       isDefault: id === defaultId,
       broken,
       rows: Array.isArray(plugins) ? countRows(plugins) : null,

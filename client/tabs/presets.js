@@ -128,17 +128,20 @@ function PresetsTab({ t, sources }) {
     run('get', async () => {
       const payload = await getJson(`${API.presets}/get?id=${encodeURIComponent(item.id)}`, signal)
       if (!alive.current) return
+      if (!payload.item?.canEdit || !Array.isArray(payload.plugins)) throw new Error(t('host_preset-stale'))
+      const current = payload.item
       setComposition(null)
       setAdvanced(null)
       setJsonError('')
       setDraft({
         mode: 'edit',
-        declared: item.source !== 'store',
-        id: item.id,
-        name: item.name ?? '',
-        description: item.description ?? '',
-        order: item.order === null || item.order === undefined ? '' : String(item.order),
-        plugins: payload.plugins ?? [],
+        revision: current.revision,
+        declared: current.source !== 'store',
+        id: current.id,
+        name: current.name ?? '',
+        description: current.description ?? '',
+        order: current.order === null || current.order === undefined ? '' : String(current.order),
+        plugins: payload.plugins,
         template: null,
       })
       setView('edit')
@@ -157,6 +160,7 @@ function PresetsTab({ t, sources }) {
       if (draft === null) return
       const body = {
         id: draft.id.trim(),
+        revision: draft.revision,
         name: draft.name.trim(),
         description: draft.description.trim(),
         plugins: draft.plugins,
@@ -171,9 +175,9 @@ function PresetsTab({ t, sources }) {
       await load()
     })
 
-  const removeItem = (id) =>
+  const removeItem = ({ id, revision }) =>
     run('delete', async () => {
-      await postJson(`${API.presets}/delete`, { id }, signal)
+      await postJson(`${API.presets}/delete`, { id, revision }, signal)
       if (!alive.current) return
       setConfirmId('')
       show('delete', t('pDeleted'))
@@ -504,8 +508,8 @@ function PresetsTab({ t, sources }) {
 
   if (view === 'edit' && draft !== null) {
     return h(
-      'div',
-      { className: 'yk-body' },
+      'fieldset',
+      { className: 'yk-body yk-presetEditor', disabled: busy === 'save' },
       h(Failure, { t, name: 'presets', error: failure, onRetry: () => load() }),
       editorHeader(),
       h(
@@ -682,7 +686,7 @@ function PresetsTab({ t, sources }) {
         flash?.key === 'save' ? h('span', { className: 'yk-flash' }, flash.text) : null,
         h(
           'button',
-          { type: 'button', className: 'yk-btn yk-btn-solid', onClick: save, disabled: busyNow },
+          { type: 'button', className: 'yk-btn yk-btn-solid', onClick: save, disabled: busyNow || advanced !== null },
           busy === 'save' ? h(Spinner, { size: 13 }) : null,
           t('pSave'),
         ),
@@ -771,7 +775,7 @@ function PresetsTab({ t, sources }) {
                           busy,
                           confirmLabel: t('pDelete'),
                           onCancel: () => setConfirmId(''),
-                          onConfirm: () => removeItem(item.id),
+                          onConfirm: () => removeItem(item),
                         })
                       : h(
                           React.Fragment,

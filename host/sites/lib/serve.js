@@ -11,9 +11,11 @@ import { createReadStream } from 'node:fs'
 import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { streamToResponse } from '../../shared/http.js'
+import { fileTag } from '../../shared/revision.js'
 
 /** 站点目录名规则，与 store 发布时用的那份一致。 */
 import { SLUG, excluded } from './policy.js'
+import { readPropfind, responseXml } from './dav.js'
 
 /** 发布根支持的方法。写方法不在这里，仍由调用方按 405 拒绝。 */
 const ALLOWED_METHODS = new Set(['GET', 'HEAD', 'OPTIONS', 'PROPFIND'])
@@ -56,8 +58,6 @@ const MIME = {
   '.mp3': 'audio/mpeg',
 }
 
-const XML_ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }
-
 /** 空响应；状态码自己说明问题。 */
 function send(res, status, headers = {}) {
   res.statusCode = status
@@ -76,7 +76,8 @@ function sendOptions(res) {
 }
 
 /** PROPFIND 207 响应。 */
-function sendMultiStatus(res, entries) {
+function sendMultiStatus(res, entries, query) {
+  if (query.remaining < 0) return send(res, 507)
   const body = `<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">${entries.join('')}</D:multistatus>`
   res.statusCode = 207
   res.setHeader('content-type', 'application/xml; charset=utf-8')
@@ -90,6 +91,7 @@ async function sendFile(req, res, file, info) {
   res.statusCode = 200
   res.setHeader('content-type', contentType(file))
   res.setHeader('content-length', String(info.size))
+  res.setHeader('etag', fileTag(info))
   res.setHeader('cache-control', 'no-cache')
   res.setHeader('x-content-type-options', 'nosniff')
   if (req.method === 'HEAD') {
@@ -97,11 +99,6 @@ async function sendFile(req, res, file, info) {
     return
   }
   await streamToResponse(createReadStream(file), res)
-}
-
-/** Escape text that is placed in XML element bodies. */
-function xmlEscape(value) {
-  return String(value).replace(/[&<>"']/g, (character) => XML_ENTITIES[character])
 }
 
 /** 常用类型；未知后缀按二进制流。 */
@@ -223,7 +220,7 @@ async function loadSiteGallery(realRoot, slug, cache) {
   if (manifestInfo === null || !manifestInfo.isFile()) return null
 
   const cacheKey = `${realRoot}\0${slug}`
-  const signature = `${manifestFile}\0${manifestInfo.size}\0${manifestInfo.mtimeMs}`
+  const signature = `${manifestFile}\0${manifestInfo.ino}:${manifestInfo.size}:${manifestInfo.mtimeMs}:${manifestInfo.ctimeMs}`
   const cached = cache.get(cacheKey)
   if (cached !== undefined && cached.signature === signature) return cached.gallery
 
@@ -267,6 +264,40 @@ async function loadSiteGallery(realRoot, slug, cache) {
   return gallery
 }
 
+async function mapLimited(items, fn) {
+  const results = []
+  let next = 0
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++
+      results[index] = await fn(items[index])
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(8, items.length) }, worker))
+  return results
+}
+
+/** Coalesce simultaneous image reads. A new directory listing is a refresh
+ * boundary, and a publish or withdrawal invalidates all shared numbering. */
+function galleryIndex(store) {
+  const manifests = new Map(), lists = new Map()
+  let generation = store.generation
+  return (slug, refresh = false) => {
+    if (generation !== store.generation) {
+      generation = store.generation
+      manifests.clear()
+      lists.clear()
+    }
+    const cached = lists.get(slug)
+    if (!refresh && cached && cached.until > Date.now()) return cached.promise
+    if (lists.size >= 8) lists.delete(lists.keys().next().value)
+    if (manifests.size > 512) manifests.clear()
+    const promise = loadFlatGallery(store, slug, manifests)
+    lists.set(slug, { promise, until: Date.now() + 1500 })
+    return promise
+  }
+}
+
 /**
  * Build the flat image list from every published site with a usable album index.
  * The requested site comes first, then the other gallery sites by slug. Images
@@ -290,7 +321,8 @@ async function loadFlatGallery(store, slug, cache) {
 
   const sources = []
   const seen = new Set()
-  for (const gallery of [requested, ...await Promise.all(siblings.map((name) => loadSiteGallery(realRoot, name, cache)))]) {
+  const others = await mapLimited(siblings, name => loadSiteGallery(realRoot, name, cache))
+  for (const gallery of [requested, ...others]) {
     if (gallery === null) continue
     for (const source of gallery.entries) {
       if (seen.has(source.target)) continue
@@ -322,14 +354,14 @@ async function statFlatEntry(entry, realRoot) {
  * @returns null when the request is not on the virtual view; `{ status }` for a
  *          missing virtual file; otherwise the gallery and optional image entry.
  */
-async function resolveFlatGallery(store, parts, cache) {
+async function resolveFlatGallery(parts, getGallery, refresh) {
   if (parts.length < 2 || parts[1] !== FLAT_GALLERY_DIR) return null
-  const gallery = await loadFlatGallery(store, parts[0], cache)
+  const gallery = await getGallery(parts[0], refresh)
   if (gallery === null) return null
   if (parts.length > 3) return { status: 404 }
   if (parts.length === 3) {
-    const entry = gallery.entries.find((item) => item.name === parts[2])
-    if (entry === undefined) return { status: 404 }
+    const entry = gallery.entries[Number.parseInt(parts[2], 10) - 1]
+    if (!entry || entry.name !== parts[2]) return { status: 404 }
     return { gallery, entry }
   }
   return { gallery, entry: null }
@@ -365,52 +397,32 @@ function hrefOf(prefix, parts, info) {
   return `${prefix}/${encoded}${info.isDirectory() ? '/' : ''}`
 }
 
-/** Read the Depth header. Missing means infinity, as RFC 4918 requires for PROPFIND. */
-function parseDepth(value) {
-  if (value === undefined) return Infinity
-  const text = String(value).trim().toLowerCase()
-  if (text === '0') return 0
-  if (text === '1') return 1
-  if (text === 'infinity') return Infinity
-  return null
+const albumInfo = gallery => ({ isDirectory: () => true, mtimeMs: gallery.albumInfo.mtimeMs })
+
+async function collectGallery(gallery, href, query, out, listChildren) {
+  out.push(responseXml(query, { href, name: FLAT_GALLERY_DIR, info: albumInfo(gallery) }))
+  if (!listChildren) return
+  const rows = await mapLimited(gallery.entries, async entry => {
+    if (query.remaining < 0) return
+    const file = await statFlatEntry(entry, gallery.realRoot)
+    return file && responseXml(query, {
+      href: href + encodeURIComponent(entry.name), name: entry.name, info: file.info, type: contentType(file.target),
+    })
+  })
+  for (const row of rows) if (row) out.push(row)
 }
 
-/** One `<D:response>` entry with the properties this read-only server exposes. */
-function responseXml({ href, name, info, target }) {
-  const directory = info.isDirectory()
-  const props = [
-    `<D:displayname>${xmlEscape(name)}</D:displayname>`,
-    `<D:resourcetype>${directory ? '<D:collection/>' : ''}</D:resourcetype>`,
-    `<D:getlastmodified>${xmlEscape(new Date(info.mtimeMs).toUTCString())}</D:getlastmodified>`,
-  ]
-  if (!directory) {
-    const tag = `"${info.size.toString(16)}-${Math.trunc(info.mtimeMs).toString(16)}"`
-    props.push(
-      `<D:getcontentlength>${info.size}</D:getcontentlength>`,
-      `<D:getcontenttype>${xmlEscape(contentType(target))}</D:getcontenttype>`,
-      `<D:getetag>${xmlEscape(tag)}</D:getetag>`,
-    )
-  }
-  return `<D:response><D:href>${xmlEscape(href)}</D:href><D:propstat><D:prop>${props.join('')}</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`
-}
-
-/**
- * Collect the target and, when asked, its children.
- * Symlinks and names the static handler would refuse never enter the listing.
- * @param target - absolute filesystem path.
- * @param parts - decoded path segments below the publish root.
- * @param info - stat result for target.
- * @param href - encoded href of target.
- * @param depth - 0, 1 or Infinity.
- * @param out - accumulates `<D:response>` fragments.
- */
-async function collect(target, parts, info, href, depth, out) {
-  out.push(responseXml({ href, name: parts[parts.length - 1], info, target }))
-  if (!info.isDirectory() || depth === 0) return
+/** Only expose children that the static handler would serve. */
+async function collect(target, parts, info, href, query, out, gallery = null) {
+  out.push(responseXml(query, { href, name: parts.at(-1), info, type: contentType(target) }))
+  if (!info.isDirectory() || query.depth === 0) return
+  if (gallery) await collectGallery(gallery, href + FLAT_GALLERY_DIR + '/', query, out, query.depth === Infinity)
 
   const entries = await readdir(target, { withFileTypes: true }).catch(() => [])
   entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
   for (const entry of entries) {
+    if (query.remaining < 0) break
+    if (gallery && entry.name === FLAT_GALLERY_DIR) continue
     const childParts = [...parts, entry.name]
     if (badSegment(entry.name) || excluded(childParts.join('/'))) continue
     if (entry.isSymbolicLink()) continue
@@ -421,10 +433,10 @@ async function collect(target, parts, info, href, depth, out) {
     if (!childInfo.isFile() && !childInfo.isDirectory()) continue
 
     const childHref = `${href}${encodeURIComponent(entry.name)}${childInfo.isDirectory() ? '/' : ''}`
-    if (childInfo.isDirectory() && depth === Infinity) {
-      await collect(childTarget, childParts, childInfo, childHref, depth, out)
+    if (childInfo.isDirectory() && query.depth === Infinity) {
+      await collect(childTarget, childParts, childInfo, childHref, query, out)
     } else {
-      out.push(responseXml({ href: childHref, name: entry.name, info: childInfo, target: childTarget }))
+      out.push(responseXml(query, { href: childHref, name: entry.name, info: childInfo, type: contentType(childTarget) }))
     }
   }
 }
@@ -436,7 +448,7 @@ async function collect(target, parts, info, href, depth, out) {
  * @returns `(req, res) => Promise<void>`。
  */
 export function siteHandler(store, prefix) {
-  const flatCache = new Map()
+  const getGallery = galleryIndex(store)
   return async (req, res) => {
     await store.init()
     const method = req.method
@@ -452,20 +464,20 @@ export function siteHandler(store, prefix) {
       return
     }
 
-    const flat = await resolveFlatGallery(store, parsed.parts, flatCache)
+    const query = method === 'PROPFIND' ? await readPropfind(req) : null
+    if (query?.status) {
+      req.resume?.()
+      send(res, query.status)
+      return
+    }
+    const flat = await resolveFlatGallery(parsed.parts, getGallery, query !== null && parsed.parts.length === 2)
     if (flat !== null) {
       if (flat.status !== undefined) {
         send(res, flat.status)
         return
       }
       const collectionParts = parsed.parts.slice(0, 2)
-      const collectionInfo = {
-        isDirectory: () => true,
-        isFile: () => false,
-        mtimeMs: flat.gallery.albumInfo.mtimeMs,
-        size: 0,
-      }
-      const collectionHref = hrefOf(prefix, collectionParts, collectionInfo)
+      const collectionHref = hrefOf(prefix, collectionParts, albumInfo(flat.gallery))
 
       if (method === 'OPTIONS') {
         if (flat.entry !== null && await statFlatEntry(flat.entry, flat.gallery.realRoot) === null) {
@@ -476,50 +488,19 @@ export function siteHandler(store, prefix) {
         return
       }
 
-      if (method === 'PROPFIND') {
-        const depth = parseDepth(req.headers?.depth)
-        if (depth === null) {
-          send(res, 400)
-          return
-        }
-        req.resume?.()
+      if (query) {
         const entries = []
         if (flat.entry === null) {
-          entries.push(responseXml({
-            href: collectionHref,
-            name: FLAT_GALLERY_DIR,
-            info: collectionInfo,
-            target: flat.gallery.albumFile,
-          }))
-          if (depth !== 0) {
-            const files = await Promise.all(flat.gallery.entries.map(async (entry) => ({
-              entry,
-              file: await statFlatEntry(entry, flat.gallery.realRoot),
-            })))
-            for (const { entry, file } of files) {
-              if (file === null) continue
-              entries.push(responseXml({
-                href: `${collectionHref}${encodeURIComponent(entry.name)}`,
-                name: entry.name,
-                info: file.info,
-                target: file.target,
-              }))
-            }
-          }
+          await collectGallery(flat.gallery, collectionHref, query, entries, query.depth !== 0)
         } else {
           const file = await statFlatEntry(flat.entry, flat.gallery.realRoot)
-          if (file === null) {
-            send(res, 404)
-            return
-          }
-          entries.push(responseXml({
-            href: `${collectionHref}${encodeURIComponent(flat.entry.name)}`,
-            name: flat.entry.name,
-            info: file.info,
-            target: file.target,
+          if (!file) return send(res, 404)
+          entries.push(responseXml(query, {
+            href: collectionHref + encodeURIComponent(flat.entry.name), name: flat.entry.name,
+            info: file.info, type: contentType(file.target),
           }))
         }
-        sendMultiStatus(res, entries)
+        sendMultiStatus(res, entries, query)
         return
       }
 
@@ -551,18 +532,12 @@ export function siteHandler(store, prefix) {
       return
     }
 
-    if (method === 'PROPFIND') {
-      const depth = parseDepth(req.headers?.depth)
-      if (depth === null) {
-        send(res, 400)
-        return
-      }
-      // PROPFIND bodies carry the requested property list. Returning the fixed
-      // read-only property set is valid for every client, so discard the body.
-      req.resume?.()
+    if (query) {
       const entries = []
-      await collect(resolved.target, parsed.parts, resolved.info, hrefOf(prefix, parsed.parts, resolved.info), depth, entries)
-      sendMultiStatus(res, entries)
+      const gallery = parsed.parts.length === 1 && query.depth !== 0 && resolved.info.isDirectory()
+        ? await getGallery(parsed.parts[0], true) : null
+      await collect(resolved.target, parsed.parts, resolved.info, hrefOf(prefix, parsed.parts, resolved.info), query, entries, gallery)
+      sendMultiStatus(res, entries, query)
       return
     }
 

@@ -34,6 +34,7 @@
 .yk-navTab[aria-selected="true"] { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-active); }
 .yk-navTab:focus-visible, .yk-btn:focus-visible, .yk-cardAction:focus-visible { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
 .yk-tabPanel, .yk-body { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.yk-presetEditor { margin: 0; padding: 0; border: 0; }
 /* 标签页保活会给非当前页加 hidden；作者样式里的 display: flex 会盖掉浏览器默认的
    [hidden] { display: none }，必须自己写一条，否则所有访问过的页面会堆在一起。 */
 .yk-tabPanel[hidden] { display: none; }

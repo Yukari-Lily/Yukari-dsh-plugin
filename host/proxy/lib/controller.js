@@ -7,6 +7,7 @@
  * @module @local/ss-proxy/controller
  */
 import crypto from 'node:crypto'
+import { isIPv6 } from 'node:net'
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
@@ -64,13 +65,13 @@ function normalizeMethod(value, fallback) {
 
 /** Read `host:port` for the probe. */
 function parseTestTarget(value) {
-  const text = String(value ?? '').trim()
-  if (text.length === 0) return parseTestTarget(DEFAULT_TEST_TARGET)
-  const bracket = /^\[([^\]]+)\]:(\d+)$/.exec(text)
-  if (bracket !== null) return { host: bracket[1], port: Number(bracket[2]) }
-  const index = text.lastIndexOf(':')
-  if (index === -1) return { host: text, port: 80 }
-  return { host: text.slice(0, index), port: Number(text.slice(index + 1)) }
+  const text = String(value ?? '').trim() || DEFAULT_TEST_TARGET
+  const match = /^(?:\[([^\]]+)\]|([^\s:/?#@\[\]\\]+))(?::(\d{1,5}))?$/.exec(text)
+  const port = Number(match?.[3] ?? 80)
+  if (!match || (match[1] && !isIPv6(match[1])) || port < 1 || port > 65535) {
+    throw appError('测试地址或端口无效。', 'proxy-target-invalid', undefined, 400)
+  }
+  return { host: match[1] ?? match[2], port }
 }
 
 /** Turn any thrown value into a message. */
@@ -1000,7 +1001,10 @@ export class ProxyController {
    * @param id - node to test, default the active one.
    */
   async test(target, id) {
-    const destination = parseTestTarget(target)
+    return this.#testNode(parseTestTarget(target), id)
+  }
+
+  async #testNode(destination, id) {
     const node = id !== undefined && id !== null && id !== '' ? this.#find(id) : this.#active()
     if (node === null) throw new Error('configure the Shadowsocks node first')
     try {
@@ -1016,14 +1020,15 @@ export class ProxyController {
     }
   }
 
-  /** Test every node, at most {@link TEST_CONCURRENCY} at a time; never throws. */
+  /** Validate once. Invalid input must not be treated as a failed active node. */
   async testAll(target) {
+    const destination = parseTestTarget(target)
     const queue = [...this.#state.nodes]
     const worker = async () => {
       while (queue.length > 0) {
         const node = queue.shift()
         try {
-          await this.test(target, node.id)
+          await this.#testNode(destination, node.id)
         } catch {
           // Recorded on the node by `test`.
         }

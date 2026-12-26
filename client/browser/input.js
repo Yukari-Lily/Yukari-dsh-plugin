@@ -1,15 +1,21 @@
 const castFlags = e => ({ alt: e.altKey, control: e.ctrlKey, meta: e.metaKey, shift: e.shiftKey })
 
-// Leading events go out immediately. Keep at most two requests in
-// flight, accumulating wheel distance and replacing obsolete positions.
+// Leading events go out immediately. Keep at most two requests in flight,
+// accumulating wheel distance and replacing obsolete pointer positions so
+// clicks and drags never stall behind a backlog of stale hovers.
 function castMotion(send, onHover) {
   let pending, latest, inFlight = 0
-  const flush = () => {
-    if (!pending) return
+  const withAge = args => {
+    if (typeof args?.t !== 'number') return args
+    const { t, ...rest } = args
+    return { ...rest, age: Math.max(0, Math.round(performance.now() - t)) }
+  }
+  const flush = (boundary = false) => {
+    if (!pending || (!boundary && inFlight >= 2)) return
     const event = latest = pending
     pending = undefined
     inFlight++
-    send(event.type, event.args).then(reply => {
+    send(event.type, withAge(event.args)).then(reply => {
       if (reply && event === latest && event.type === 'hover') onHover(reply.cursor)
     }).finally(() => {
       inFlight--
@@ -25,7 +31,9 @@ function castMotion(send, onHover) {
       pending = { type, args }
       if (inFlight < 2) flush()
     },
-    flush,
+    // The last held sample must be enqueued *before* pointerup, even if
+    // the previous two samples have not been acknowledged yet.
+    finish: () => flush(true),
     clear() { pending = latest = undefined },
   }
 }
@@ -38,6 +46,7 @@ function useCastInput({ stage, screen, input, address, send, version, zoomBy }) 
   const move = React.useMemo(() => castMotion(send, cursor => {
     if (screen.current && !drag.current) screen.current.style.cursor = cursor || 'default'
   }), [version])
+  const ageOf = e => Math.max(0, Math.round(performance.now() - e.timeStamp))
   const point = e => {
     const box = screen.current.getBoundingClientRect()
     const unit = value => Math.max(0, Math.min(1, value))
@@ -78,15 +87,15 @@ function useCastInput({ stage, screen, input, address, send, version, zoomBy }) 
     if (!down || down.id !== e.pointerId) return
     drag.current = null
     if (down.version !== version) return
-    if (down.touch) wheel.flush()
-    else move.flush()
+    if (!down.touch) move.finish()
+    wheel.finish()
     if (down.touch) {
       if (!cancel && !down.scroll) {
         focusAt(e)
-        send('click', { ...point(e), double: down.clickCount === 2 })
+        send('click', { ...point(e), double: down.clickCount === 2, age: ageOf(e) })
       }
     } else {
-      send('up', { ...point(e), ...castFlags(e), button: down.button, clickCount: down.clickCount })
+      send('up', { ...point(e), ...castFlags(e), button: down.button, clickCount: down.clickCount, age: ageOf(e) })
     }
   }
   const canvasProps = {
@@ -95,8 +104,8 @@ function useCastInput({ stage, screen, input, address, send, version, zoomBy }) 
       if (!version || !e.isPrimary || e.button < 0 || e.button > 2) return
       e.preventDefault()
       e.currentTarget.setPointerCapture(e.pointerId)
-      move.clear()
-      wheel.flush()
+      move.finish()
+      wheel.finish()
       const prev = last.current
       const repeat = prev?.version === version && Date.now() - prev.time < 400 &&
         Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 5 && prev.button === e.button
@@ -107,7 +116,7 @@ function useCastInput({ stage, screen, input, address, send, version, zoomBy }) 
       drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, version, touch, button, clickCount }
       if (touch) return
       focusAt(e)
-      send('down', { ...point(e), ...castFlags(e), button, buttons: e.buttons, clickCount })
+      send('down', { ...point(e), ...castFlags(e), button, buttons: e.buttons, clickCount, age: ageOf(e) })
     },
     onPointerMove: e => {
       if (!version || !e.isPrimary) return
@@ -119,8 +128,8 @@ function useCastInput({ stage, screen, input, address, send, version, zoomBy }) 
           Object.assign(down, { x: e.clientX, y: e.clientY, scroll: true })
         }
       } else if (down) {
-        move.push('move', { ...point(e), ...castFlags(e), button: down.button, buttons: e.buttons })
-      } else if (e.pointerType !== 'touch') move.push('hover', { ...point(e), ...castFlags(e) })
+        move.push('move', { ...point(e), ...castFlags(e), button: down.button, buttons: e.buttons, t: e.timeStamp })
+      } else if (e.pointerType !== 'touch') move.push('hover', { ...point(e), ...castFlags(e), t: e.timeStamp })
     },
     onPointerUp: e => release(e),
     onPointerCancel: e => release(e, true),

@@ -401,12 +401,15 @@ export function createRewind({ ctx, store }) {
     const workspaceRoot = workspaceRootOf(session)
     const cwd = await workingDirectoryOf(exec)
     const receipts = []
+    const seen = new Set()
     for (const entry of targets) {
       if (!path.isAbsolute(entry) && typeof cwd !== 'string') {
         receipts.push({ target: entry, skipped: 'no-cwd' })
         continue
       }
-      const target = path.isAbsolute(entry) ? entry : path.resolve(cwd, entry)
+      const target = path.isAbsolute(entry) ? path.resolve(entry) : path.resolve(cwd, entry)
+      if (seen.has(target)) continue
+      seen.add(target)
       receipts.push({ target, anchorSeq, ...(await store.capture({ sessionId, anchorSeq, workspaceRoot, target })) })
     }
     return receipts
@@ -422,12 +425,14 @@ export function createRewind({ ctx, store }) {
     const session = exec?.agent?.session
     const sessionId = session?.id
     // Other tools may have appended events while this one was running.
-    const fresh = (Array.isArray(receipts) ? receipts : []).filter((receipt) => receipt.stored === true && !receipt.reused)
+    const fresh = (Array.isArray(receipts) ? receipts : []).filter((receipt) => receipt.stored === true && (!receipt.reused || receipt.renewed))
     const anchorSeq = fresh.find((item) => Number.isSafeInteger(item.anchorSeq))?.anchorSeq
     if (typeof sessionId !== 'string' || !Number.isSafeInteger(anchorSeq)) return { dropped: 0 }
     const targets = fresh.map((receipt) => receipt.target)
-    const dropIfMissing = fresh.filter((receipt) => receipt.existed === false).map((receipt) => receipt.target)
-    return store.confirm({ sessionId, anchorSeq, targets, dropIfMissing, failed: result?.isError === true })
+    const dropIfMissing = fresh.filter((receipt) => !receipt.reused && receipt.existed === false).map((receipt) => receipt.target)
+    const expectedText = exec.name === 'write' ? exec.arguments?.content
+      : exec.name === 'str_replace_editor' && exec.arguments?.command === 'create' ? exec.arguments.file_text : undefined
+    return store.confirm({ sessionId, anchorSeq, targets, dropIfMissing, failed: result?.isError !== false, expectedText })
   }
 
   // A restore and its log marker form one operation, even across multiple viewers.

@@ -4,6 +4,8 @@
  * 这些用例全部对着临时 `$DSH_HOME` 跑，不碰真实的技能目录。
  */
 import test from 'node:test'
+import fs from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -421,6 +423,72 @@ test('modifying a bundle attachment changes revision and blocks stale delete', a
     await writeFile(path.join(home, 'skills', 'pkg', 'references', 'note.md'), 'updated attachment content!\n')
     await assert.rejects(removeSkill('pkg', 'bundle', item), { appCode: 'skill-stale' })
     assert.equal((await readSkill('pkg', 'bundle')).item.revision === item.revision, false)
+  })
+})
+
+for (const form of ['file', 'bundle']) {
+  test(`readSkill cannot pair old text with the revision of a concurrent ${form} edit`, async t => {
+    await withHome(async () => {
+      const { root } = libraries()
+      const file = form === 'file' ? path.join(root, 'swap.md') : path.join(root, 'swap', 'SKILL.md')
+      await mkdir(path.dirname(file), { recursive: true })
+      await writeFile(file, SKILL('swap', 'First.'))
+      const [selected] = await scan()
+      const originalOpen = fs.open
+      let replaced = false
+      const hook = t.mock.method(fs, 'open', async (...args) => {
+        const handle = await originalOpen(...args)
+        const close = handle.close.bind(handle)
+        handle.close = async () => {
+          await close()
+          if (!replaced && args[0] === file) {
+            replaced = true
+            await writeFile(file, SKILL('swap', 'Newer on disk.'))
+          }
+        }
+        return handle
+      })
+      syncBuiltinESMExports()
+      try {
+        await assert.rejects(readSkill('swap', form, selected), { appCode: 'skill-stale' })
+        assert.equal(replaced, true)
+      } finally {
+        hook.mock.restore()
+        syncBuiltinESMExports()
+      }
+      await assert.rejects(saveSkill('swap', form, SKILL('swap'), selected), { appCode: 'skill-stale' })
+      assert.equal(await readFile(file, 'utf8'), SKILL('swap', 'Newer on disk.'))
+    })
+  })
+}
+
+test('an edit beyond the skill header changes the revision even on a coarse clock', async t => {
+  await withHome(async () => {
+    const { root } = libraries()
+    await mkdir(root, { recursive: true })
+    const file = path.join(root, 'large.md')
+    const prefix = SKILL('large') + 'x'.repeat(80 * 1024)
+    await writeFile(file, prefix + 'A')
+    const [first] = await scan()
+    assert.equal((await readSkill('large', 'file', first)).text, prefix + 'A')
+    const original = await fs.lstat(file)
+    await writeFile(file, prefix + 'B')
+    const { open, lstat } = fs
+    const statHook = t.mock.method(fs, 'lstat', (name, ...rest) => name === file ? Promise.resolve(original) : lstat(name, ...rest))
+    const openHook = t.mock.method(fs, 'open', async (name, ...rest) => {
+      const handle = await open(name, ...rest)
+      if (name === file) handle.stat = async () => original
+      return handle
+    })
+    syncBuiltinESMExports()
+    try {
+      await assert.rejects(saveSkill('large', 'file', SKILL('large'), first), { appCode: 'skill-stale' })
+      assert.equal(await readFile(file, 'utf8'), prefix + 'B')
+    } finally {
+      openHook.mock.restore()
+      statHook.mock.restore()
+      syncBuiltinESMExports()
+    }
   })
 })
 

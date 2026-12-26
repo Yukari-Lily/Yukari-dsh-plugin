@@ -32,7 +32,14 @@ import {
   readMeta,
 } from './lib/definition.js'
 import { readStore, storePath, writeStore } from './lib/store.js'
-import { classify, declaredPresets, readComposition, resolveTemplate } from './lib/sources.js'
+import { classify, declaredPresets, presetRevision, readComposition, resolveTemplate } from './lib/sources.js'
+import { revisionOf } from '../shared/revision.js'
+
+const stalePreset = () => appError('预设已变化，请保留草稿后刷新。', 'preset-stale', undefined, 409)
+
+function checkRevision(body, source, entry) {
+  if (body.revision !== undefined && body.revision !== presetRevision(source, entry)) throw stalePreset()
+}
 
 /** JSON API prefix served to the panel. */
 export const API_PATH = '/presets/api'
@@ -181,14 +188,13 @@ export async function apply(ctx) {
   /* ------------------------------------------------------------------- reads */
 
   /** Roster + store state, the one payload every panel view starts from. */
-  async function state() {
-    refreshStore()
-    const classified = await classify(ctx, { storeEntries: store.entries, dshHome })
+  async function state(snapshot = readStore(file), declared) {
+    const classified = await classify(ctx, { storeEntries: snapshot.entries, declared, dshHome })
     return {
       ok: true,
       path: file,
-      exists: store.exists,
-      storeError: store.error,
+      exists: snapshot.exists,
+      storeError: snapshot.error,
       conflicts: [...conflicts.entries()].map(([id, reason]) => ({ id, reason })),
       items: classified.items.map((item) => ({
         ...item,
@@ -205,7 +211,7 @@ export async function apply(ctx) {
   /** Resolve one preset's rows, refusing when there is no structure. */
   function templateOf(id) {
     const declared = declaredPresets(ctx)
-    return resolveTemplate(ctx, { id, storeEntries: store.entries, declared, dshHome })
+    return resolveTemplate(ctx, { id, storeEntries: readStore(file).entries, declared, dshHome })
   }
 
   /** Ids the registry already publishes, for duplicate checks. */
@@ -221,6 +227,14 @@ export async function apply(ctx) {
   /** Re-read the file: an external editor owns it as much as this panel does. */
   function refreshStore() {
     store = readStore(file)
+  }
+
+  // Registration may yield to a different editor. Recheck the whole store
+  // immediately before publishing, including presets outside this request.
+  function commitStore(entries) {
+    const latest = readStore(file)
+    if (latest.error || latest.exists !== store.exists || revisionOf(latest.entries) !== revisionOf(store.entries)) throw stalePreset()
+    writeStore(file, entries)
   }
 
   function assertWritable() {
@@ -253,9 +267,10 @@ export async function apply(ctx) {
     try {
       // Every existing entry is kept, damaged ones included: a write must never
       // drop a preset the panel merely could not register.
-      writeStore(file, [...store.entries, entry])
+      commitStore([...store.entries, entry])
     } catch (error) {
       await releaseEntry(definition.id)
+      if (error.appCode === 'preset-stale') throw error
       throw new Error(`注册成功但存档写入失败：${messageOf(error)}`)
     }
     store = readStore(file)
@@ -274,6 +289,7 @@ export async function apply(ctx) {
 
     assertWritable()
     const entry = findEntry(id)
+    checkRevision(body, 'store', entry)
     const existing = [...new Set([...(await rosterIds()), ...store.entries.map((item) => item.id)])].filter(
       (value) => value !== id,
     )
@@ -285,7 +301,7 @@ export async function apply(ctx) {
     await releaseEntry(id)
     try {
       await registerEntry(definition)
-      writeStore(file, store.entries.map((item) => (item.id === id ? { ...definition, problem: undefined } : item)))
+      commitStore(store.entries.map((item) => (item.id === id ? { ...definition, problem: undefined } : item)))
     } catch (error) {
       await releaseEntry(id)
       try {
@@ -314,7 +330,8 @@ export async function apply(ctx) {
     if (source === null) throw new Error('这个预设的组合是一段表达式，读不到逐行结构，改不了')
     const normalized = normalizeForDeclared(source)
     await editor.edit(row.entry, (current) => {
-      const next = { id: current.id, plugins: normalized }
+      checkRevision(body, 'declared', current)
+      const next = { ...current, plugins: normalized }
       const nextName = name ?? (typeof current.name === 'string' ? current.name : undefined)
       if (nextName !== undefined) next.name = nextName
       const nextDescription = description ?? (typeof current.description === 'string' ? current.description : undefined)
@@ -334,6 +351,7 @@ export async function apply(ctx) {
     // A damaged entry is still deletable: that is how a broken store gets repaired.
     const entry = store.entries.find((candidate) => candidate.id === id)
     if (entry === undefined) throw new Error(`找不到预设存档「${id}」`)
+    checkRevision(body, 'store', entry)
     if (ctx.agentPresets.defaultId === id) {
       throw appError('该预设为当前默认；请先在「设置 → 智能体预设」中将默认切换到其他模式后再删除。', 'preset-default')
     }
@@ -347,13 +365,14 @@ export async function apply(ctx) {
     const previous = definitionOf(entry)
     await releaseEntry(id)
     try {
-      writeStore(file, store.entries.filter((item) => item.id !== id))
+      commitStore(store.entries.filter((item) => item.id !== id))
     } catch (error) {
       try {
         if (entry.problem === undefined) await registerEntry(previous)
       } catch (restoreError) {
         ctx.logger?.warn?.('yukari-presets: 恢复预设 %s 失败: %s', id, messageOf(restoreError))
       }
+      if (error.appCode === 'preset-stale') throw error
       throw new Error(`存档写入失败，预设已恢复：${messageOf(error)}`)
     }
     store = readStore(file)
@@ -386,10 +405,14 @@ export async function apply(ctx) {
 
           if (req.method === 'GET' && action === 'get') {
             const id = url.searchParams.get('id') ?? ''
+            const snapshot = readStore(file)
             const declared = declaredPresets(ctx)
-            const composition = await readComposition(ctx, { id, storeEntries: store.entries, declared, dshHome })
-            const classified = await state()
+            const row = declared.rows.get(id)
+            const revision = row && presetRevision('declared', row.config)
+            const composition = await readComposition(ctx, { id, storeEntries: snapshot.entries, declared, dshHome })
+            const classified = await state(snapshot, declared)
             const item = classified.items.find((candidate) => candidate.id === id) ?? null
+            if (item?.source === 'declared' && item.revision !== revision) throw stalePreset()
             sendJson(res, 200, { ok: true, id, item, ...composition })
             return
           }
