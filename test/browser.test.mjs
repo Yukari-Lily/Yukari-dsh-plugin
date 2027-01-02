@@ -225,7 +225,7 @@ function pluginFixture(runtimeState = { status: 'ready', executablePath: '/tmp/c
   apply(ctx, { executablePath: runtimeState.executablePath, ...config }, { runtime })
   const state = async () => {
     const res = responseRecorder()
-    await routes[0].handler({ url: '/browser/api/state', method: 'GET' }, res)
+    await routes[0].handler({ url: '/browser/api/state', method: 'GET' }, res, { principal: { kind: 'owner' } })
     return { res, state: JSON.parse(res.body).state }
   }
   return { tools, route: routes[0], cleanups, state }
@@ -254,7 +254,7 @@ test('plugin mount registers all existing tools and guarded runtime endpoints', 
   assert.equal(JSON.parse(res.body).state.running, false)
   assert.equal(res.headers['cache-control'], 'no-store')
   const wrongMethod = responseRecorder()
-  await route.handler({ ...req, method: 'POST' }, wrongMethod)
+  await route.handler({ ...req, method: 'POST' }, wrongMethod, { principal: { kind: 'owner' } })
   assert.equal(wrongMethod.statusCode, 405)
 })
 
@@ -271,7 +271,7 @@ test('runtime API applies connection rejection before handling requests', async 
   const { route, state } = pluginFixture()
   await state() // Let the mount-time verification settle.
   const retry = responseRecorder()
-  await route.handler({ url: '/browser/api/install/retry', method: 'POST' }, retry)
+  await route.handler({ url: '/browser/api/install/retry', method: 'POST' }, retry, { principal: { kind: 'owner' } })
   assert.equal(retry.statusCode, 200)
   assert.equal(JSON.parse(retry.body).state.status, 'ready')
 })

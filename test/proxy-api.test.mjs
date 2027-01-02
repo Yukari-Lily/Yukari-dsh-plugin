@@ -73,7 +73,7 @@ async function mount(t, options = {}) {
   await new Promise((resolve) => setTimeout(resolve, 20))
   const call = async (url, init) => {
     const res = response()
-    await route.handler(request(url, init), res)
+    await route.handler(request(url, init), res, options.reject ? { principal: { kind: 'guest' } } : { principal: { kind: 'owner' } })
     return res
   }
   return { call, tools, home }

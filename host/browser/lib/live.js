@@ -20,8 +20,7 @@ export function registerLive(ctx, path, browser) {
     const server = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: BODY_LIMITS.normal })
     const remove = ctx.webServer.registerUpgrade({
       path,
-      handler(req, socket, head, admitted) {
-        const peer = admitted ?? ctx.connection.admit(req)?.peer
+      handler(req, socket, head, peer) {
         let origin
         try { origin = new URL(req.headers.origin) } catch { /* reject absent/opaque origins */ }
         if (peer?.principal?.kind !== 'owner' || peer.signal?.aborted ||

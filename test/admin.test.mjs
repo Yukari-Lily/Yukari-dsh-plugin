@@ -49,10 +49,14 @@ async function fixture(t, options = {}) {
   const header = { id, cwd: ws, createdAt }
   const persistence = {
     root: sessions,
+    capabilities: () => ({ delete: true }),
     list: async () => (empty ? [] : [{ header, revision: 'rev-1', sizeBytes: 100, location: { path: path.join(artifact, 'session.v3.jsonl.zstd') } }]),
     open: async () => ({ read: async () => ({ events }), close: async () => {} }),
   }
   const envs = new Map([['env-1', { id: 'env-1', resources: [{ kind: 'dir', path: ws }] }]])
+  const live = new Set(options.live ?? [])
+  const removedByHost = new Set()
+  const calls = []
   const registry = {
     workspaces: [{ id: 'ws-1', title: 'Proj 1', defaultEnvironmentId: 'env-1', sessionIds: [id], detachSession: async () => {} }],
     environments: {
@@ -66,17 +70,37 @@ async function fixture(t, options = {}) {
     async delete(wsId) {
       this.deleted.push(wsId)
     },
+    async deleteSession(sessionId) {
+      calls.push(`deleteSession:${sessionId}`)
+      const all = await sessionQuery.listSessions()
+      const headers = all.map((record) => record.header)
+      const gone = [sessionId]
+      const seen = new Set(gone)
+      for (let i = 0; i < gone.length; i += 1) {
+        for (const h of headers) {
+          if ((h.origin === 'subagent' || h.origin === 'side') && h.parentSession === gone[i] && !seen.has(h.id)) {
+            seen.add(h.id)
+            gone.push(h.id)
+          }
+        }
+      }
+      for (const gid of gone) {
+        removedByHost.add(gid)
+        live.delete(gid)
+        const item = (await persistence.list?.())?.find((entry) => entry.header.id === gid)
+        const dir = item?.location?.path ? path.dirname(item.location.path) : path.join(sessions, 'proj1', gid)
+        await fs.rm(dir, { recursive: true, force: true })
+        for (const wsEntry of this.workspaces) {
+          if (Array.isArray(wsEntry.sessionIds)) wsEntry.sessionIds = wsEntry.sessionIds.filter((s) => s !== gid)
+        }
+      }
+      return gone
+    },
     unarchiveSession: async () => {},
     unpinSession: async () => {},
   }
-  /** Everything the delete did to the process, in order. */
-  const calls = []
-  const artifactAtDetach = []
-  const emitted = []
-  const projectionDeleted = []
-  const live = new Set(options.live ?? [])
   const sessionQuery = {
-    listSessions: async () => (empty ? [] : [{ header, live: live.has(id) }]),
+    listSessions: async () => (empty || removedByHost.has(id) ? [] : [{ header, live: live.has(id) }]),
     titleReads: [],
     async readTitleSnapshots(ids) {
       sessionQuery.titleReads.push(ids)
@@ -89,60 +113,46 @@ async function fixture(t, options = {}) {
     workspaceRegistry: registry,
     sessions: {
       get: (sessionId) => (live.has(sessionId) ? { id: sessionId } : undefined),
-      flush: async (session) => {
-        calls.push(`flush:${session.id}`)
-      },
-      liveEntryFor: (session) => ({ id: session.id }),
-      detachEntered: (entry) => {
-        calls.push(`detach:${entry.id}`)
-        artifactAtDetach.push({ id: entry.id, exists: fsSync.existsSync(path.join(sessions, 'proj1', entry.id)) })
-      },
-    },
-    emit: (event, sessionId) => {
-      calls.push(`emit:${event}:${sessionId}`)
-      emitted.push({ event, id: sessionId, artifactExists: fsSync.existsSync(path.join(sessions, 'proj1', sessionId)) })
     },
     waterfall: options.waterfall ?? (async () => []),
-    sessionProjectionCache: {
-      cachedSnapshot: () => undefined,
-      requireTable: () => ({ delete: async (sessionId) => projectionDeleted.push(sessionId) }),
+    sessionProjections: {
+      getProjectionsFromCache: () => undefined,
     },
   }
   const admin = createAdmin({ ctx, config: { sessionsRoot: sessions, ...(options.config ?? {}) }, ...(options.fs === undefined ? {} : { fs: options.fs }) })
   return {
-    tmp, ws, artifact, admin, registry, persistence, header, created, createdRelative, updated, outside, events,
-    ctx, sessions, calls, artifactAtDetach, emitted, projectionDeleted, sessionQuery, live,
+    tmp, ws, sessions, artifact, admin, registry, persistence, header, created, createdRelative, updated, outside, events,
+    ctx, calls, sessionQuery, live,
   }
 }
 
-test('a deleted loaded chat is flushed, detached and announced before its artifact goes', async (t) => {
+test('a deleted loaded chat delegates release and removal to workspaceRegistry.deleteSession', async (t) => {
   const f = await fixture(t, { live: ['session-123'] })
   const res = await f.admin.remove({ ids: ['session-123'] })
   assert.equal(res.deleted, 1)
   assert.deepEqual(res.failed, [])
-  assert.deepEqual(f.calls, [
-    'flush:session-123',
-    'detach:session-123',
-    'emit:api-session/removed:session-123',
-  ])
-  // 分离发生在删除之前：此刻工件还在，写的还是自己的文件。
-  assert.deepEqual(f.artifactAtDetach, [{ id: 'session-123', exists: true }])
-  assert.deepEqual(f.emitted, [{ event: 'api-session/removed', id: 'session-123', artifactExists: false }])
-  assert.deepEqual(f.projectionDeleted, ['session-123'], '投影缓存行一并清掉')
+  assert.deepEqual(f.calls, ['deleteSession:session-123'])
   assert.equal(await exists(f.artifact), false, 'the artifact is removed')
   assert.deepEqual(res.state.sessions.map((row) => row.id), [])
 })
 
-test('a loaded chat with no artifact yet leaves the listing and the store', async (t) => {
+test('a loaded chat with no artifact yet is deleted through workspaceRegistry.deleteSession', async (t) => {
   const f = await fixture(t)
   const header = { id: 'session-new', cwd: f.ws, createdAt: Date.now() }
+  let present = true
   f.live.add('session-new')
-  f.ctx.sessionQuery.listSessions = async () => [{ header, live: true }]
-  f.ctx.sessionPersistence = { root: f.sessions }
+  f.ctx.sessionQuery.listSessions = async () => (present ? [{ header, live: true }] : [])
+  f.ctx.sessionPersistence = { root: f.sessions, capabilities: () => ({ delete: true }) }
+  f.ctx.workspaceRegistry.deleteSession = async (sessionId) => {
+    f.calls.push(`deleteSession:${sessionId}`)
+    present = false
+    f.live.delete(sessionId)
+    return [sessionId]
+  }
   const admin = createAdmin({ ctx: f.ctx, config: { sessionsRoot: f.sessions } })
   const res = await admin.remove({ ids: ['session-new'] })
   assert.equal(res.deleted, 1, 'nothing on disk to remove, but the row still goes')
-  assert.deepEqual(f.calls, ['flush:session-new', 'detach:session-new', 'emit:api-session/removed:session-new'])
+  assert.deepEqual(f.calls, ['deleteSession:session-new'])
   assert.deepEqual(res.state.sessions.map((row) => row.id), [])
 })
 
@@ -369,10 +379,19 @@ test('deleting a parent takes its subagent chats, never a fork branch', async (t
   f.ctx.sessionQuery.listSessions = async () => headers.map((header) => ({ header, live: false }))
   f.ctx.sessionPersistence = {
     root: f.sessions,
+    capabilities: () => ({ delete: true }),
     list: async () => headers.map((header) => ({
       header, revision: 'r', sizeBytes: 6,
       location: { path: path.join(dirs.get(header.id), 'session.v3.jsonl.zstd') },
     })),
+  }
+  let records = headers.map((header) => ({ header, live: false, persisted: true }))
+  f.ctx.sessionQuery.listSessions = async () => records
+  f.ctx.workspaceRegistry.deleteSession = async (sessionId) => {
+    const gone = [sessionId, ...headers.filter((h) => h.origin === 'subagent' && h.parentSession === sessionId).map((h) => h.id)]
+    records = records.filter((record) => !gone.includes(record.header.id))
+    for (const gid of gone) await fs.rm(dirs.get(gid), { recursive: true, force: true })
+    return gone
   }
   const admin = createAdmin({ ctx: f.ctx, config: { sessionsRoot: f.sessions } })
   const res = await admin.remove({ ids: ['parent'] })
@@ -424,7 +443,7 @@ test('titles are remembered per log revision, so the budget advances through the
   assert.equal(f.sessionQuery.titleReads.length, 4)
 })
 
-test('a delete clears the projection row and the spill directory', async (t) => {
+test('a delete clears the spill directory', async (t) => {
   const f = await fixture(t)
   const spillRoot = path.join(f.tmp, 'spill')
   const spill = spillDirectory(spillRoot, 'session-123')
@@ -433,7 +452,6 @@ test('a delete clears the projection row and the spill directory', async (t) => 
   f.ctx.spillStore = { root: spillRoot }
   const res = await f.admin.remove({ ids: ['session-123'] })
   assert.equal(res.deleted, 1)
-  assert.deepEqual(f.projectionDeleted, ['session-123'])
   assert.equal(await exists(spill), false)
 })
 
@@ -518,18 +536,21 @@ test('a nested chat or independent child workspace prevents every destructive st
   assert.equal((await f.admin.remove(request)).workspaceDirDeleted, true)
 })
 
-test('an unsupported durable store or failed detach never erases created files', async t => {
+test('an unsupported durable store or busy release never erases created files', async t => {
   const f = await fixture(t, { live: ['session-123'] })
   const request = { ids: [f.header.id], deleteFiles: true }
-  const list = f.persistence.list
-  f.persistence.list = async () => [{ header: f.header, revision: 'shared:2' }]
+  f.persistence.capabilities = () => ({ delete: false })
   const attempt = await f.admin.remove(request)
   assert.equal(attempt.failed[0].reason, 'unsupported-store')
   assert.equal(attempt.state.sessions.length, 1)
   assert.deepEqual(f.calls, [])
-  f.persistence.list = list
-  f.ctx.sessions.detachEntered = () => { throw new Error('in use') }
-  assert.equal((await f.admin.remove(request)).failed[0].reason, 'detach-failed')
+  f.persistence.capabilities = () => ({ delete: true })
+  f.registry.deleteSession = async () => {
+    const error = new Error('in use')
+    error.name = 'SessionAlreadyOwnedError'
+    throw error
+  }
+  assert.equal((await f.admin.remove(request)).failed[0].reason, 'delete-busy')
   assert.equal(await exists(f.created), true)
   assert.equal(await exists(f.artifact), true)
 })
@@ -607,4 +628,140 @@ test('reads all DSH 0.4.0 environment directories, tracks membership only by ses
     admin.remove({ ids: [], deleteWorkspace: true, deleteWorkspaceDir: true, workspaceId: 'ws-bad' }),
     /missing env/,
   )
+})
+
+test('official workspaceRegistry.deleteSession path groups subagent/side descendants, cleans spill & files after removal, and skips private detach', async (t) => {
+  const f = await fixture(t, { live: ['session-123'] })
+  const createdAt = f.header.createdAt
+  const childHeader = { id: 'child-sub', cwd: f.ws, createdAt, origin: 'subagent', parentSession: 'session-123' }
+  const sideHeader = { id: 'child-side', cwd: f.ws, createdAt, origin: 'side', parentSession: 'session-123' }
+  const forkHeader = { id: 'fork-keep', cwd: f.ws, createdAt, origin: 'fork', parentSession: 'session-123' }
+  const childFile = path.join(f.ws, 'child.txt')
+  await fs.writeFile(childFile, 'c')
+  const childEvents = toolPair('cc1', 'write', { file_path: childFile, content: 'c' }, 'Created file')
+  for (const event of childEvents) event.time = event.type === 'tool/call' ? createdAt : Date.now() + 10
+  const spillRoot = path.join(f.tmp, 'spill')
+  const parentSpill = spillDirectory(spillRoot, 'session-123')
+  const childSpill = spillDirectory(spillRoot, 'child-sub')
+  await fs.mkdir(parentSpill, { recursive: true })
+  await fs.mkdir(childSpill, { recursive: true })
+
+  let deletedIds = []
+  let active = new Set(['child-side'])
+  const allHeaders = [f.header, childHeader, sideHeader, forkHeader]
+  let records = allHeaders.map((header) => ({ header, live: header.id === 'session-123', persisted: true }))
+  f.ctx.spillStore = { root: spillRoot }
+  f.ctx.sessions.liveEntryFor = undefined
+  f.ctx.sessions.detachEntered = undefined
+  f.ctx.sessionQuery.listSessions = async () => records
+  f.ctx.sessionPersistence.capabilities = () => ({ delete: true })
+  f.ctx.sessionPersistence.open = async (id) => ({
+    read: async () => ({ events: id === 'session-123' ? f.events : id === 'child-sub' ? childEvents : [] }),
+    close: async () => {},
+  })
+  f.ctx.waterfall = async (_event, { sessionId }) => (active.has(sessionId) ? [{ kind: 'turn' }] : [])
+  f.ctx.workspaceRegistry.deleteSession = async (id) => {
+    deletedIds.push(id)
+    const gone = ['session-123', 'child-sub', 'child-side']
+    records = records.filter((record) => !gone.includes(record.header.id))
+    f.live.delete(id)
+    return gone
+  }
+  const admin = createAdmin({ ctx: f.ctx, config: { sessionsRoot: f.tmp } })
+
+  // Child is active: official deleteSession must not be called and files stay intact.
+  const blocked = await admin.remove({ ids: ['session-123', 'child-sub'], deleteFiles: true })
+  assert.equal(blocked.deleted, 0)
+  assert.deepEqual(blocked.failed, [{ id: 'session-123', reason: 'running' }])
+  assert.deepEqual(deletedIds, [])
+  assert.equal(await exists(f.created), true)
+  assert.equal(await exists(childFile), true)
+
+  // Selecting only a subagent whose parent still exists fails cleanly.
+  const orphanCheck = await admin.remove({ ids: ['child-sub'] })
+  assert.equal(orphanCheck.deleted, 0)
+  assert.deepEqual(orphanCheck.failed, [{ id: 'child-sub', reason: 'subagent-has-parent' }])
+  assert.deepEqual(deletedIds, [])
+
+  // Once idle, root call deletes root + subagent + side, preserves fork, and cleans spill + created files.
+  active = new Set()
+  const snap = await admin.snapshot()
+  assert.equal(snap.sessions.find((row) => row.id === 'session-123').deleteBlocked, null, 'live session does not need private detach when deleteSession exists')
+
+  const ok = await admin.remove({ ids: ['session-123', 'child-sub'], deleteFiles: true })
+  assert.deepEqual(deletedIds, ['session-123'])
+  assert.equal(ok.deleted, 3)
+  assert.deepEqual(ok.ids.sort(), ['child-side', 'child-sub', 'session-123'])
+  assert.deepEqual(ok.failed, [])
+  assert.equal(ok.filesDeleted, 3)
+  assert.deepEqual(f.calls, [], 'official deleteSession owns live release and removal announcements')
+  assert.equal(await exists(parentSpill), false)
+  assert.equal(await exists(childSpill), false)
+  assert.equal(await exists(f.created), false)
+  assert.equal(await exists(f.createdRelative), false)
+  assert.equal(await exists(childFile), false)
+  assert.equal(await exists(f.updated), true)
+  assert.equal(await exists(f.outside), true)
+  assert.deepEqual(ok.state.sessions.map((row) => row.id), ['fork-keep'])
+})
+
+test('official deleteSession path honors persistence capabilities().delete=false and maps errors & partial failures', async (t) => {
+  const f = await fixture(t)
+  const childHeader = { id: 'child-1', cwd: f.ws, createdAt: f.header.createdAt, origin: 'subagent', parentSession: 'session-123' }
+  const childFile = path.join(f.ws, 'child.txt')
+  await fs.writeFile(childFile, 'c')
+  const childEvents = toolPair('cc1', 'write', { file_path: childFile, content: 'c' }, 'Created file')
+  for (const event of childEvents) event.time = event.type === 'tool/call' ? f.header.createdAt : Date.now() + 10
+  let records = [
+    { header: f.header, live: false, persisted: true },
+    { header: childHeader, live: false, persisted: true },
+  ]
+  f.ctx.sessionQuery.listSessions = async () => records
+  f.ctx.sessionPersistence.open = async (id) => ({
+    read: async () => ({ events: id === 'session-123' ? f.events : childEvents }),
+    close: async () => {},
+  })
+  let canDelete = false
+  let mode = 'busy'
+  f.ctx.workspaceRegistry.deleteSession = async () => {
+    if (mode === 'busy') {
+      const error = new Error('timed out')
+      error.name = 'WorkspaceSessionReleaseTimeoutError'
+      throw error
+    }
+    if (mode === 'partial') {
+      records = [{ header: f.header, live: false, persisted: true }]
+      const error = new Error('root survived')
+      error.name = 'WorkspaceSessionDeleteFailedError'
+      error.remainingSessionIds = ['session-123']
+      throw error
+    }
+    return []
+  }
+  f.ctx.sessionPersistence.capabilities = () => ({ delete: canDelete })
+  const admin = createAdmin({ ctx: f.ctx, config: { sessionsRoot: f.tmp } })
+
+  // capabilities().delete === false blocks in both snapshot and remove.
+  assert.equal((await admin.snapshot()).sessions[0].deleteBlocked, 'unsupported-store')
+  const unsupported = await admin.remove({ ids: ['session-123'], deleteFiles: true })
+  assert.deepEqual(unsupported.failed, [{ id: 'session-123', reason: 'unsupported-store' }])
+  assert.equal(await exists(f.created), true)
+
+  // Release timeout keeps every created file.
+  canDelete = true
+  const busy = await admin.remove({ ids: ['session-123'], deleteFiles: true })
+  assert.equal(busy.deleted, 0)
+  assert.equal(busy.failed[0].reason, 'delete-busy')
+  assert.equal(await exists(f.created), true)
+  assert.equal(await exists(childFile), true)
+
+  // Partial failure cleans files for the gone child while preserving the surviving root's files.
+  mode = 'partial'
+  const partial = await admin.remove({ ids: ['session-123'], deleteFiles: true })
+  assert.deepEqual(partial.ids, ['child-1'])
+  assert.equal(partial.deleted, 1)
+  assert.equal(partial.failed[0].id, 'session-123')
+  assert.equal(partial.failed[0].reason, 'delete-failed')
+  assert.equal(await exists(childFile), false)
+  assert.equal(await exists(f.created), true)
 })

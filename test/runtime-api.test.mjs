@@ -54,7 +54,7 @@ function mount(options = {}) {
   assert.ok(route !== null, 'the component registered a route')
   const call = async (url, init) => {
     const res = response()
-    await route.handler(request(url, init), res)
+    await route.handler(request(url, init), res, options.reject ? { principal: { kind: 'guest' } } : { principal: { kind: 'owner' } })
     return res
   }
   return { call, tools }

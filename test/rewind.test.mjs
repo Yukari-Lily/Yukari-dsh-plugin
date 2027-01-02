@@ -401,6 +401,7 @@ function fakeSession(id, events, header = {}) {
     seq: events.length,
     header: { id, ...header },
     snapshotEvents: () => events,
+    readEvents: async () => events,
     append: (type, data, options) => {
       const event = { seq: events.length, type, time: Date.now(), data, ...options }
       events = [...events, event]
@@ -428,8 +429,16 @@ function fakeHostFs(work, deny = new Set()) {
         return undefined
       }
     },
-    async writeText(target, text) {
-      calls.push({ op: 'write', path: target.targetKey })
+    async writeText(target, text, options) {
+      calls.push({ op: 'write', path: target.targetKey, options })
+      // Match DSH 0.4.1-alpha.1+ FsWriteOptions contract so regressions fail loudly.
+      if (typeof options !== 'object' || options === null || !Number.isInteger(options.createMode)
+        || options.createMode < 0 || options.createMode > 0o777
+        || Object.keys(options).some((key) => key !== 'createMode' && key !== 'expected')) {
+        const error = new Error('invalid write options')
+        error.code = 'FS_INVALID_ARGUMENT'
+        throw error
+      }
       if (deny.has(target.targetKey)) {
         const error = new Error('文件访问在只读模式下被拒绝。')
         error.code = 'FS_SANDBOX_DENIED'
@@ -629,7 +638,7 @@ test('P1-31: apply writes files through the host filesystem, not bare fs', async
   const rewind = createRewind({ ctx, store })
   await rewind.plan({ sessionId: 's1', seq: 1 })
   await assert.rejects(rewind.apply({ sessionId: 's1', seq: 1, restoreFiles: true }), /还原文件失败/)
-  assert.deepEqual(host.calls, [{ op: 'write', path: file }], '写回走的是宿主文件系统')
+  assert.deepEqual(host.calls, [{ op: 'write', path: file, options: { createMode: 0o644 } }], '写回走的是宿主文件系统并传递 createMode')
   assert.equal(await fs.readFile(file, 'utf8'), 'after', '被宿主拒绝的写回没有落盘')
   // 文件没还原成功就不切对话：日志里没有标记。
   assert.equal(live.snapshotEvents().length, 2)
@@ -749,6 +758,7 @@ test('the component mounts against a minimal context', async () => {
   const disposers = []
   const routes = []
   const events = []
+  const listeners = new Map()
   const ctx = {
     root: {},
     get: (name) => (name === 'sessions' ? { get: () => undefined } : undefined),
@@ -756,8 +766,9 @@ test('the component mounts against a minimal context', async () => {
       const dispose = run()
       disposers.push(dispose)
     },
-    on: (event) => {
+    on: (event, handler) => {
       events.push(event)
+      listeners.set(event, handler)
       return () => {}
     },
     connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
@@ -773,7 +784,9 @@ test('the component mounts against a minimal context', async () => {
   assert.equal(routes[0].path, '/rewind/api')
   assert.equal(typeof routes[0].handler, 'function')
   // 捕获挂在工具真正执行的位置（审批与守卫之后），而不是权限门之前。
-  assert.deepEqual(events, ['api-session/removed', 'tools/execute'])
+  assert.deepEqual(events, ['api-session/removed', 'workspace/session-deleted', 'tools/execute'])
+  assert.doesNotThrow(() => listeners.get('workspace/session-deleted')({ sessionIds: ['s-gone'] }))
+  assert.doesNotThrow(() => listeners.get('workspace/session-deleted')({}))
   for (const dispose of disposers) assert.equal(typeof dispose, 'function', 'every effect returns its disposer')
 
   // 真的走一遍路由：没有持久化服务时，读一个不存在的会话得到 404 JSON。
@@ -787,13 +800,14 @@ test('the component mounts against a minimal context', async () => {
       this.body = body
     },
   }
-  await routes[0].handler({ url: '/rewind/api/cuts?sessionId=s1', method: 'GET' }, response)
+  const owner = { principal: { kind: 'owner' } }
+  await routes[0].handler({ url: '/rewind/api/cuts?sessionId=s1', method: 'GET' }, response, owner)
   assert.equal(response.statusCode, 404)
   assert.deepEqual(JSON.parse(response.body), { ok: false, error: '找不到会话。' })
 
   // 路径形态的会话 id 在进入持久化之前就被拒。
   const rejected = { ...response, statusCode: 0, body: undefined }
-  await routes[0].handler({ url: '/rewind/api/cuts?sessionId=..%2Fescape', method: 'GET' }, rejected)
+  await routes[0].handler({ url: '/rewind/api/cuts?sessionId=..%2Fescape', method: 'GET' }, rejected, owner)
   assert.equal(rejected.statusCode, 400)
   assert.deepEqual(JSON.parse(rejected.body), { ok: false, error: '会话标识不合法。' })
 })

@@ -1,5 +1,3 @@
-import { readSessionEvents } from './events.js'
-
 function service(ctx, key) {
   try { return ctx.get?.(key) ?? ctx[key] } catch { return undefined }
 }
@@ -45,7 +43,7 @@ export function sessionPresets(ctx, memory = new Map()) {
       if (snapshot?.values?.agentPreset !== undefined && !snapshot.error && !snapshot.meta?.agentPreset?.error) {
         return snapshot.values.agentPreset
       }
-      return fromEvents(header, await readSessionEvents(live))
+      return fromEvents(header, await live.readEvents())
     }
 
     if (item.eventCount === 0) return header.agentPreset ?? null
@@ -69,7 +67,7 @@ export function sessionPresets(ctx, memory = new Map()) {
     try { return await current(item) }
     catch {
       // A cold read failure must neither break listing nor display a stale initial selection.
-      return persistence?.open ? null : item.header.agentPreset ?? null
+      return null
     }
   }
 
@@ -78,14 +76,8 @@ export function sessionPresets(ctx, memory = new Map()) {
     if (!Array.isArray(stored)) throw new Error('无法检查会话，已取消删除预设')
     const items = new Map(stored.map(item => [item.header.id, item]))
     for (const live of sessions?.list?.() ?? []) items.set(live.id, { header: { ...live.header, id: live.id }, live })
+    const pending = [...items.values()]
     let total = 0
-    // A known reference blocks deletion even on a legacy host without an event reader.
-    const pending = []
-    for (const item of items.values()) {
-      if (!persistence.open && !item.live && !sessions?.get?.(item.header.id) && item.header.agentPreset === id) total++
-      else pending.push(item)
-    }
-    if (total) return total
     for (let i = 0; i < pending.length; i += 4) {
       const batch = await Promise.all(pending.slice(i, i + 4).map(current))
       total += batch.filter(value => value === id).length

@@ -87,15 +87,12 @@ export async function readJsonBody(req, limit = BODY_LIMITS.normal) {
  * @param handler - `(req, res, peer) => Promise<void>`.
  * @returns the guarded handler.
  */
-export function guardRoute(ctx, handler) {
-  return async (req, res, admitted) => {
+export function guardRoute(_ctx, handler) {
+  return async (req, res, peer) => {
     try {
-      // 0.3 passes the authenticated Peer to required routes. Only 0.2
-      // needs an explicit admission. These APIs manage Host-wide state.
-      const admission = admitted === undefined ? ctx.connection.admit(req) : { peer: admitted }
-      const peer = admission?.peer
+      // DSH 0.4+ WebServer passes the authenticated Peer to required routes.
       if (!peer || peer.signal?.aborted || peer.principal?.kind !== 'owner') {
-        res.statusCode = admission?.rejection ?? (peer ? 403 : 503)
+        res.statusCode = peer ? 403 : 401
         res.end()
         return
       }

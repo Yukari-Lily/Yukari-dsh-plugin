@@ -92,7 +92,7 @@ async function mount(root, options = {}) {
   apply(ctx, options.config ?? {})
   assert.ok(route !== null, 'the route registers')
   const call = async (url, init, res = response()) => {
-    await route.handler(request(url, init), res)
+    await route.handler(request(url, init), res, { principal: { kind: 'owner' } })
     return res
   }
   call.route = route
@@ -364,7 +364,7 @@ test('a download handler settles when the client drops the connection', async (t
   res.removeHeader = (name) => { delete res.headers[name.toLowerCase()] }
 
   await withTimeout(
-    call.route.handler(request(`/files/api/download?root=${encodeURIComponent(root)}&path=big.bin`), res),
+    call.route.handler(request(`/files/api/download?root=${encodeURIComponent(root)}&path=big.bin`), res, { principal: { kind: 'owner' } }),
     2000,
     'the download handler',
   )
@@ -493,7 +493,7 @@ test('reads all workspace directories from DSH 0.4.0 environments.get resources'
   }
   apply(ctx, { includeCwd: false })
   const res = response()
-  await route.handler(request('/files/api/roots'), res)
+  await route.handler(request('/files/api/roots'), res, { principal: { kind: 'owner' } })
   assert.equal(res.statusCode, 200)
   const realRoot = await realpath(root)
   const realExtra = await realpath(extra)

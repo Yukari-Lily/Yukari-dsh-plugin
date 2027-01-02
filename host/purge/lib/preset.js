@@ -41,7 +41,7 @@ function resolvePlatforms(value) {
 
 /** The same bundled definition drives disk installation and in-memory registration. */
 export function getPresetDefinition() {
-  return resolvePlatforms(withBundledSkills({ id: UNRESTRICTED_PRESET_ID, ...structuredClone(readBundledPreset()) }))
+  return resolvePlatforms(withCuaTool(withBundledSkills({ id: UNRESTRICTED_PRESET_ID, ...structuredClone(readBundledPreset()) })))
 }
 
 /** Absolute path of the installed dsh package, or null when the entry path is not inside one. */
@@ -106,6 +106,26 @@ function withBundledSkills(definition) {
   if (row === undefined) return definition
   const config = row.config !== null && typeof row.config === 'object' ? row.config : {}
   row.config = { ...config, customSkillDirs: [dir] }
+  return definition
+}
+
+/**
+ * Enable native Computer use when the host ships `@deepseek-ai/dsh-tool-cua`
+ * (DSH 0.4.1-alpha.1+), matching the official `standard` preset's `cua_run_code`.
+ * Older RC hosts lack that package, so the bundled disk copy omits it.
+ */
+function withCuaTool(definition) {
+  if (!Array.isArray(definition.plugins)) return definition
+  if (definition.plugins.some((plugin) => plugin?.id === 'tool-cua')) return definition
+  if (hostPackage('@deepseek-ai/dsh-tool-cua') === null) return definition
+  const row = {
+    id: 'tool-cua',
+    name: '@deepseek-ai/dsh-tool-cua',
+    config: { exposedTool: 'cua_run_code' },
+  }
+  const after = definition.plugins.findIndex((plugin) => plugin?.id === 'tool-jobs')
+  if (after === -1) definition.plugins.push(row)
+  else definition.plugins.splice(after + 1, 0, row)
   return definition
 }
 

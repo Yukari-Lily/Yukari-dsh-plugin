@@ -2,6 +2,14 @@
 
 按提交时间倒序，只记用户可见的行为变化与结构性改动。版本号随功能提交递增，一段对应一次功能提交。
 
+## 0.9.9（2027-01-02，预兼容 DSH 0.4.1-alpha、复用官方会话删除并清理旧版兜底）
+
+- 最低宿主版本抬升至 `engines.dsh >=0.4.0-rc.2`，双向兼容 `0.4.0-rc.2` 与 `0.4.1-alpha.1` / `0.4.1-alpha.2`。
+- 回撤写回（`host/rewind/lib/controller.js`）改传 `{ createMode: 0o644 }`，修复 `0.4.1-alpha.1+` 下 `ctx.fs.writeText` 缺少 `FsWriteOptions` 抛 `FS_INVALID_ARGUMENT` 的问题；`host/rewind/index.js` 同时监听 `workspace/session-deleted` 与 `api-session/removed`。
+- 会话管理改用官方 `ctx.workspaceRegistry.deleteSession` 与 `sessionPersistence.capabilities().delete`，移除私有 `liveEntryFor`/`detachEntered`、手动清理与 `host/chats/lib/lifecycle.js`；保留活动检查、先读回执再删创建文件（`captureCreatedFiles`/`deleteCapturedFiles`）、`spillStore` 清理及工作区目录删除，补齐 `subagent-has-parent` / `delete-busy` / `delete-failed` 错误文案。
+- 无限制模式预设（`host/purge/lib/preset.js`）在宿主提供 `@deepseek-ai/dsh-tool-cua`（`0.4.1-alpha.1+`）时动态注入 `tool-cua`（`exposedTool: cua_run_code`），旧 RC 宿主与磁盘模板保持不含该包。
+- 清理 `0.2.x` / `0.3.x` 残留兜底：删除 `host/shared/events.js`（改直接调用 `session.readEvents()`），移除 `host/shared/http.js` 与 `host/browser/lib/live.js` 的 `ctx.connection.admit(req)` 回退、移除 `host/rules/index.js` 的 `0.2` `systemPrompt.assemble()` 后备包装、移除 `sessionProjectionCache` 与无 `persistence.open` 回退，并同步更新测试套件。
+
 ## 0.9.8（2026-12-27，完整适配 DSH 0.4.0 多目录环境、会话 API 与无限制模式预设）
 
 - 最低宿主版本抬升至 `engines.dsh >=0.4.0-rc.1`，移除 `Workspace.path`、`dsh-tool-office`、`session.events`/`projectionValues`/`agentPreset` 与私有 `sessionPersistence.locate()` 等旧版兜底。

@@ -219,18 +219,29 @@ async function matchesCreation(fs, file, info, { text, start, end }) {
 }
 
 /**
- * Remove the files one chat created.
+ * Capture read-only file creation receipts before a session's stored log is removed.
  * @param args - persistence backend, chat header, artifact directory, allowed roots, fs seam.
- * @returns how many files went, and notes for the ones that stayed.
+ * @returns a cleanup plan that {@link deleteCapturedFiles} can verify and unlink afterwards.
  */
-export async function removeCreatedFiles({ persistence, header, directory, roots = [], fs = nodeFs }) {
-  const notes = []
-  let removed = 0
+export async function captureCreatedFiles({ persistence, header, directory, roots = [], fs = nodeFs }) {
   const events = (await eventsFromPersistence(persistence, String(header.id))) ?? (directory === null ? [] : await eventsFromDirectory(directory, fs))
   const candidates = creationReceipts(events, header.cwd)
   const allowed = [header.cwd, ...roots].filter((entry) => typeof entry === 'string' && entry !== '').map((entry) => path.resolve(entry))
   const createdAt = Number(header.createdAt) || 0
   const home = dshHome()
+  return { candidates, allowed, createdAt, home }
+}
+
+/**
+ * Verify and unlink files from a plan returned by {@link captureCreatedFiles}.
+ * @param plan - in-memory receipt plan.
+ * @param fs - fs seam.
+ * @returns how many files went, and notes for the ones that stayed.
+ */
+export async function deleteCapturedFiles(plan, fs = nodeFs) {
+  const { candidates, allowed, createdAt, home } = plan
+  const notes = []
+  let removed = 0
   const emptied = new Set()
 
   for (const [file, receipt] of candidates) {
@@ -289,6 +300,15 @@ export async function removeCreatedFiles({ persistence, header, directory, roots
     }
   }
   return { removed, notes }
+}
+
+/**
+ * Remove the files one chat created.
+ * @param args - persistence backend, chat header, artifact directory, allowed roots, fs seam.
+ * @returns how many files went, and notes for the ones that stayed.
+ */
+export async function removeCreatedFiles(args) {
+  return deleteCapturedFiles(await captureCreatedFiles(args), args.fs)
 }
 
 /**

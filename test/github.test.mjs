@@ -415,7 +415,7 @@ test('the token route reads the header and never echoes the token', { skip: need
         this.headersSent = true
       },
     }
-    await route.handler(req, res)
+    await route.handler(req, res, { principal: { kind: 'owner' } })
     return { status: res.statusCode, json: res.body === '' ? null : JSON.parse(res.body) }
   }
 

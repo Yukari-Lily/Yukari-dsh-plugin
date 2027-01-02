@@ -84,7 +84,7 @@ function call(route, method, url, body) {
       this.headersSent = true
     },
   }
-  return Promise.resolve(route.handler(req, res)).then(() => ({
+  return Promise.resolve(route.handler(req, res, { principal: { kind: 'owner' } })).then(() => ({
     status: res.statusCode,
     json: res.body === '' ? null : JSON.parse(res.body),
   }))

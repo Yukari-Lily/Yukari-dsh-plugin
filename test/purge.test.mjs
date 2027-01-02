@@ -327,6 +327,31 @@ test('getPresetDefinition: keeps the host skill roots when the bundled catalog i
   const row = getPresetDefinition().plugins.find((plugin) => plugin.id === 'skill-filesystem')
   assert.equal(row.config.customSkillDirs, undefined)
   assert.equal(row.config.includeDefaultRoots, true)
+  assert.equal(getPresetDefinition().plugins.some((plugin) => plugin.id === 'tool-cua'), false)
+})
+
+test('getPresetDefinition: adds tool-cua with cua_run_code only when the host ships dsh-tool-cua', async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'yukari-preset-cua-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const cuaDir = path.join(home, 'node_modules', '@deepseek-ai', 'dsh-tool-cua')
+  await mkdir(cuaDir, { recursive: true })
+  await writeFile(path.join(cuaDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-tool-cua', version: '0.4.1-alpha.2' }))
+  const previous = process.env.DSH_INSTALL_DIR
+  process.env.DSH_INSTALL_DIR = home
+  t.after(() => {
+    if (previous === undefined) delete process.env.DSH_INSTALL_DIR
+    else process.env.DSH_INSTALL_DIR = previous
+  })
+
+  const plugins = getPresetDefinition().plugins
+  const jobsIndex = plugins.findIndex((plugin) => plugin.id === 'tool-jobs')
+  const cuaIndex = plugins.findIndex((plugin) => plugin.id === 'tool-cua')
+  assert.equal(cuaIndex, jobsIndex + 1)
+  assert.deepEqual(plugins[cuaIndex], {
+    id: 'tool-cua',
+    name: '@deepseek-ai/dsh-tool-cua',
+    config: { exposedTool: 'cua_run_code' },
+  })
 })
 
 test('ensurePresetFiles refreshes machine copies and leaves a hand-edited yml alone', async (t) => {

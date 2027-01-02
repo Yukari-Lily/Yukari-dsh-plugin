@@ -15,16 +15,14 @@
  * exercised by `test/admin.test.mjs` without a Harness.
  * @module @local/chat-manager/admin
  */
-import { readSessionEvents } from '../../shared/events.js'
 import { workspaceDirectories } from '../../shared/workspace.js'
 import { createHash } from 'node:crypto'
 import nodeFs from 'node:fs/promises'
 import path from 'node:path'
 import { appError } from '../../shared/http.js'
 import { sessionPresets } from '../../shared/session-preset.js'
-import { canDetach, liveRelease, dropProjection, fileBacked } from './lifecycle.js'
-import { removeCreatedFiles, removeWorkspaceDirectory, unsafeDirectoryReason } from './cleanup.js'
-import { artifactDirectory, isArtifactDirectoryOf, isInside } from './paths.js'
+import { captureCreatedFiles, deleteCapturedFiles, removeWorkspaceDirectory, unsafeDirectoryReason } from './cleanup.js'
+import { artifactDirectory } from './paths.js'
 import { previewOf } from './preview.js'
 
 /** HTTP prefix the panel and the tools share. */
@@ -61,6 +59,24 @@ export function lineageParentOf(header) {
   if (header?.origin !== 'subagent') return null
   const parent = header.parentSession
   return typeof parent === 'string' && parent !== '' ? parent : null
+}
+
+/** Parent linked by DSH's permanent deletion set (`subagent` and `side`, never forks or rewinds). */
+function deletionParentOf(header) {
+  if (header?.origin !== 'subagent' && header?.origin !== 'side') return null
+  const parent = header.parentSession
+  return typeof parent === 'string' && parent !== '' ? parent : null
+}
+
+/** Ask the persistence backend directly whether it supports permanent deletion. */
+function persistenceCanDelete(persistence) {
+  if (typeof persistence?.capabilities !== 'function') return null
+  try {
+    const value = persistence.capabilities()?.delete
+    return typeof value === 'boolean' ? value : null
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -108,10 +124,10 @@ export function lineageForest(headers) {
  * @param roots - ids the request named.
  * @returns descendant ids, roots excluded.
  */
-export function subagentDescendants(headers, roots) {
+function collectDescendants(headers, roots, parentFn) {
   const children = new Map()
   for (const header of headers) {
-    const parent = lineageParentOf(header)
+    const parent = parentFn(header)
     if (parent === null) continue
     const id = String(header.id)
     if (!children.has(parent)) children.set(parent, [])
@@ -132,6 +148,56 @@ export function subagentDescendants(headers, roots) {
   }
   for (const root of roots) walk(root, 1)
   return found
+}
+
+export function subagentDescendants(headers, roots) {
+  return collectDescendants(headers, roots, lineageParentOf)
+}
+
+function deletionDescendants(headers, roots) {
+  return collectDescendants(headers, roots, deletionParentOf)
+}
+
+/** Partition selected ids into root calls for `workspaceRegistry.deleteSession`. */
+function deletionRoots(targets, headers) {
+  const parentOf = (id) => deletionParentOf(headers.get(id))
+  const roots = []
+  for (const id of targets) {
+    const parent = parentOf(id)
+    if (parent === null || !targets.has(parent)) roots.push(id)
+  }
+  // Guard corrupt parent cycles so no requested id is silently skipped.
+  const rootSet = new Set(roots)
+  for (const id of targets) {
+    if (rootSet.has(id)) continue
+    let current = parentOf(id)
+    const seen = new Set([id])
+    let reached = false
+    while (current !== null && targets.has(current)) {
+      if (rootSet.has(current)) { reached = true; break }
+      if (seen.has(current)) break
+      seen.add(current)
+      current = parentOf(current)
+    }
+    if (!reached) {
+      roots.push(id)
+      rootSet.add(id)
+    }
+  }
+  return roots
+}
+
+/** Map official `workspaceRegistry.deleteSession` error classes to stable panel reason codes. */
+function officialDeleteReason(error) {
+  switch (error?.name) {
+    case 'WorkspaceUnknownSessionError': return 'unknown'
+    case 'WorkspaceSessionDeleteOriginError': return 'subagent-has-parent'
+    case 'WorkspaceSessionDeleteUnsupportedError': return 'unsupported-store'
+    case 'WorkspaceSessionReleaseTimeoutError':
+    case 'SessionAlreadyOwnedError': return 'delete-busy'
+    case 'WorkspaceSessionDeleteFailedError': return 'delete-failed'
+    default: return 'io-error'
+  }
 }
 
 /**
@@ -255,26 +321,14 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
 
   /**
    * Cached title of one cold Session, without re-reading its log.
-   *
-   * 0.3.0 moved the read from the `sessionProjectionCache` service to
-   * `sessionProjections.getProjectionsFromCache`; both return `{ values }`, so
-   * one extraction serves either host. An earlier-format record is accepted
-   * because a title is still meaningful after a format upgrade.
+   * An earlier-format record is accepted because a title stays meaningful after a format upgrade.
    */
   function cachedTitle(header) {
     const projections = optional('sessionProjections')
-    if (projections !== undefined && typeof projections.getProjectionsFromCache === 'function') {
-      try {
-        const snapshot = projections.getProjectionsFromCache(header, ['title'], { acceptLowerFormatVersion: true })
-        return titleOf(snapshot)
-      } catch {
-        return null
-      }
-    }
-    const cache = optional('sessionProjectionCache')
-    if (cache === undefined || typeof cache.cachedSnapshot !== 'function') return null
+    if (projections === undefined || typeof projections.getProjectionsFromCache !== 'function') return null
     try {
-      return titleOf(cache.cachedSnapshot(header, ['title']))
+      const snapshot = projections.getProjectionsFromCache(header, ['title'], { acceptLowerFormatVersion: true })
+      return titleOf(snapshot)
     } catch {
       return null
     }
@@ -430,6 +484,7 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
 
     const rows = []
     const agents = optional('agents')
+    const canPersistenceDelete = persistenceCanDelete(persistence)
     const presets = sessionPresets(ctx, presetMemory)
     const pendingTitles = []
     for (const record of records) {
@@ -471,8 +526,7 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
         parentSession: parents.get(id) ?? null,
         delegationDepth: Number.isInteger(header.delegationDepth) ? header.delegationDepth : 0,
         agentPreset: header.agentPreset ?? null,
-        deleteBlocked: (item || record.persisted) && !fileBacked(item) ? 'unsupported-store'
-          : live && (!session || !canDetach(store)) ? 'detach-failed' : null,
+        deleteBlocked: (item || record.persisted) && canPersistenceDelete === false ? 'unsupported-store' : null,
         directory,
       })
     }
@@ -533,42 +587,6 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
     }
   }
 
-  /** Drop one id from the registry's accounting, archive, and pin bookkeeping. */
-  async function forget(id, notes) {
-    const registry = optional('workspaceRegistry')
-    if (registry === undefined) return
-    if (typeof registry.list === 'function') {
-      let entities = []
-      try {
-        entities = registry.list()
-      } catch {
-        entities = []
-      }
-      for (const workspace of entities) {
-        let member = false
-        try {
-          member = Array.isArray(workspace.sessionIds) && workspace.sessionIds.includes(id)
-        } catch {
-          member = false
-        }
-        if (!member || typeof workspace.detachSession !== 'function') continue
-        try {
-          await workspace.detachSession(id)
-        } catch (error) {
-          notes.push(`工作区记账未清理（${messageOf(error)}）`)
-        }
-      }
-    }
-    for (const method of ['unarchiveSession', 'unpinSession']) {
-      if (typeof registry[method] !== 'function') continue
-      try {
-        await registry[method](id)
-      } catch {
-        /* an id that was neither archived nor pinned is a no-op, not a failure */
-      }
-    }
-  }
-
   /**
    * Ask the Host's own admission waterfall whether a chat still has work.
    *
@@ -590,19 +608,6 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
     }
     const activity = await ctx.waterfall('workspace/session-activity', { sessionId: id }, () => Promise.resolve([]))
     return Array.isArray(activity) ? activity : []
-  }
-
-  /** Tell every connected client that this chat no longer exists. */
-  function announceRemoval(id, notes) {
-    if (typeof ctx.emit !== 'function') {
-      notes.push('宿主未提供事件总线，会话移除通知未发出。')
-      return
-    }
-    try {
-      ctx.emit('api-session/removed', id)
-    } catch (error) {
-      notes.push(`会话移除通知未发出（${messageOf(error)}）`)
-    }
   }
 
   /** Best-effort removal of the spill directory the local backend keeps for one session. */
@@ -643,11 +648,12 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
     const headers = new Map(records.map((record) => [String(record.header.id), record.header]))
     const sessionRoot = root()
     const workspaces = workspaceList(deleteWorkspaceDir)
+    const registry = optional('workspaceRegistry')
+    const canPersistenceDelete = persistenceCanDelete(persistence)
 
-    // Subagent chats go with their parent; fork branches do not, because
-    // `parentSession` on those names a source rather than a parent.
+    // Subagent and side descendants go with their parent; ordinary forks stay independent.
     const targets = new Set(ids)
-    for (const id of subagentDescendants(headers.values(), ids)) targets.add(id)
+    for (const id of deletionDescendants(headers.values(), ids)) targets.add(id)
 
     // The directory a workspace delete may remove: a registered workspace, or
     // the working directory of a chat in this very request. Never a client path alone.
@@ -705,98 +711,98 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
     if (targets.size && typeof persistence?.list === 'function') {
       for (const item of await persistence.list()) durable.set(String(item.header.id), item)
     }
-    const liveIds = new Set(records.filter(record => record.live).map(record => String(record.header.id)))
     const persisted = new Set(records.filter(record => record.persisted).map(record => String(record.header.id)))
     const deleted = []
     const failed = []
     const notes = []
     let filesDeleted = 0
 
-    for (const id of targets) {
-      const header = headers.get(id)
-      if (header === undefined) {
-        failed.push({ id, reason: 'unknown' })
+    if (targets.size > 0 && typeof registry?.deleteSession !== 'function') {
+      throw new Error('宿主缺少 workspaceRegistry.deleteSession，需要 DSH >=0.4.0-rc.2')
+    }
+
+    const store = optional('sessions')
+    const rootsToDelete = deletionRoots(targets, headers)
+    const allHeaders = [...headers.values()]
+    const allowedRoots = workspaces.flatMap((workspace) => workspace.paths)
+
+    for (const rootId of rootsToDelete) {
+      const rootHeader = headers.get(rootId)
+      if (rootHeader === undefined) {
+        failed.push({ id: rootId, reason: 'unknown' })
         continue
       }
-      let activity
-      try {
-        activity = await activityOf(id, notes)
-      } catch (error) {
-        failed.push({ id, reason: 'activity-error', detail: `无法确认会话是否仍在工作：${messageOf(error)}` })
+      if (rootHeader.origin === 'subagent' && typeof rootHeader.parentSession === 'string' && rootHeader.parentSession !== '' && headers.has(rootHeader.parentSession)) {
+        failed.push({ id: rootId, reason: 'subagent-has-parent' })
         continue
       }
-      if (activity.length > 0) {
-        failed.push({ id, reason: 'running' })
-        continue
-      }
-      const item = durable.get(id)
-      if ((item || persisted.has(id)) && !fileBacked(item)) {
-        failed.push({ id, reason: 'unsupported-store' })
-        continue
-      }
-      const directory = directoryOf(header, item)
-      const info = directory === null ? null : await pathStat(directory)
-      if (info !== null && (!isInside(sessionRoot, directory) || !isArtifactDirectoryOf(sessionRoot, directory, id))) {
-        failed.push({ id, reason: 'unsafe-path' })
-        continue
-      }
-      const store = optional('sessions')
-      const session = store !== undefined && typeof store.get === 'function' ? store.get(id) : undefined
-      if (liveIds.has(id) && !session) {
-        failed.push({ id, reason: 'detach-failed' })
-        continue
-      }
-      if (info === null && (session === undefined || item)) {
-        // 既没有工件也不在本进程里，没有可删的东西。
-        failed.push({ id, reason: 'no-artifact' })
-        continue
-      }
-      try {
-        if (info !== null) {
-          const rootPath = await canonicalPath(fs, sessionRoot)
-          const artifact = await canonicalPath(fs, directory)
-          if (!info.isDirectory || !isArtifactDirectoryOf(rootPath, artifact, id)) {
-            failed.push({ id, reason: 'unsafe-path' })
-            continue
-          }
-          await fs.access?.(path.dirname(directory), nodeFs.constants.W_OK)
-        }
-        await liveRelease(store, session)()
-      } catch (error) {
-        failed.push({ id, reason: 'detach-failed', detail: messageOf(error) })
-        continue
-      }
-      // The workspace directory goes as a whole below; file-by-file is only for the rest.
-      if (info !== null && deleteFiles
-        && !(workspaceTarget !== null && header.cwd !== undefined && await canonicalPath(fs, header.cwd) === workspaceTarget)) {
-        const cleaned = await removeCreatedFiles({
-          persistence,
-          header,
-          directory,
-          roots: workspaces.flatMap((workspace) => workspace.paths),
-          fs,
-        })
-        filesDeleted += cleaned.removed
-        notes.push(...cleaned.notes)
-      }
-      if (info !== null) {
+      const groupIds = [rootId, ...deletionDescendants(allHeaders, [rootId])]
+      let blocked = false
+      for (const memberId of groupIds) {
+        let activity
         try {
-          await fs.rm(directory, { recursive: true, force: true, maxRetries: 2 })
+          activity = await activityOf(memberId, notes)
         } catch (error) {
-          failed.push({ id, reason: 'io-error', detail: messageOf(error) })
+          failed.push({ id: memberId, reason: 'activity-error', detail: `无法确认会话是否仍在工作：${messageOf(error)}` })
+          blocked = true
+          break
+        }
+        if (activity.length > 0) {
+          failed.push({ id: rootId, reason: 'running' })
+          blocked = true
+          break
+        }
+      }
+      if (blocked) continue
+      if (canPersistenceDelete === false && groupIds.some((memberId) => durable.has(memberId) || persisted.has(memberId))) {
+        failed.push({ id: rootId, reason: 'unsupported-store' })
+        continue
+      }
+
+      // Capture read-only file-creation receipts before the host deletes the logs.
+      const filePlans = new Map()
+      if (deleteFiles) {
+        for (const memberId of groupIds) {
+          const memberHeader = headers.get(memberId)
+          const memberItem = durable.get(memberId)
+          if (memberHeader === undefined) continue
+          if (workspaceTarget !== null && memberHeader.cwd !== undefined && await canonicalPath(fs, memberHeader.cwd) === workspaceTarget) continue
+          const directory = directoryOf(memberHeader, memberItem)
+          const plan = await captureCreatedFiles({ persistence, header: memberHeader, directory, roots: allowedRoots, fs })
+          filePlans.set(memberId, plan)
+        }
+      }
+
+      let goneIds = []
+      try {
+        goneIds = [...await registry.deleteSession(rootId)]
+      } catch (error) {
+        const reason = officialDeleteReason(error)
+        if (reason === 'delete-failed' && Array.isArray(error?.remainingSessionIds)) {
+          const remaining = new Set(error.remainingSessionIds.map(String))
+          goneIds = groupIds.filter((memberId) => !remaining.has(memberId))
+          for (const memberId of remaining) {
+            failed.push({ id: memberId, reason, detail: messageOf(error) })
+          }
+        } else {
+          failed.push({ id: rootId, reason, detail: messageOf(error) })
           continue
         }
-        await dropSpill(id, notes)
       }
-      await dropProjection(optional('sessionProjectionCache'), id, notes)
-      deleted.push(id)
-      if (session !== undefined) removed.add(id)
-      titleMemory.delete(id)
-      presetMemory.delete(id)
-      // Forget the id immediately: a crash between removing the artifact and
-      // dropping its references would otherwise leave an invisible leftover.
-      await forget(id, notes)
-      announceRemoval(id, notes)
+
+      for (const goneId of goneIds) {
+        const plan = filePlans.get(goneId)
+        if (plan !== undefined) {
+          const cleaned = await deleteCapturedFiles(plan, fs)
+          filesDeleted += cleaned.removed
+          notes.push(...cleaned.notes)
+        }
+        await dropSpill(goneId, notes)
+        deleted.push(goneId)
+        if (store?.get?.(goneId) !== undefined) removed.add(goneId)
+        titleMemory.delete(goneId)
+        presetMemory.delete(goneId)
+      }
     }
 
     let workspaceDirDeleted = false
@@ -883,8 +889,8 @@ export function createAdmin({ ctx, config = {}, fs = nodeFs } = {}) {
     const count = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.min(Math.floor(Number(limit)), 20) : undefined
     const sessionsService = optional('sessions')
     const live = sessionsService !== undefined && typeof sessionsService.get === 'function' ? sessionsService.get(id) : undefined
-    if (live !== undefined && (typeof live.readEvents === 'function' || typeof live.snapshotEvents === 'function')) {
-      return { id, live: true, ...previewOf(await readSessionEvents(live), count) }
+    if (live !== undefined && typeof live.readEvents === 'function') {
+      return { id, live: true, ...previewOf(await live.readEvents(), count) }
     }
     if (persistence === undefined || typeof persistence.open !== 'function') {
       throw appError('找不到会话。', 'chats-preview-missing', undefined, 404)

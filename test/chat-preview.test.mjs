@@ -61,7 +61,7 @@ test('admin preview prefers the live log and closes a persisted read handle', as
       }),
     },
     sessions: {
-      get: (id) => id === 'live' ? { snapshotEvents: () => [user(0, '内存')] } : undefined,
+      get: (id) => id === 'live' ? { readEvents: async () => [user(0, '内存')] } : undefined,
     },
   }
   const admin = createAdmin({ ctx })

@@ -65,7 +65,7 @@ async function withMount(options, run) {
   assert.ok(route !== null, 'the component registered its prefix route')
   const call = async (url, init) => {
     const res = response()
-    await route.handler(request(`${API_PATH}${url}`, init), res)
+    await route.handler(request(`${API_PATH}${url}`, init), res, options.reject === true ? { principal: { kind: 'guest' } } : { principal: { kind: 'owner' } })
     return res
   }
   try {

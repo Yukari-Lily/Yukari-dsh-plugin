@@ -41,33 +41,30 @@ test('json responses carry the content type and no-store cache header', () => {
   assert.deepEqual(res.json, { ok: false, error: 'nope' })
 })
 
+const OWNER = { principal: { kind: 'owner' } }
+
 test('the guard rejects unauthorised connections before the handler runs', async () => {
   let called = 0
-  const route = guardRoute({ connection: { admit: () => ({ rejection: 401 }) } }, async () => { called += 1 })
+  const route = guardRoute({}, async () => { called += 1 })
   const res = recorder()
-  await route({}, res)
+  await route({}, res, { principal: { kind: 'guest' } })
   assert.equal(called, 0, 'the handler never runs')
-  assert.equal(res.statusCode, 401)
+  assert.equal(res.statusCode, 403)
   assert.equal(res.payload, '')
 })
 
 test('the guard accepts the peer the router already authorised', async () => {
-  // 0.3 hands a required route its Peer; going through admit() there would read
-  // `connection.authentication` through this plugin's context and throw.
-  let calls = 0
   let seen = null
-  const ctx = { connection: { admit: () => { calls += 1; return { rejection: 401 } } } }
   const peer = { id: 'peer-1', principal: { kind: 'owner' } }
-  const route = guardRoute(ctx, async (req, res, admitted) => { seen = admitted })
+  const route = guardRoute({}, async (req, res, admitted) => { seen = admitted })
   const res = recorder()
   await route({ url: '/x', method: 'GET' }, res, peer)
-  assert.equal(calls, 0, 'admit is not consulted when the router supplied a peer')
   assert.equal(seen, peer, 'the handler receives that peer')
   assert.equal(res.ended, false)
 })
 
 test('the guard rejects a request the router left anonymous', async () => {
-  const route = guardRoute({ connection: { admit: () => ({ rejection: 401 }) } }, async () => {})
+  const route = guardRoute({}, async () => {})
   const res = recorder()
   await route({ url: '/x', method: 'GET' }, res, undefined)
   assert.equal(res.statusCode, 401)
@@ -76,20 +73,19 @@ test('the guard rejects a request the router left anonymous', async () => {
 
 test('the guard turns a thrown failure into the shared error shape', async () => {
   const route = guardRoute(
-    { connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) } },
+    {},
     async () => { throw new Error('kaboom') },
   )
   const res = recorder()
-  await route({}, res)
+  await route({}, res, OWNER)
   assert.equal(res.statusCode, 400)
   assert.deepEqual(res.json, { ok: false, error: 'kaboom' })
 })
 
 test('the error boundary keeps client mistakes at 400 and host failures at 500', async () => {
-  const ctx = { connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) } }
   const run = async (error) => {
     const res = recorder()
-    await guardRoute(ctx, async () => { throw error })({ url: '/x', method: 'GET' }, res)
+    await guardRoute({}, async () => { throw error })({ url: '/x', method: 'GET' }, res, OWNER)
     return res
   }
 
@@ -104,10 +100,9 @@ test('the error boundary keeps client mistakes at 400 and host failures at 500',
 })
 
 test('the error envelope carries a stable code and its parameters', async () => {
-  const ctx = { connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) } }
   const run = async (error) => {
     const res = recorder()
-    await guardRoute(ctx, async () => { throw error })({ url: '/x', method: 'GET' }, res)
+    await guardRoute({}, async () => { throw error })({ url: '/x', method: 'GET' }, res, OWNER)
     return res
   }
   const coded = await run(Object.assign(new Error('仍有 2 个会话使用该预设'), {

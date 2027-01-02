@@ -90,7 +90,7 @@ async function mount(t) {
       headers: {},
       async *[Symbol.asyncIterator]() { yield payload },
     }
-    await routes.get(API_PATH).handler(req, res)
+    await routes.get(API_PATH).handler(req, res, { principal: { kind: 'owner' } })
     assert.equal(res.statusCode, 200)
     return siteRoute().path
   }

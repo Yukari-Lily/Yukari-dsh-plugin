@@ -9,7 +9,6 @@
  * @module yukari-dsh-plugin/rewind/controller
  */
 
-import { readSessionEvents } from '../../shared/events.js'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { messageOf } from '../../shared/http.js'
@@ -115,7 +114,7 @@ export function createRewind({ ctx, store }) {
   async function eventsOf(sessionId) {
     assertSessionId(sessionId)
     const live = liveSession(sessionId)
-    if (live !== undefined) return readSessionEvents(live)
+    if (live !== undefined) return live.readEvents()
     if (persistence === undefined || typeof persistence.open !== 'function') throw failure(404, '找不到会话。')
     let handle
     try {
@@ -194,7 +193,8 @@ export function createRewind({ ctx, store }) {
         const text = bytes.toString('utf8')
         if (!Buffer.from(text, 'utf8').equals(bytes)) throw new Error('快照内容不是 UTF-8 文本，无法写回。')
         const handle = await files.resolve(target, signal === undefined ? undefined : { signal })
-        await files.writeText(handle, text, undefined, signal, resolvedPolicy)
+        // DSH 0.4.1-alpha.1+ requires FsWriteOptions with createMode; 0.4.0-rc ignores unknown keys without `kind`.
+        await files.writeText(handle, text, { createMode: 0o644 }, signal, resolvedPolicy)
       },
       async remove(target, signal) {
         const handle = await files.resolve(target, signal === undefined ? undefined : { signal })
@@ -300,7 +300,7 @@ export function createRewind({ ctx, store }) {
     if (!Number.isSafeInteger(seq) || seq < 0) throw failure(400, '未指定回撤到的消息。')
     const session = liveSession(sessionId)
     if (!session) throw failure(409, '会话没有在运行中的 Host 里加载。', 'rewind-not-loaded')
-    const before = await readSessionEvents(session)
+    const before = await session.readEvents()
     targetOf(before, seq)
     const key = planKey(sessionId, seq)
     const stored = peekPlan(key)
@@ -311,7 +311,7 @@ export function createRewind({ ctx, store }) {
     }
 
     await settle(sessionId)
-    const after = await readSessionEvents(session)
+    const after = await session.readEvents()
     const current = targetOf(after, seq)
     if (signatureOf(sessionId, seq, after) !== identity) throw stale()
     const pending = await store.recovery(sessionId)
@@ -320,7 +320,7 @@ export function createRewind({ ctx, store }) {
     }
     let marker
     const commit = async () => {
-      const latest = await readSessionEvents(session)
+      const latest = await session.readEvents()
       const { cut } = targetOf(latest, seq)
       if (signatureOf(sessionId, seq, latest) !== identity || cut.endSeq !== current.cut.endSeq) throw stale()
       marker = await session.append('user/message', markerData(cut), markerOptions(cut))
@@ -342,7 +342,7 @@ export function createRewind({ ctx, store }) {
     plans.delete(key)
     return {
       markerSeq: marker.seq, hidden: current.cut.shadowed.length,
-      cuts: cutsOf(await readSessionEvents(session)),
+      cuts: cutsOf(await session.readEvents()),
       restored: files.restored, deleted: files.deleted, skipped: files.skipped, notes: files.notes,
     }
   }
@@ -361,7 +361,7 @@ export function createRewind({ ctx, store }) {
     if (!Number.isSafeInteger(seq) || seq < 0) throw failure(400, '未指定回撤到的消息。')
     const session = liveSession(sessionId)
     if (!session) throw failure(409, '会话没有在运行中的 Host 里加载。', 'rewind-not-loaded')
-    const existing = cutsOf(await readSessionEvents(session))
+    const existing = cutsOf(await session.readEvents())
     if (existing.some(cut => cut.start === seq)) {
       if (mode !== 'continue' || !await finishMarked(sessionId, session, existing, seq)) {
         throw failure(409, '聊天回撤标记已生效，不能单独回滚文件。')

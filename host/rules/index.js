@@ -14,7 +14,6 @@
  * resolved against the workspace registry and confined to the two fixed files.
  * @module yukari-dsh-plugin/rules
  */
-import { AsyncLocalStorage } from 'node:async_hooks'
 import fs from 'node:fs'
 import path from 'node:path'
 import { markMounted } from '../shared/mounted.js'
@@ -35,7 +34,6 @@ export const inject = ['systemPrompt', 'webServer', 'connection']
 
 /** Per-file injection ceiling unless the row says otherwise. */
 const DEFAULT_MAX_BYTES = 16384
-const assemblies = new AsyncLocalStorage()
 /** The largest ceiling the panel can save through one JSON body. */
 const HARD_MAX_BYTES = 122880
 /** The editor may read more than the injection ceiling; it must not be silently cut. */
@@ -63,101 +61,6 @@ function isSubagentContext(context) {
   const header = sessionOf(context)?.header
   if (!header) return false
   return header.origin === 'subagent' || (Number.isInteger(header.delegationDepth) && header.delegationDepth > 0)
-}
-
-/**
- * Active backstop per prompt host, so a hot reload can undo the previous layer.
- *
- * Purge also wraps `assemble` and loads after this component, so this wrapper
- * usually ends up *inside* another one. A disposer that only recognises
- * `assemble === wrapped` would then never match and the old layer would keep
- * injecting after the row is disabled.
- */
-const backstops = new WeakMap()
-
-/**
- * Install the legacy 0.2 assemble() backstop.
- *
- * Registry sections are the primary seam, but a `complete: true` section is
- * restored after the assembly waterfall and would drop them. The wrapper is the
- * only place that sees that finished assembly.
- */
-function installBackstop(promptHost, build, logger) {
-  if (!promptHost || typeof promptHost.assemble !== 'function') return null
-
-  // A reload applies again: drop the layer the previous apply left behind, or
-  // every reload would stack one more closure holding a full apply scope.
-  const previous = backstops.get(promptHost)
-  if (typeof previous === 'function') previous()
-  const stale = promptHost.assemble
-  if (stale && typeof stale._yukariRulesDispose === 'function') stale._yukariRulesDispose()
-
-  const original = promptHost.assemble
-  if (typeof original !== 'function') return null
-
-  const slot = { build }
-  const wrapped = async function assembleWithRules(...args) {
-    return assemblies.run({}, async () => {
-      const assembled = await original.apply(promptHost, args)
-      // 0.3 captures rendered sections before returning. Editing the presentation
-      // here would only change the probe and misreport what the model receives.
-      if (typeof assembled?.systemUpdates === 'function' || typeof slot.build !== 'function') return assembled
-      try {
-        return ensureSections(assembled, args[0], slot.build)
-      } catch (error) {
-        logger?.warn?.(`yukari-rules: 后备注入失败: ${messageOf(error)}`)
-        return assembled
-      }
-    })
-  }
-  wrapped._yukariRulesWrapped = true
-  wrapped._yukariRulesSlot = slot
-
-  let released = false
-  const dispose = () => {
-    if (released) return
-    released = true
-    // Clearing the slot revokes this layer even when another component wrapped
-    // the function afterwards: the outer wrapper still calls us, we just pass
-    // the assembly through untouched.
-    slot.build = null
-    if (promptHost.assemble === wrapped) promptHost.assemble = original
-    if (backstops.get(promptHost) === dispose) backstops.delete(promptHost)
-  }
-  wrapped._yukariRulesDispose = dispose
-
-  try {
-    promptHost.assemble = wrapped
-  } catch {
-    return null
-  }
-
-  backstops.set(promptHost, dispose)
-  return dispose
-}
-
-/** Re-add the two sections when something after the registry removed them. */
-function ensureSections(assembled, context, build) {
-  if (!assembled || !Array.isArray(assembled.sections)) return assembled
-  const hasHead = assembled.sections.some((section) => section?.name === RULES_SECTION && String(section?.text ?? '') !== '')
-  const hasAnchor = assembled.sections.some((section) => section?.name === RULES_ANCHOR_SECTION && String(section?.text ?? '') !== '')
-  if (hasHead && hasAnchor) return assembled
-
-  const built = build(context)
-  const { head, anchor } = built.rendered
-  const needHead = head !== '' && !hasHead
-  const needAnchor = anchor !== '' && !hasAnchor
-  if (!needHead && !needAnchor) return assembled
-
-  let sections = assembled.sections
-  if (needHead) {
-    sections = [{ name: RULES_SECTION, text: head, interpolate: false }, ...sections.filter((section) => section?.name !== RULES_SECTION)]
-    built.record?.()
-  }
-  if (needAnchor) {
-    sections = [...sections.filter((section) => section?.name !== RULES_ANCHOR_SECTION), { name: RULES_ANCHOR_SECTION, text: anchor, interpolate: false }]
-  }
-  return { ...assembled, sections }
 }
 
 /** Register the host half. */
@@ -238,8 +141,6 @@ export function apply(ctx, config = {}) {
   /** Read both files and render one constraint body. */
   function build(context) {
     const session = sessionOf(context)
-    const scopeCache = assemblies.getStore()
-    if (scopeCache?.built && scopeCache.built.session === session) return scopeCache.built
     const scope = resolveScope(ctx, session, { onDegrade: scopeDegraded })
     const globalDoc = cache.read(globalPath, maxBytes)
     const projectDoc = scope.file === null ? null : projectDocFor(scope.file, scope.projectRoot)
@@ -250,9 +151,7 @@ export function apply(ctx, config = {}) {
       tailAnchor: settings.tailAnchor,
       maxBytes,
     })
-    const built = { session, scope, globalDoc, projectDoc, rendered }
-    if (scopeCache) scopeCache.built = built
-    return built
+    return { session, scope, globalDoc, projectDoc, rendered }
   }
 
   /* --------------------------------------------------------------- tracking */
@@ -285,12 +184,6 @@ export function apply(ctx, config = {}) {
     if (stats.recent.length > RECENT_CAP) stats.recent.splice(0, stats.recent.length - RECENT_CAP)
   }
 
-  /** The `build` result plus the stats callback the backstop uses. */
-  function buildTracked(context) {
-    const built = build(context)
-    return { ...built, record: () => record(context, built) }
-  }
-
   /* ---------------------------------------------------------------- sections */
 
   function registerSection(name, order, provider) {
@@ -305,8 +198,6 @@ export function apply(ctx, config = {}) {
         ctx.effect(() => dispose, `yukari-rules:${name}`)
       }
     } catch (error) {
-      // A duplicate registration on hot reload is not fatal: the backstop still
-      // injects, and the warning names the reason.
       ctx.logger?.warn?.(`yukari-rules: 注入段注册失败 (${name}): ${messageOf(error)}`)
     }
   }
@@ -331,15 +222,6 @@ export function apply(ctx, config = {}) {
       return ''
     }
   })
-
-  try {
-    const dispose = installBackstop(ctx.systemPrompt, buildTracked, ctx.logger)
-    if (dispose !== null && typeof dispose === 'function' && typeof ctx.effect === 'function') {
-      ctx.effect(() => () => dispose(), 'yukari-rules:backstop')
-    }
-  } catch (error) {
-    ctx.logger?.warn?.(`yukari-rules: 后备包装失败: ${messageOf(error)}`)
-  }
 
   /* ------------------------------------------------------------------ panel */
 

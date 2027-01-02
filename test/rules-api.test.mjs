@@ -109,7 +109,7 @@ function call(route, method, url, body) {
       this.headersSent = true
     },
   }
-  return Promise.resolve(route.handler(req, res)).then(() => ({
+  return Promise.resolve(route.handler(req, res, { principal: { kind: 'owner' } })).then(() => ({
     status: res.statusCode,
     json: res.body === '' ? null : JSON.parse(res.body),
   }))
@@ -327,19 +327,6 @@ test('http: the probe assembles the live session and does not move the stats', a
   assert.deepEqual(missing.json.probe, { ok: false, reason: 'not-live', sessionId: 'nope' })
 })
 
-test('apply: the backstop restores both sections after a complete prompt', async (t) => {
-  const { ws1, systemPrompt } = await withPlugin(t)
-  await writeFile(path.join(ws1, 'rules.md'), 'PROJECT-ONE')
-  const assembly = await systemPrompt.assemble({ agent: agentAt('s1', ws1), complete: true })
-  const names = assembly.sections.map((section) => section.name)
-  assert.ok(names.includes('deployment:persona-prefix'))
-  assert.ok(names.includes(RULES_SECTION))
-  assert.ok(names.includes(RULES_ANCHOR_SECTION))
-  assert.equal(names[0], RULES_SECTION)
-  assert.equal(names.at(-1), RULES_ANCHOR_SECTION)
-  assert.match(joined(assembly), /PROJECT-ONE/u)
-})
-
 test('apply: a session without a cwd still receives the global constraint', async (t) => {
   const { home, systemPrompt } = await withPlugin(t)
   await writeFile(path.join(home, 'rules.md'), 'GLOBAL-ONLY')
@@ -369,48 +356,6 @@ test('apply: an external edit is picked up by the next assembly', async (t) => {
   const after = joined(await systemPrompt.assemble({ agent }))
   assert.match(after, /SECOND-VERSION-DIFFERENT/u)
   assert.doesNotMatch(after, /FIRST-VERSION/u)
-})
-
-test('apply: a dispose revokes its layer even when another component wrapped assemble afterwards', async (t) => {
-  const { home, ws1, systemPrompt, effects } = await withPlugin(t)
-  await writeFile(path.join(home, 'rules.md'), 'GLOBAL-RULE')
-  const agent = agentAt('s1', ws1)
-
-  // purge 在本组件之后加载，会把 assemble 再包一层：本层此时已经不是
-  // promptHost.assemble，dispose 仍必须让本层失效。
-  const inner = systemPrompt.assemble
-  systemPrompt.assemble = async (...args) => inner.apply(systemPrompt, args)
-  assert.match(joined(await systemPrompt.assemble({ agent, complete: true })), /GLOBAL-RULE/u)
-
-  const [dispose] = backstopsOf(effects)
-  dispose()
-  const after = joined(await systemPrompt.assemble({ agent, complete: true }))
-  assert.match(after, /ONLY/u)
-  assert.doesNotMatch(after, /GLOBAL-RULE/u)
-  assert.equal(typeof systemPrompt.assemble._yukariRulesWrapped, 'undefined')
-})
-
-test('apply: a second apply replaces the previous backstop instead of stacking layers', async (t) => {
-  const { home, ws1, systemPrompt, ctx, effects } = await withPlugin(t)
-  await writeFile(path.join(home, 'rules.md'), 'GLOBAL-RULE')
-  const agent = agentAt('s1', ws1)
-
-  const first = backstopsOf(effects)[0]
-  apply(ctx, { maxBytes: 16384 })
-  const disposers = backstopsOf(effects)
-  assert.equal(disposers.length, 2)
-
-  const heads = async () => occurrences(joined(await systemPrompt.assemble({ agent, complete: true })), HEAD_SENTINEL)
-  assert.equal(await heads(), 1)
-
-  // 第二版安装时已经恢复过第一版；再撤一次，仍应恰好剩下一层注入。
-  first()
-  assert.equal(await heads(), 1)
-
-  disposers[1]()
-  assert.equal(await heads(), 0)
-  first()
-  assert.equal(await heads(), 0)
 })
 
 test('http: a settings write failure is returned instead of pretending success', async (t) => {

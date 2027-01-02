@@ -41,10 +41,16 @@ export function apply(ctx) {
     const timer = setInterval(clean, 15 * 60 * 1000)
     timer.unref?.()
     void clean()
-    const off = ctx.on('api-session/removed', id => {
+    const forgetSession = id => {
       void store.forget(id).catch(error => warn(ctx, '会话快照清理失败', error))
+    }
+    const offRemoved = ctx.on('api-session/removed', forgetSession)
+    // DSH 0.4.0-rc.2+ dispatches workspace/session-deleted directly on permanent deletion,
+    // covering hosts without api-session-controller as well.
+    const offDeleted = ctx.on('workspace/session-deleted', ({ sessionIds } = {}) => {
+      for (const id of Array.isArray(sessionIds) ? sessionIds : []) forgetSession(id)
     })
-    return () => { clearInterval(timer); off?.() }
+    return () => { clearInterval(timer); offRemoved?.(); offDeleted?.() }
   }, 'yukari-rewind: retention')
 
   // 快照挂在 tools/execute 上，包住工具本体：宿主先跑 tools/pre-execute 的审批与

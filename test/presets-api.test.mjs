@@ -93,9 +93,9 @@ function createCtx(options = {}) {
 
   const ctx = {
     agentPresets,
-    // 只提供删除前引用检查需要的那一个方法：本用例集不解析真实日志。
     sessionPersistence: {
       list: async () => (options.sessions ?? []).map((preset) => ({ header: { id: `s-${preset}`, agentPreset: preset } })),
+      open: async () => ({ read: async () => ({ events: [] }), close: async () => {} }),
     },
     logger: { info() {}, warn() {} },
     connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
@@ -159,7 +159,7 @@ function call(route, method, url, body) {
       this.headersSent = true
     },
   }
-  return Promise.resolve(route.handler(req, res)).then(() => ({
+  return Promise.resolve(route.handler(req, res, { principal: { kind: 'owner' } })).then(() => ({
     status: res.statusCode,
     json: res.body === '' ? null : JSON.parse(res.body),
   }))

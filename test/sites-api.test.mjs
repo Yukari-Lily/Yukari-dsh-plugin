@@ -82,7 +82,7 @@ async function mount(t, options = {}) {
   assert.equal(typeof routes.get(DEFAULT_SITE_PATH)?.handler, 'function', 'the publish root is served by the host')
   const call = async (url, init) => {
     const res = response()
-    await api.handler(request(url, init), res)
+    await api.handler(request(url, init), res, options.reject ? { principal: { kind: 'guest' } } : { principal: { kind: 'owner' } })
     return { status: res.statusCode, json: res.json(), headers: res.headers }
   }
   const savedPath = async () => {
@@ -215,6 +215,7 @@ test('settings: a saved path that is already taken at boot falls back to the def
       async *[Symbol.asyncIterator]() { yield body },
     },
     res,
+    { principal: { kind: 'owner' } },
   )
   assert.equal(res.statusCode, 200)
   const payload = res.json()
